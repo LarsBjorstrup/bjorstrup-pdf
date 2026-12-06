@@ -29,7 +29,7 @@ const beforeAsar = fs.existsSync(PRODUCT_ASAR) ? sha256(PRODUCT_ASAR) : "(mangle
 const beforeMain = fs.existsSync(PRODUCT_MAIN) ? sha256(PRODUCT_MAIN) : "(mangler)";
 console.log("produkt app.asar før:", beforeAsar);
 console.log("produkt dist-electron/main.cjs før:", beforeMain);
-if (beforeAsar === "(mangler)" || (EXPECTED_ASAR && beforeAsar !== EXPECTED_ASAR)) {
+if (beforeAsar === "(mangler)" || beforeMain === "(mangler)" || (EXPECTED_ASAR && beforeAsar !== EXPECTED_ASAR) || (EXPECTED_MAIN && beforeMain !== EXPECTED_MAIN)) {
   console.error("STOP: produkt-asar matcher ikke den afleverede.");
   process.exit(1);
 }

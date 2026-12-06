@@ -6,6 +6,9 @@ export default [
     ignores: [
       "dist/**",
       "dist-electron/**",
+      "dist-test/**",
+      "dist-electron-test/**",
+      "test-results/**",
       "release/**",
       "node_modules/**",
       "public/**",

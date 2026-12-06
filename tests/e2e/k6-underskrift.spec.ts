@@ -274,6 +274,16 @@ test("formular: eksport straks efter godkendelse lykkes, også ved langsom bille
   expect(res.result.ok, `eksport fejlede; log: ${imageRefErrors(l).join(" | ")}`).toBe(true);
   expect(imageRefErrors(l)).toEqual([]);
 
+  // Én underskrift = ét fortryd-trin; gentag giver den tilbage, og eksport virker igen.
+  await l.page.evaluate(() => window.__folioTest!.undo());
+  await expect.poll(() => l!.page.evaluate(() => window.__folioTest!.getSignatureCount())).toBe(0);
+  await expect.poll(async () => (await state(l!.page)).canUndo).toBe(false);
+  await l.page.evaluate(() => window.__folioTest!.redo());
+  await expect.poll(() => l!.page.evaluate(() => window.__folioTest!.getSignatureCount())).toBe(1);
+  const out2 = path.join(dir, "form-gentag.pdf");
+  expect((await l.page.evaluate((p) => window.__folioTest!.exportTo(p), out2)).result.ok).toBe(true);
+  expect((await inspectPdf(out2)).annots.filter((a) => a.subtype === "Stamp").length).toBe(1);
+
   const st = (await inspectPdf(out)).annots.filter((a) => a.subtype === "Stamp");
   console.log("FORMULAR (langsom) stempel rect:", JSON.stringify(st[0]?.rect), "felt [130,180,350,230]");
   expect(st.length).toBe(1);

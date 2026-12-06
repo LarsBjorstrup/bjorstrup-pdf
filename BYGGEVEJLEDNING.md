@@ -58,7 +58,7 @@ Byg den uden at røre produktfilerne i `release/`:
 npm run dist:test-win
 ```
 
-Resultatet ligger i `../testbygning/release/` (ved siden af `app/`); en anden mappe kan vælges med `BJPDF_TESTBUILD_DIR`. Scriptet kontrollerer, at produktets `app.asar` og `main.cjs` er ens før og efter (og lig `BJPDF_EXPECT_ASAR`/`BJPDF_EXPECT_MAIN`, hvis de er sat). Kontrollen af, at produktets `app.asar` er uændret, skrives til `../testbygning/asar-kontrol.txt`.
+Resultatet ligger i `../testbygning/release/` (ved siden af `app/`); en anden mappe kan vælges med `BJPDF_TESTBUILD_DIR`. Scriptet kontrollerer, at produktets `app.asar` og `main.cjs` er ens før og efter (og lig `BJPDF_EXPECT_ASAR`/`BJPDF_EXPECT_MAIN`, hvis de er sat). Kontrollen skrives til `<BJPDF_TESTBUILD_DIR>/asar-kontrol.txt` (standard `../testbygning/asar-kontrol.txt`).
 
 ### E2E på Windows mod den pakkede testbygning
 

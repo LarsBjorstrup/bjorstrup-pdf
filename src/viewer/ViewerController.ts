@@ -33,6 +33,7 @@ const TEXT_CACHE_PAGES = 300;
 const MAX_SEARCH_RESULTS = 500;
 /** Hvor længe gem/eksport/print højst venter på, at stempelbilleder er indlæst (D2). */
 const STAMP_READY_MS = 10_000;
+const IMAGE_LOADING_MESSAGE = "An image is still loading. Try again in a moment.";
 
 export type EditorTool = Exclude<ToolName, "signature">;
 export type PasswordReason = "need" | "incorrect";
@@ -384,6 +385,9 @@ export class ViewerController {
   /** Closes the document; cancels in-flight opens and async work of the previous generation. */
   async close(): Promise<void> {
     this.generation++;
+    // Review D1/D2 fund 5: et hængende stempeljob fra det gamle dokument må ikke blokere det nye.
+    this.stampQueue = Promise.resolve();
+    this.stampJobs.clear();
     const doc = this.doc;
     if (!doc) return;
     this.doc = null;
@@ -521,7 +525,7 @@ export class ViewerController {
     let switched = false;
     let added: EditorLike | null = null;
     try {
-      if (!image?.bitmap) throw new Error("The signature image could not be decoded.");
+      if (!image?.bitmap) throw new Error("The signature image could not be read. Create or load the signature again.");
       if (gen !== this.generation || this.ui !== ui) throw new Error("The page is not ready for annotations.");
       switched = true;
       await this.setEditorMode(ET.STAMP);
@@ -539,23 +543,17 @@ export class ViewerController {
         isSvg: image.isSvg ?? false,
         accessibilityData: { decorative: false, altText },
       });
-      // Editoren ejer nu referencen. Skiftede dokumentet imens, forsvinder ImageManager med det gamle dokument.
-      if (editor) ownedImageId = null;
       if (!editor || gen !== this.generation) throw new Error("Could not create the signature annotation.");
       // pdf.js flytter en indsat kopi med sin egen størrelse ("paste"-forskydning), medmindre den er
       // markeret som klon. Underskriften skal ligge præcis på den godkendte placering.
       (editor as unknown as { isClone?: boolean }).isClone = true;
-      let redo = false;
-      ui.addCommands({
-        cmd: () => {
-          layer.add(editor);
-          // Fortryd frigiver billedet (remove -> deleteId); ved gentag henter rebuild() det igen.
-          if (redo) editor.rebuild?.();
-          redo = true;
-        },
-        undo: () => editor.remove(),
-        mustExec: true,
-      });
+      // pdf.js' StampEditor lægger selv ét fortryd-trin (addUndoableEditor: fortryd = remove, gentag =
+      // uiManager.rebuild, som henter billedet igen), når canvas'et oprettes synkront i layer.add.
+      // Et eget trin oveni gav to trin pr. underskrift (review D1/D2 fund 1).
+      // Bemærk: ved gentag henter pdf.js billedet asynkront og fokuserer stemplet bagefter (kendt, accepteret).
+      layer.add(editor);
+      // Editoren ejer nu referencen (editor.remove() -> deleteId).
+      ownedImageId = null;
       added = editor;
     } finally {
       if (ownedImageId !== null) images.deleteId(ownedImageId);
@@ -595,7 +593,8 @@ export class ViewerController {
 
   /** Nye stempler (uden annotationElementId), hvis billede endnu ikke er tegnet; saveDocument ville fejle på dem. */
   private unreadyStampCount(): number {
-    return this.storedEditors("stamp").filter((e) => !e.annotationElementId && !e.div?.querySelector("canvas")).length;
+    // Kun stempler, der faktisk er i DOM'en og venter på deres billede (review fund 6).
+    return this.storedEditors("stamp").filter((e) => !e.annotationElementId && Boolean(e.div?.isConnected) && !e.div?.querySelector("canvas")).length;
   }
 
   /**
@@ -612,7 +611,7 @@ export class ViewerController {
       () => false,
     );
     if (this.doc !== doc) throw new StaleOperationError();
-    if (!ready) throw new Error("An image is still loading. Try again in a moment.");
+    if (!ready) throw new Error(IMAGE_LOADING_MESSAGE);
   }
 
   // ---- save ----
@@ -629,7 +628,13 @@ export class ViewerController {
     if (active instanceof HTMLElement && this.containerEl.contains(active)) active.blur(); // commit free text
     doc.annotationStorage.resetModified(); // genaktiverer onSetModified: senere ændringer tæller modSeq op
     const seq = this.modSeq;
-    return { bytes: await doc.saveDocument(), seq };
+    try {
+      return { bytes: await doc.saveDocument(), seq };
+    } catch (err) {
+      // Sikring (review fund 6/7): et billede uden data giver ellers pdf.js' kryptiske imageRef-fejl.
+      if (err instanceof Error && /imageRef/.test(err.message)) throw new Error(IMAGE_LOADING_MESSAGE);
+      throw err;
+    }
   }
   /** Fuld PDF med noter og formularværdier (svarer til fortryd-tilstanden). Ændrer ikke gem-status. */
   async saveBytes(): Promise<Uint8Array> {

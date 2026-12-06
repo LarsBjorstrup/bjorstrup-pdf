@@ -137,6 +137,8 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
   const pinnedRef = useRef(false);
   /** D1: side og felt er låst, mens en godkendelse kører (sat synkront i approve, før busy-prop'en når frem). */
   const approvingRef = useRef(false);
+  /** Visningens aktuelle side (også mens placeringen er låst), så en mislykket godkendelse kan følge med igen. */
+  const currentPageRef = useRef(viewer.currentPageNumber);
   const busyRef = useRef(busy);
   const drag = useRef<Drag | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -163,6 +165,7 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
     const bus = viewer.eventBus;
     const onPage = (e: { pageNumber: number }): void => {
       setCurrentPage(e.pageNumber);
+      currentPageRef.current = e.pageNumber;
       // D1: et sent pdf.js-sideskift (fokus/rul fra et tidligere stempel) må ikke flytte en placering under godkendelse.
       if (pinnedRef.current || approvingRef.current || busyRef.current) return;
       setPageIndex(Math.max(0, e.pageNumber - 1));
@@ -231,10 +234,17 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
     if (b.width <= 0 || b.height <= 0) return false;
     // Side og felt fastfryses her: præcis det, brugeren ser ved godkendelsen, indsættes.
     approvingRef.current = true;
+    let ok = false;
     try {
-      return await onApprove(pageIndex, viewportBoxToPdfRect(view, b));
+      ok = await onApprove(pageIndex, viewportBoxToPdfRect(view, b));
+      return ok;
     } finally {
       approvingRef.current = false;
+      // Mislykket godkendelse på en ufastlåst placering: følg igen visningens side (review fund 8).
+      if (!ok && !pinnedRef.current && currentPageRef.current - 1 !== pageIndex && currentPageRef.current >= 1) {
+        setPageIndex(currentPageRef.current - 1);
+        setNorm(null);
+      }
     }
   }, [viewer, pageIndex, norm, aspect, onApprove]);
 
