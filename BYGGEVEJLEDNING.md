@@ -87,10 +87,10 @@ Den portable fil kan startes manuelt, men e2e skal pege på exe-filen fra den ud
 
 ## Kontrolvariant «STYRBAR» (MÅ ALDRIG UDRULLES)
 
-Formål: Esther og Åge kan gentest D1/D2 direkte mod produktkoden ved at styre exe'en udefra med Playwright over CDP og lægge langsom billedafkodning på udefra. Produktet selv afviser fjernfejlfinding (N7).
+Formål: Esther og Åge kan gentest D1/D2 direkte mod produktkoden ved at styre exe'en udefra med Playwright over CDP og lægge langsom billedafkodning på udefra. Produktet selv ser bort fra fejlfindingsflag (N7).
 
 - Filnavne: `Bjorstrup-PDF-1.0.3-STYRBAR-portable-ALDRIG-UDRUL.exe` og `Bjorstrup-PDF-1.0.3-STYRBAR-win-ALDRIG-UDRUL.zip`. Ingen installer, ingen filtilknytning. Må aldrig gives til brugere, lægges i produktmappen eller udrulles.
-- Samme `app.asar` som produktet (bevis: identisk sha256 i `asar-kontrol.txt`). Eneste forskel: exe-navnet `Bjorstrup-PDF-STYRBAR.exe` og sikringen `EnableNodeCliInspectArguments` = til. Produktets kode læser denne sikring i sin egen exe, når der er givet et fejlfindingsflag; er den fra, afsluttes programmet med exit 1.
+- Samme `app.asar` som produktet (bevis: identisk sha256 i `asar-kontrol.txt`). Eneste forskel: exe-navnet `Bjorstrup-PDF-STYRBAR.exe` og sikringen `EnableNodeCliInspectArguments` = til. Produktets kode læser denne sikring i sin egen exe, når der er givet et fejlfindingsflag. Fjernstyring kræver både exe-navnet med STYRBAR og sikringen. Ellers fjernes Chromiums fejlfindingsflag, før DevTools-serveren starter, programmet starter normalt, og startloggen får `event=debug-switch-ignored`. Node-flaget `--inspect` virker ikke, fordi sikringen er slået fra.
 - Datamappe: `%APPDATA%\Bjorstrup-PDF STYRBAR Portable` (portable) eller `%APPDATA%\Bjorstrup-PDF STYRBAR` (zip). Den rører aldrig Lars' data.
 
 Byg (efter `npm run build`, så `dist/` er produktets):
@@ -134,7 +134,14 @@ v1.01-produktet har ingen N7-spærre og kan derfor styres på samme måde:
 <sti>\Bjorstrup-PDF.exe --remote-debugging-port=9333
 ```
 
-Kør samme script med samme forsinkelse (fx 1500 ms) mod v1.01. Forventet: D1 (underskriften lander på side 1 i stedet for den aktuelle side) og/eller D2 (gem/eksport af formularen afbrydes) kan udløses i v1.01. Mod STYRBAR 1.0.3 skal de ikke kunne udløses. Brug en isoleret Windows-profil eller testmappe, så v1.01 ikke rører Lars' data (v1.01 bruger `%APPDATA%\Bjorstrup-PDF`).
+Kør samme script med samme forsinkelse (fx 1500 ms) mod v1.01. Alternativ til forsinket afkodning: CPU-drosling over CDP, som på boksen udløste D1 i v1.01 fra 4 gange langsommere CPU:
+
+```js
+const cdp = await page.context().newCDPSession(page);
+await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+```
+
+Opskrift (kun brugerfladen, ingen testkroge): åbn en PDF med mindst 4 sider, gå til side 2, tryk G, tegn en underskrift, klik «Approve and add signature» og blad straks (inden for et sekund) videre til side 4 med PageDown eller rullehjulet. I v1.01 og v1.02 springer visningen tilbage til side 2, når underskriften er tegnet (N8). Start derefter en ny underskrift og godkend: i v1.01/v1.02 lander den på side 2 (D1). I v1.03 bliver visningen på side 4, og den nye underskrift lander på side 4. Forventet: D1 (underskriften lander på side 1 i stedet for den aktuelle side) og/eller D2 (gem/eksport af formularen afbrydes) kan udløses i v1.01. Mod STYRBAR 1.0.3 skal de ikke kunne udløses. Brug en isoleret Windows-profil eller testmappe, så v1.01 ikke rører Lars' data (v1.01 bruger `%APPDATA%\Bjorstrup-PDF`).
 
 ### Bevis for at produktet afviser fjernfejlfinding
 
@@ -142,7 +149,7 @@ Kør samme script med samme forsinkelse (fx 1500 ms) mod v1.01. Forventet: D1 (u
 node tests/packaged/n7-fjernfejlfinding.mjs <produkt-exe> [<styrbar-exe>]
 ```
 
-Kontrollerer, at produktet afslutter med exit 1 og ikke åbner porten ved `--remote-debugging-port`, `--inspect`, `--inspect-brk` og `--remote-debugging-pipe`, at det starter normalt uden flag, og at STYRBAR svarer på CDP og kan styres med `connectOverCDP`. På den fælles computer køres det mod Linux-pakker af samme konfiguration (samme app.asar). På Windows kan Esther køre det mod `Bjorstrup-PDF.exe` fra produktets zip og `Bjorstrup-PDF-STYRBAR.exe`.
+Kontrollerer, at produktet ved `--remote-debugging-port`, `--inspect`, `--inspect-brk` og `--remote-debugging-pipe` starter normalt, ikke åbner porten og skriver `event=debug-switch-ignored` i startloggen, at det starter normalt uden flag, og at STYRBAR svarer på CDP og kan styres med `connectOverCDP`. På den fælles computer køres det mod Linux-pakker af samme konfiguration (samme app.asar). På Windows kan Esther køre det mod `Bjorstrup-PDF.exe` fra produktets zip og `Bjorstrup-PDF-STYRBAR.exe`.
 
 ### Testbygningen
 

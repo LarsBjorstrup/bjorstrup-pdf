@@ -1,9 +1,9 @@
 // N7 (v1.03): kontrol af fjernfejlfinding i de pakkede udgaver.
 // Brug: node tests/packaged/n7-fjernfejlfinding.mjs <produkt-exe> [<styrbar-exe>]
-// Produktet skal afvise --remote-debugging-port, --remote-debugging-pipe og --inspect (exit 1, port lukket)
-// og starte normalt uden flag. Kontrolvarianten STYRBAR skal svare på CDP og kunne styres med Playwright.
+// Produktet skal se bort fra --remote-debugging-port, --remote-debugging-pipe og --inspect: det starter normalt,
+// porten åbnes aldrig, og startloggen får linjen event=debug-switch-ignored. Uden flag starter det normalt. Kontrolvarianten STYRBAR skal svare på CDP og kunne styres med Playwright.
 import { spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
@@ -20,28 +20,37 @@ function start(exe, args) {
   for (const k of Object.keys(env)) if (k.startsWith("BJPDF_")) delete env[k];
   const child = spawn(exe, [...args, "--no-sandbox"], { env, stdio: ["ignore", "ignore", "pipe"] });
   const exited = new Promise((r) => child.on("exit", (code) => r(code)));
-  return { child, exited };
+  return { child, exited, home };
+}
+function startLogText(home) {
+  try {
+    const cfg = path.join(home, ".config");
+    return readdirSync(cfg).map((d) => { try { return readFileSync(path.join(cfg, d, "logs", "start.log"), "utf8"); } catch { return ""; } }).join("");
+  } catch { return ""; }
 }
 async function portAnswers(port) {
   try { const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(800) }); return r.ok; } catch { return false; }
 }
-async function refused(label, args, port) {
-  const { child, exited } = start(product, args);
-  let opened = false, code = null;
+async function ignored(label, args, port) {
+  const { child, exited, home } = start(product, args);
+  let opened = false;
+  let code = null;
   const t0 = Date.now();
-  while (Date.now() - t0 < 10_000) {
+  while (Date.now() - t0 < 6000) {
     if (port && (await portAnswers(port))) opened = true;
     code = await Promise.race([exited, sleep(250).then(() => null)]);
     if (code !== null) break;
   }
-  if (code === null) { child.kill("SIGKILL"); await exited; }
-  check(code === 1 && !opened, `produkt afviser ${label}: exit=${code}, port åben=${opened}`);
+  const running = code === null;
+  child.kill("SIGTERM"); await Promise.race([exited, sleep(5000)]); child.kill("SIGKILL");
+  const logged = /event=debug-switch-ignored/.test(startLogText(home));
+  check(running && !opened && logged, `produkt ser bort fra ${label}: kører=${running}, port åben=${opened}, logget=${logged}`);
 }
 
-await refused("--remote-debugging-port", ["--remote-debugging-port=9341"], 9341);
-await refused("--inspect", ["--inspect=9342"], 9342);
-await refused("--inspect-brk", ["--inspect-brk=9343"], 9343);
-await refused("--remote-debugging-pipe", ["--remote-debugging-pipe"], null);
+await ignored("--remote-debugging-port", ["--remote-debugging-port=9341"], 9341);
+await ignored("--inspect", ["--inspect=9342"], 9342);
+await ignored("--inspect-brk", ["--inspect-brk=9343"], 9343);
+await ignored("--remote-debugging-pipe", ["--remote-debugging-pipe"], null);
 {
   const { child, exited } = start(product, []);
   const code = await Promise.race([exited, sleep(5000).then(() => "kører")]);

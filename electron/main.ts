@@ -66,9 +66,13 @@ if (
   // aldrig fjernstyres mod brugerens rigtige data (review V1).
   !(styrbar && fuseEnabled(readFuseWireFromFile(process.execPath), FUSE_ENABLE_NODE_CLI_INSPECT))
 ) {
-  startLog("refused-debug-switch");
-  app.exit(1);
-  process.exit(1);
+  // N7 (Esthers anbefaling): produktet starter normalt og ser bort fra flaget. Node-inspektøren er
+  // slået fra med sikringen (fuse); Chromiums fjernfejlfinding fjernes her, før browserprocessen
+  // starter sin DevTools-server. Én linje i startloggen; flagets værdi logges ikke.
+  for (const sw of ["remote-debugging-port", "remote-debugging-pipe", "remote-debugging-address", "remote-allow-origins"]) {
+    if (app.commandLine.hasSwitch(sw)) app.commandLine.removeSwitch(sw);
+  }
+  startLog("debug-switch-ignored");
 }
 
 startLog("start", { version: app.getVersion(), edition, packaged: app.isPackaged, testBuild: isCompiledTestBuild() });

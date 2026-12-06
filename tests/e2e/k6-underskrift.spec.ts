@@ -337,3 +337,43 @@ test("gentag af underskrift ruller ikke visningen (A1)", async () => {
   expect((await state(l.page)).page).toBe(4);
   expect(Math.abs(after - before)).toBeLessThan(2);
 });
+
+test("N8: bladrer man videre, før underskriften er tilføjet, bliver visningen og placeringen på den nye side", async () => {
+  const dir = tmpDir();
+  l = await launch(tmpDir(), [FIX("small.pdf")]);
+  await waitForDocument(l.page, "small.pdf");
+  const images = await signatureVariants(l.page, 2);
+  await slowImageDecoding(l.page, 1500);
+  const signatures = () => l!.page.evaluate(() => window.__folioTest!.getSignatureCount());
+  const page = async () => (await state(l!.page)).page;
+
+  // 1) Underskrift på side 2; straks efter «Approve» bladres til side 4 (afkodningen er ikke færdig).
+  await l.page.evaluate(() => window.__folioTest!.goToPage(2));
+  await expect.poll(page).toBe(2);
+  await l.page.evaluate((d) => window.__folioTest!.startSignatureFromTestImage(d), images[0]);
+  await l.page.getByTestId("sig-approve").click();
+  await l.page.evaluate(() => window.__folioTest!.goToPage(4));
+  await expect.poll(page).toBe(4);
+  expect(await signatures()).toBe(0); // stadig ikke tilføjet: det er N8-forløbet
+  await expect.poll(signatures, { timeout: 15_000 }).toBe(1);
+  await l.page.waitForTimeout(2500); // pdf.js tegner og fokuserer stemplet asynkront bagefter
+  const after1 = await page();
+  console.log(`N8: side efter tilføjelse: ${after1} (forventet 4)`);
+  expect(after1).toBe(4);
+
+  // 2) Næste underskrift placeres på den side, man står på (4), ikke på side 1 eller 2.
+  await l.page.evaluate((d) => window.__folioTest!.startSignatureFromTestImage(d), images[1]);
+  await l.page.getByTestId("sig-approve").click();
+  await expect.poll(signatures, { timeout: 15_000 }).toBe(2);
+  await l.page.waitForTimeout(2000);
+  expect(await page()).toBe(4);
+  await expect
+    .poll(async () => (await l!.page.evaluate(() => window.__folioTest!.getApprovedSignatures())).map((a) => a.pageIndex))
+    .toEqual([1, 3]);
+  const out = path.join(dir, "n8.pdf");
+  expect((await l.page.evaluate((p) => window.__folioTest!.exportTo(p), out)).result.ok).toBe(true);
+  const info = await inspectPdf(out);
+  const stampPages = info.annots.filter((a) => a.subtype === "Stamp").map((a) => a.page).sort();
+  console.log(`N8: stempler på sider ${stampPages.join(",")}`);
+  expect(stampPages).toEqual([2, 4]);
+});
