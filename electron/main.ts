@@ -13,7 +13,7 @@ import { SettingsStore } from "./settings";
 import { sanitizeSettingsPatch } from "./settingsCore";
 import { FUSE_ENABLE_NODE_CLI_INSPECT, fuseEnabled, readFuseWireFromFile } from "./fuseCore";
 import { initStartLog, startLog, startLogError } from "./startLog";
-import { allowTestHooks, hasDebugSwitch, isCompiledTestBuild, testSavePath } from "./testModeCore";
+import { allowTestHooks, debugEnvNames, debugSwitchNames, hasDebugSwitch, isCompiledTestBuild, testSavePath } from "./testModeCore";
 import { UpdaterService } from "./updater";
 import {
   findPdfInArgv,
@@ -56,15 +56,25 @@ initStartLog();
 // electron-builder.yml slår Node-inspektøren fra allerede før denne kode kører.
 // Kontrolvarianten «STYRBAR» (samme app.asar som produktet) må fjernstyres, fordi dens exe har
 // sikringen EnableNodeCliInspectArguments slået til. Sikringen læses kun, når der er et flag.
-const debugRequested =
-  hasDebugSwitch(process.argv) || app.commandLine.hasSwitch("remote-debugging-port") || app.commandLine.hasSwitch("remote-debugging-pipe");
+// Kun navne fra faste lister logges (debugSwitchNames/debugEnvNames) – aldrig værdier, filnavne eller stier.
+const debugSwitches = debugSwitchNames(process.argv);
+for (const sw of ["remote-debugging-port", "remote-debugging-pipe"]) {
+  if (app.commandLine.hasSwitch(sw) && !debugSwitches.includes(sw)) debugSwitches.push(sw);
+}
+const debugEnv = debugEnvNames(process.env);
+const debugRequested = debugSwitches.length > 0 || debugEnv.length > 0 || hasDebugSwitch(process.argv);
+const debugAllowed = styrbar && debugRequested && fuseEnabled(readFuseWireFromFile(process.execPath), FUSE_ENABLE_NODE_CLI_INSPECT);
+const logDebugFields = { switches: debugSwitches.join(",") || "-", env: debugEnv.join(",") || "-" };
+if (debugRequested && app.isPackaged && !isCompiledTestBuild() && debugAllowed) {
+  startLog("debug-switch-allowed-styrbar", logDebugFields);
+}
 if (
   debugRequested &&
   app.isPackaged &&
   !isCompiledTestBuild() &&
   // Kræver BÅDE STYRBAR-exe-navn (=> egen datamappe) OG sikringen, så en forkert navngivet bygning
   // aldrig fjernstyres mod brugerens rigtige data (review V1).
-  !(styrbar && fuseEnabled(readFuseWireFromFile(process.execPath), FUSE_ENABLE_NODE_CLI_INSPECT))
+  !debugAllowed
 ) {
   // N7 (Esthers anbefaling): produktet starter normalt og ser bort fra flaget. Node-inspektøren er
   // slået fra med sikringen (fuse); Chromiums fjernfejlfinding fjernes her, før browserprocessen
@@ -72,7 +82,10 @@ if (
   for (const sw of ["remote-debugging-port", "remote-debugging-pipe", "remote-debugging-address", "remote-allow-origins"]) {
     if (app.commandLine.hasSwitch(sw)) app.commandLine.removeSwitch(sw);
   }
-  startLog("debug-switch-ignored");
+  // NODE_OPTIONS og ELECTRON_RUN_AS_NODE er allerede virkningsløse via sikringerne; de fjernes også
+  // fra miljøet, så eventuelle underprocesser ikke arver dem.
+  for (const name of debugEnv) delete process.env[name];
+  startLog("debug-switch-ignored", logDebugFields);
 }
 
 startLog("start", { version: app.getVersion(), edition, packaged: app.isPackaged, testBuild: isCompiledTestBuild() });

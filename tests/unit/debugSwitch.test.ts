@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { hasDebugSwitch } from "../../electron/testModeCore";
+import { debugEnvNames, debugSwitchNames, hasDebugSwitch } from "../../electron/testModeCore";
 
 const EXE = "C:\\Program Files\\Bjorstrup-PDF\\Bjorstrup-PDF.exe";
 
@@ -30,5 +30,21 @@ describe("hasDebugSwitch (N7)", () => {
     expect(hasDebugSwitch([EXE, "-inspect"])).toBe(false);
     expect(hasDebugSwitch([])).toBe(false);
     expect(hasDebugSwitch([EXE, 42, null, undefined])).toBe(false);
+  });
+});
+
+
+describe("N7: kun navne i startloggen", () => {
+  it("returnerer kanoniske navne uden værdier, stier eller filnavne", () => {
+    const names = debugSwitchNames(["C:\\Users\\Lars\\Hemmelig.pdf", "--inspect-brk=127.0.0.1:9229", "--REMOTE-DEBUGGING-PORT=9333", "--inspect-port=1", "--remote-debugging-pipe", "--inspect", "/home/x/fil.pdf"]);
+    expect(names).toEqual(["inspect", "inspect-brk", "inspect-port", "remote-debugging-pipe", "remote-debugging-port"]);
+    for (const n of names) expect(n).toMatch(/^[a-z-]+$/);
+  });
+  it("tom liste uden kontakter", () => {
+    expect(debugSwitchNames(["C:\\fil.pdf", "--allow-file-access"])).toEqual([]);
+  });
+  it("miljøvariabler logges kun med navn", () => {
+    expect(debugEnvNames({ NODE_OPTIONS: "--inspect=9229 --require C:\\x.js", ELECTRON_RUN_AS_NODE: "1", PATH: "x" })).toEqual(["NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"]);
+    expect(debugEnvNames({ NODE_OPTIONS: "" })).toEqual([]);
   });
 });

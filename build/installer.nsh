@@ -23,6 +23,16 @@
   ${SKIP}:
 !macroend
 
+; Slet OpenWithProgids-værdien FILECLASS, kun hvis klassenøglen ikke findes (forældreløs v1.00-rest).
+; Findes nøglen (et andet program bruger samme ProgID), røres værdien ikke.
+!macro BJPDF_ClearOrphanOpenWith FILECLASS SKIP
+  ClearErrors
+  EnumRegKey $R8 SHELL_CONTEXT "Software\Classes\${FILECLASS}" 0
+  IfErrors 0 ${SKIP}
+    DeleteRegValue SHELL_CONTEXT "Software\Classes\.pdf\OpenWithProgids" "${FILECLASS}"
+  ${SKIP}:
+!macroend
+
 !macro customInstall
   WriteRegStr SHELL_CONTEXT "Software\Classes\${BJPDF_PROGID}" "" "PDF document"
   WriteRegStr SHELL_CONTEXT "Software\Classes\${BJPDF_PROGID}\DefaultIcon" "" "$appExe,0"
@@ -30,7 +40,7 @@
   WriteRegStr SHELL_CONTEXT "Software\Classes\${BJPDF_PROGID}\shell\open" "" "Open with Bjorstrup-PDF"
   WriteRegStr SHELL_CONTEXT "Software\Classes\${BJPDF_PROGID}\shell\open\command" "" '"$appExe" "%1"'
   WriteRegNone SHELL_CONTEXT "Software\Classes\.pdf\OpenWithProgids" "${BJPDF_PROGID}"
-  DeleteRegValue SHELL_CONTEXT "Software\Classes\.pdf\OpenWithProgids" "${BJPDF_LEGACY_PROGID}"
+  !insertmacro BJPDF_ClearOrphanOpenWith "${BJPDF_LEGACY_PROGID}" bjpdf_inst_legacy_ow
   !insertmacro BJPDF_ClearOrphanDefault "${BJPDF_LEGACY_PROGID}" bjpdf_inst_legacy
   !insertmacro BJPDF_NotifyAssoc
 !macroend
@@ -42,7 +52,7 @@
   StrCmp $R9 "${BJPDF_PROGID}" 0 bjpdf_un_not_default
     DeleteRegValue SHELL_CONTEXT "Software\Classes\.pdf" ""
   bjpdf_un_not_default:
-  DeleteRegValue SHELL_CONTEXT "Software\Classes\.pdf\OpenWithProgids" "${BJPDF_LEGACY_PROGID}"
+  !insertmacro BJPDF_ClearOrphanOpenWith "${BJPDF_LEGACY_PROGID}" bjpdf_un_legacy_ow
   !insertmacro BJPDF_ClearOrphanDefault "${BJPDF_LEGACY_PROGID}" bjpdf_un_legacy
   DeleteRegKey /ifempty SHELL_CONTEXT "Software\Classes\.pdf\OpenWithProgids"
   !insertmacro BJPDF_NotifyAssoc
