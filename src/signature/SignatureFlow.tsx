@@ -31,6 +31,8 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
   const signatureRef = useRef<SignatureResult | null>(null);
   const busyRef = useRef(false);
   const genRef = useRef(0);
+  /** Igangværende godkendelser (også forældede efter en ny placering). */
+  const approvalsRef = useRef<Set<Promise<boolean>>>(new Set());
   const placementRef = useRef<SignaturePlacementHandle | null>(null);
   const hostRef = useRef(host);
   const onCloseRef = useRef(onClose);
@@ -62,6 +64,9 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
     (sig: SignatureResult) => {
       stopAllCameraTracks();
       genRef.current++;
+      // En forældet godkendelse (anden genRef) nulstiller ikke selv busy; ellers forbliver den nye placering deaktiveret.
+      busyRef.current = false;
+      setBusy(false);
       signatureRef.current = sig;
       setSignature(sig);
       setSession((n) => n + 1);
@@ -70,7 +75,7 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
     [setPhase],
   );
 
-  const approve = useCallback(
+  const runApprove = useCallback(
     async (pageIndex: number, rect: PdfRect): Promise<boolean> => {
       const sig = signatureRef.current;
       if (!sig || busyRef.current || phaseRef.current !== "place") return false;
@@ -108,6 +113,20 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
     [close, notify],
   );
 
+  const approve = useCallback(
+    (pageIndex: number, rect: PdfRect): Promise<boolean> => {
+      const job = runApprove(pageIndex, rect);
+      const approvals = approvalsRef.current;
+      approvals.add(job);
+      const forget = (): void => {
+        approvals.delete(job);
+      };
+      void job.then(forget, forget);
+      return job;
+    },
+    [runApprove],
+  );
+
   useEffect(() => {
     if (open && phaseRef.current === "closed") setPhase("create");
     else if (!open && phaseRef.current === "create") {
@@ -137,6 +156,8 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
     if (!host.isTest) return;
     const api: Required<Omit<SignatureTestRegistry, "approvedSignatures">> = {
       startSignatureFromTestImage: async (dataUrl: string) => {
+        // Som en bruger, der venter på «Adding…»: en igangværende godkendelse afsluttes før næste placering.
+        while (approvalsRef.current.size > 0) await Promise.allSettled([...approvalsRef.current]);
         const image = await loadDataUrl(dataUrl);
         startPlacement({ dataUrl, width: image.width, height: image.height, remember: false });
       },

@@ -135,9 +135,16 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
     return el;
   });
   const pinnedRef = useRef(false);
+  /** D1: side og felt er låst, mens en godkendelse kører (sat synkront i approve, før busy-prop'en når frem). */
+  const approvingRef = useRef(false);
+  const busyRef = useRef(busy);
   const drag = useRef<Drag | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const aspect = image.width > 0 && image.height > 0 ? image.width / image.height : 3;
+
+  useLayoutEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
 
   const pageView = viewer.getPageView(pageIndex);
   const vp: ViewportLike | null = pageView ? pageView.viewport : null;
@@ -149,13 +156,15 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
     pinnedRef.current = true;
     setPinned(true);
   };
+  const isLocked = (): boolean => approvingRef.current || busyRef.current;
 
   // Follow page changes until the user positions the box; re-render on zoom/rotation/re-render.
   useEffect(() => {
     const bus = viewer.eventBus;
     const onPage = (e: { pageNumber: number }): void => {
       setCurrentPage(e.pageNumber);
-      if (pinnedRef.current) return;
+      // D1: et sent pdf.js-sideskift (fokus/rul fra et tidligere stempel) må ikke flytte en placering under godkendelse.
+      if (pinnedRef.current || approvingRef.current || busyRef.current) return;
       setPageIndex(Math.max(0, e.pageNumber - 1));
       setNorm(null);
     };
@@ -201,7 +210,7 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
         setDetection({ pageIndex, suggestions, signed: result.hasDigitalSignature });
         const first = suggestions[0];
         const view = viewer.getPageView(pageIndex)?.viewport;
-        if (first && view && !pinnedRef.current) setNorm(toNorm(suggestionBox(view, first, aspect), view));
+        if (first && view && !pinnedRef.current && !approvingRef.current && !busyRef.current) setNorm(toNorm(suggestionBox(view, first, aspect), view));
       } catch {
         if (!ac.signal.aborted) setDetection({ pageIndex, suggestions: [], signed: false });
       }
@@ -214,18 +223,25 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
   }, [viewer, pageIndex, aspect]);
 
   const approve = useCallback(async (): Promise<boolean> => {
+    if (approvingRef.current || busyRef.current) return false;
     const pv = viewer.getPageView(pageIndex);
     if (!pv) return false;
     const view: ViewportLike = pv.viewport;
     const b = norm ? toPx(norm, view) : defaultBox(view, aspect);
     if (b.width <= 0 || b.height <= 0) return false;
-    return onApprove(pageIndex, viewportBoxToPdfRect(view, b));
+    // Side og felt fastfryses her: præcis det, brugeren ser ved godkendelsen, indsættes.
+    approvingRef.current = true;
+    try {
+      return await onApprove(pageIndex, viewportBoxToPdfRect(view, b));
+    } finally {
+      approvingRef.current = false;
+    }
   }, [viewer, pageIndex, norm, aspect, onApprove]);
 
   useImperativeHandle(ref, () => ({ approve }), [approve]);
 
   const startDrag = (e: ReactPointerEvent<HTMLElement>, mode: "move" | Corner): void => {
-    if (!box || busy || (e.pointerType === "mouse" && e.button !== 0)) return;
+    if (!box || busy || isLocked() || (e.pointerType === "mouse" && e.button !== 0)) return;
     e.preventDefault();
     e.stopPropagation();
     pin();
@@ -237,7 +253,7 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
     const d = drag.current;
-    if (!d || d.pointerId !== e.pointerId || !vp) return;
+    if (!d || d.pointerId !== e.pointerId || !vp || isLocked()) return;
     e.preventDefault();
     e.stopPropagation();
     const dx = e.clientX - d.startX;
@@ -261,7 +277,7 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
       return;
     }
     const delta = arrowDelta(e.key, e.shiftKey ? 10 : 1);
-    if (!delta || !box || !vp) return;
+    if (!delta || !box || !vp || isLocked()) return;
     e.preventDefault();
     e.stopPropagation();
     pin();
@@ -269,12 +285,13 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
   };
 
   const applySuggestion = (s: SignatureSuggestion): void => {
-    if (!vp) return;
+    if (!vp || isLocked()) return;
     pin();
     setNorm(toNorm(suggestionBox(vp, s, aspect), vp));
   };
 
   const moveToCurrentPage = (): void => {
+    if (isLocked()) return;
     pin();
     setPageIndex(Math.max(0, currentPage - 1));
   };
@@ -298,6 +315,7 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
                   style={{ position: "absolute", left: r.x, top: r.y, width: r.width, height: r.height }}
                   title={`Suggested: ${s.label}`}
                   aria-label={`Use suggested position: ${s.label}`}
+                  disabled={busy}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => applySuggestion(s)}
                 />
@@ -349,7 +367,7 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
           </p>
         )}
         {canMove && (
-          <button type="button" className="sig-btn" data-testid="sig-move-page" onClick={moveToCurrentPage}>
+          <button type="button" className="sig-btn" data-testid="sig-move-page" disabled={busy} onClick={moveToCurrentPage}>
             Move to page {currentPage}
           </button>
         )}

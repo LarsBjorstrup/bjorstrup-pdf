@@ -1,6 +1,6 @@
 // Kriterie 6: underskrift kun efter «Approve and add signature»; annullering ændrer intet;
 // gennemsigtighed, rotation og CropBox-placering korrekte.
-import { test, expect } from "playwright/test";
+import { test, expect, type Page } from "playwright/test";
 import path from "node:path";
 import { PDFDocument, PDFName, PDFDict, PDFArray, PDFStream, PDFRef, PDFNumber } from "pdf-lib";
 import { readFileSync } from "node:fs";
@@ -65,6 +65,39 @@ const CASES = [
   { page: 4, label: "CropBox + /Rotate 270" },
 ];
 
+/** Forsinkelse pr. createImageBitmap; genskabte på Linux både D1 og D2 før rettelsen. */
+const SLOW_DECODE_MS = 400;
+
+/** Gør billedafkodning i rendereren langsom (efterligner den pakkede Windows-build). */
+async function slowImageDecoding(page: Page, ms = SLOW_DECODE_MS): Promise<void> {
+  await page.evaluate((delayMs) => {
+    const original = window.createImageBitmap.bind(window);
+    const slowed = async (...args: Parameters<typeof createImageBitmap>): Promise<ImageBitmap> => {
+      await new Promise((r) => setTimeout(r, delayMs));
+      return original(...args);
+    };
+    window.createImageBitmap = slowed as typeof createImageBitmap;
+  }, ms);
+}
+
+/** Forskellige testunderskrifter, så hver godkendelse rammer en (langsom) afkodning i stedet for cachen. */
+async function signatureVariants(page: Page, n: number): Promise<string[]> {
+  return page.evaluate((count) => {
+    const out: string[] = [];
+    for (let k = 0; k < count; k++) {
+      const c = document.createElement("canvas");
+      c.width = 300; c.height = 100;
+      const g = c.getContext("2d")!;
+      g.strokeStyle = "#111"; g.lineWidth = 6;
+      g.beginPath(); g.moveTo(20, 70); g.bezierCurveTo(80, 10 + k * 8, 140, 110 - k * 8, 280, 30); g.stroke();
+      out.push(c.toDataURL("image/png"));
+    }
+    return out;
+  }, n);
+}
+
+const imageRefErrors = (launched: Launched): string[] => launched.logs.filter((m) => m.includes("imageRef"));
+
 test("annullér ændrer intet; godkend tilføjer gennemsigtig stempel korrekt placeret på alle sidetyper", async () => {
   const dir = tmpDir();
   l = await launch(tmpDir(), [FIX("geometry.pdf")]);
@@ -94,6 +127,11 @@ test("annullér ændrer intet; godkend tilføjer gennemsigtig stempel korrekt pl
     await expect(l.page.getByTestId("sig-approve")).toBeVisible();
     await l.page.getByTestId("sig-approve").click();
     await expect.poll(() => l!.page.evaluate(() => window.__folioTest!.getSignatureCount())).toBe(i + 1);
+    // Den nyeste godkendte underskrift skal ligge på den side, placeringen viste (D1).
+    await expect.poll(async () => (await l!.page.evaluate(() => window.__folioTest!.getApprovedSignatures())).length).toBe(i + 1);
+    const approvedNow = await l.page.evaluate(() => window.__folioTest!.getApprovedSignatures());
+    const newest = approvedNow[approvedNow.length - 1];
+    expect(newest?.pageIndex, `underskrift ${i + 1} (${c.label}) landede på forkert side`).toBe(c.page - 1);
   }
   s = await state(l.page);
   expect(s.dirty).toBe(true);
@@ -180,4 +218,67 @@ test("præcis placering: ønsket PDF-rect = gemt rect for sidens /Rotate × visn
       st[0].rect.forEach((v, k) => expect(v).toBeCloseTo(want[pi][k], 1));
     }
   }
+});
+
+test("langsom billedafkodning: underskrift følger den aktuelle side på alle fire sidetyper", async () => {
+  const dir = tmpDir();
+  l = await launch(tmpDir(), [FIX("geometry.pdf")]);
+  await waitForDocument(l.page, "geometry.pdf");
+  const images = await signatureVariants(l.page, CASES.length);
+  await slowImageDecoding(l.page);
+
+  // Kun det en bruger ville vente på: siden vises, placeringen åbner, «Approve» klikkes, underskriften er der.
+  for (const [i, c] of CASES.entries()) {
+    await l.page.evaluate((n) => window.__folioTest!.goToPage(n), c.page);
+    await expect.poll(async () => (await state(l!.page)).page).toBe(c.page);
+    await l.page.evaluate((d) => window.__folioTest!.startSignatureFromTestImage(d), images[i]);
+    await l.page.getByTestId("sig-approve").click();
+    await expect.poll(() => l!.page.evaluate(() => window.__folioTest!.getSignatureCount())).toBe(i + 1);
+  }
+
+  const out = path.join(dir, "langsom.pdf");
+  const res = await l.page.evaluate((p) => window.__folioTest!.exportTo(p), out);
+  expect(res.result.ok, `eksport fejlede; log: ${imageRefErrors(l).join(" | ")}`).toBe(true);
+  expect(imageRefErrors(l)).toEqual([]);
+
+  await expect
+    .poll(async () => (await l!.page.evaluate(() => window.__folioTest!.getApprovedSignatures())).map((a) => a.pageIndex))
+    .toEqual([0, 1, 2, 3]);
+  const approved = await l.page.evaluate(() => window.__folioTest!.getApprovedSignatures());
+  const info = await inspectPdf(out);
+  for (const c of CASES) {
+    const got = stFor(info, c.page);
+    const want = approved.find((a) => a.pageIndex === c.page - 1);
+    console.log(`LANGSOM side ${c.page} (${c.label}): godkendt=${JSON.stringify(want?.rect)} gemt=${JSON.stringify(got.rect)}`);
+    expect(want, `godkendt placering for side ${c.page} mangler`).toBeTruthy();
+    want!.rect.forEach((v, k) => expect(got.rect[k]).toBeCloseTo(v, 1));
+  }
+});
+
+test("formular: eksport straks efter godkendelse lykkes, også ved langsom billedafkodning", async () => {
+  const dir = tmpDir();
+  l = await launch(tmpDir(), [FIX("form-signature.pdf")]);
+  await waitForDocument(l.page, "form-signature.pdf");
+  const img = await testSignatureDataUrl(l.page);
+  await slowImageDecoding(l.page);
+
+  await l.page.evaluate((d) => window.__folioTest!.startSignatureFromTestImage(d), img);
+  // Brugeren ser forslaget, før der godkendes.
+  await expect(l.page.getByText(/^Suggested: /)).toBeVisible();
+  await l.page.getByTestId("sig-approve").click();
+  await expect.poll(() => l!.page.evaluate(() => window.__folioTest!.getSignatureCount())).toBe(1);
+
+  // Straks: ingen ventetid mellem godkendelse og eksport (D2).
+  const out = path.join(dir, "form-straks.pdf");
+  const res = await l.page.evaluate((p) => window.__folioTest!.exportTo(p), out);
+  expect(res.result.ok, `eksport fejlede; log: ${imageRefErrors(l).join(" | ")}`).toBe(true);
+  expect(imageRefErrors(l)).toEqual([]);
+
+  const st = (await inspectPdf(out)).annots.filter((a) => a.subtype === "Stamp");
+  console.log("FORMULAR (langsom) stempel rect:", JSON.stringify(st[0]?.rect), "felt [130,180,350,230]");
+  expect(st.length).toBe(1);
+  const [x1, y1, x2, y2] = st[0].rect;
+  const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+  expect(cx).toBeGreaterThan(130); expect(cx).toBeLessThan(350);
+  expect(cy).toBeGreaterThan(180); expect(cy).toBeLessThan(230);
 });

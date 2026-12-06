@@ -31,6 +31,8 @@ const HIGHLIGHT_OPTION = "yellow=#FFFF98,green=#53FFBC,blue=#80EBFF,pink=#FFCBE6
 const RENDERING_FINISHED = 3;
 const TEXT_CACHE_PAGES = 300;
 const MAX_SEARCH_RESULTS = 500;
+/** Hvor længe gem/eksport/print højst venter på, at stempelbilleder er indlæst (D2). */
+const STAMP_READY_MS = 10_000;
 
 export type EditorTool = Exclude<ToolName, "signature">;
 export type PasswordReason = "need" | "incorrect";
@@ -86,12 +88,25 @@ export interface ViewerEvents {
 }
 
 /** Subset of pdf.js internals used by Folio (not part of the public typings). */
-export interface EditorLike { remove(): void; isEmpty?(): boolean }
+export interface EditorLike {
+  remove(): void;
+  isEmpty?(): boolean;
+  rebuild?(): void;
+  div?: HTMLElement | null;
+  annotationElementId?: string | null;
+}
 export interface EditorLayerLike { div?: HTMLDivElement; deserialize(data: Record<string, unknown>): Promise<EditorLike | null>; add(editor: EditorLike): void }
+/** pdf.js ImageManager-post: getFromUrl giver én reference, som skal frigives med deleteId. */
+export interface ImageDataLike { id: string; bitmap: ImageBitmap | HTMLImageElement | null; isSvg?: boolean }
+export interface ImageManagerLike {
+  getFromUrl(url: string): Promise<ImageDataLike | null>;
+  deleteId(id: string): void;
+}
 export interface EditorUIManagerLike {
   getLayer(pageIndex: number): EditorLayerLike | null | undefined;
   addCommands(p: { cmd: () => void; undo: () => void; mustExec?: boolean }): void;
   highlightSelection?(methodOfCreation?: string): void;
+  imageManager?: ImageManagerLike;
 }
 export interface PageViewLike { div: HTMLDivElement; renderingState: number; pdfPage: PDFPageProxy | null; viewport: ReturnType<PDFPageProxy["getViewport"]> }
 export interface StampRequest { pageIndex: number; rect: [number, number, number, number]; dataUrl: string; altText?: string }
@@ -182,6 +197,10 @@ export class ViewerController {
   private readonly viewer: PDFViewer;
   private readonly containerEl: HTMLDivElement;
   private readonly cleanups: Array<() => void> = [];
+  /** Igangværende addStampFromDataUrl-kald (afgøres altid, også ved fejl); saveSnapshot venter på dem. */
+  private readonly stampJobs = new Set<Promise<void>>();
+  /** Stempler indsættes ét ad gangen, så STAMP-tilstandsskift aldrig flettes. */
+  private stampQueue: Promise<void> = Promise.resolve();
   private doc: PDFDocumentProxy | null = null;
   private ui: EditorUIManagerLike | null = null;
   private generation = 0;
@@ -469,39 +488,81 @@ export class ViewerController {
     return ((this.getPageView(pageIndex)?.pdfPage?.rotate ?? 0) + this.viewer.pagesRotation) % 360;
   }
 
-  /** Adds a transparent stamp (rect in PDF user space incl. CropBox offset) as one undoable command. */
-  async addStampFromDataUrl({ pageIndex, rect, dataUrl, altText = "Signature" }: StampRequest): Promise<void> {
+  /**
+   * Adds a transparent stamp (rect in PDF user space incl. CropBox offset) as one undoable command.
+   * Kald udføres efter hinanden, og saveSnapshot venter på igangværende kald (D2).
+   */
+  addStampFromDataUrl(request: StampRequest): Promise<void> {
     const gen = this.generation;
+    const job = this.stampQueue.then(() => this.insertStamp(request, gen));
+    const settled = job.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.stampQueue = settled;
+    this.stampJobs.add(settled);
+    void settled.then(() => this.stampJobs.delete(settled));
+    return job;
+  }
+
+  private async insertStamp({ pageIndex, rect, dataUrl, altText = "Signature" }: StampRequest, gen: number): Promise<void> {
+    if (gen !== this.generation) throw new Error("The page is not ready for annotations.");
     await this.ensurePageRendered(pageIndex);
+    const ui = this.ui;
+    const images = ui?.imageManager;
+    if (!ui || !images || gen !== this.generation) throw new Error("The page is not ready for annotations.");
+    // D1/D2: afkod billedet gennem pdf.js' ImageManager FØR editoren findes. Med { bitmapId, bitmap }
+    // tegner StampEditor.render() sit canvas synkront: ingen asynkron #getBitmap, intet sent
+    // div.focus() fra #getBitmapDone (som rullede visningen), og saveDocument ser aldrig et stempel uden billede.
+    const image = await images.getFromUrl(dataUrl).catch(() => null);
+    // getFromUrl giver én reference; den ejes her, indtil editoren overtager den (editor.remove() -> deleteId).
+    let ownedImageId: string | null = image?.bitmap ? image.id : null;
     const previous = this.mode;
-    let added: { div?: HTMLElement } | null = null;
-    await this.setEditorMode(ET.STAMP);
+    let switched = false;
+    let added: EditorLike | null = null;
     try {
-      const ui = this.ui;
-      const layer = ui?.getLayer(pageIndex);
-      if (!ui || !layer || gen !== this.generation) throw new Error("The page is not ready for annotations.");
+      if (!image?.bitmap) throw new Error("The signature image could not be decoded.");
+      if (gen !== this.generation || this.ui !== ui) throw new Error("The page is not ready for annotations.");
+      switched = true;
+      await this.setEditorMode(ET.STAMP);
+      const layer = ui.getLayer(pageIndex);
+      if (!layer || gen !== this.generation) throw new Error("The page is not ready for annotations.");
       const rotation = this.stampRotation(pageIndex);
       const editor = await layer.deserialize({
         annotationType: ET.STAMP,
-        bitmapUrl: dataUrl,
+        bitmapId: image.id,
+        bitmap: image.bitmap,
         rect: stampDeserializeRect(rect, rotation, this.pageOrigin(pageIndex)),
         rotation,
         pageIndex,
         isCopy: true,
-        isSvg: false,
+        isSvg: image.isSvg ?? false,
         accessibilityData: { decorative: false, altText },
       });
+      // Editoren ejer nu referencen. Skiftede dokumentet imens, forsvinder ImageManager med det gamle dokument.
+      if (editor) ownedImageId = null;
       if (!editor || gen !== this.generation) throw new Error("Could not create the signature annotation.");
       // pdf.js flytter en indsat kopi med sin egen størrelse ("paste"-forskydning), medmindre den er
       // markeret som klon. Underskriften skal ligge præcis på den godkendte placering.
       (editor as unknown as { isClone?: boolean }).isClone = true;
-      ui.addCommands({ cmd: () => layer.add(editor), undo: () => editor.remove(), mustExec: true });
-      added = editor as unknown as { div?: HTMLElement };
+      let redo = false;
+      ui.addCommands({
+        cmd: () => {
+          layer.add(editor);
+          // Fortryd frigiver billedet (remove -> deleteId); ved gentag henter rebuild() det igen.
+          if (redo) editor.rebuild?.();
+          redo = true;
+        },
+        undo: () => editor.remove(),
+        mustExec: true,
+      });
+      added = editor;
     } finally {
+      if (ownedImageId !== null) images.deleteId(ownedImageId);
       // Review-fund 4: forlad altid STAMP-tilstand straks, også ved fejl (ellers kan et klik oprette et ekstra stempel).
-      if (gen === this.generation) await this.setEditorMode(previous === ET.STAMP ? ET.NONE : previous).catch(() => undefined);
+      if (switched && gen === this.generation) await this.setEditorMode(previous === ET.STAMP ? ET.NONE : previous).catch(() => undefined);
     }
-    // Review-fund 13: vent (uden for STAMP-tilstand) til billedet er tegnet, så gem/print straks efter ikke giver et tomt stempel.
+    // Review-fund 13: canvas'et oprettes nu synkront; ventetiden er kun en sikring.
     await this.waitUntil(() => gen !== this.generation || Boolean(added?.div?.querySelector("canvas")), 5000).catch(() => undefined);
   }
 
@@ -513,19 +574,46 @@ export class ViewerController {
 
   /** Non-empty editors in annotationStorage, optionally of one type ("stamp" | "ink" | "highlight" | "freetext"). */
   countEditors(type?: string): number {
+    return this.storedEditors(type).length;
+  }
+  countStampEditors(): number { return this.countEditors("stamp"); }
+
+  private storedEditors(type?: string): EditorLike[] {
     const storage = this.doc?.annotationStorage;
-    if (!storage) return 0;
-    let n = 0;
+    const out: EditorLike[] = [];
+    if (!storage) return out;
     for (const [, value] of storage as unknown as Iterable<[string, unknown]>) {
       if (typeof value !== "object" || value === null) continue;
       const kind = (value.constructor as { _type?: unknown })._type;
       if (typeof kind !== "string" || (type && kind !== type)) continue;
-      if ((value as EditorLike).isEmpty?.()) continue;
-      n++;
+      const editor = value as EditorLike;
+      if (editor.isEmpty?.()) continue;
+      out.push(editor);
     }
-    return n;
+    return out;
   }
-  countStampEditors(): number { return this.countEditors("stamp"); }
+
+  /** Nye stempler (uden annotationElementId), hvis billede endnu ikke er tegnet; saveDocument ville fejle på dem. */
+  private unreadyStampCount(): number {
+    return this.storedEditors("stamp").filter((e) => !e.annotationElementId && !e.div?.querySelector("canvas")).length;
+  }
+
+  /**
+   * D2 (sikring, også for stempler fra pdf.js' eget stempelværktøj eller indsæt): vent på igangværende
+   * addStampFromDataUrl og på at alle nye stempler har et canvas. Ellers giver pdf.js' worker
+   * "Cannot destructure property 'imageRef' ..."; i stedet afvises med en forståelig fejl.
+   */
+  private async waitForStampImages(doc: PDFDocumentProxy): Promise<void> {
+    const ready = await this.waitUntil(
+      () => this.doc !== doc || (this.stampJobs.size === 0 && this.unreadyStampCount() === 0),
+      STAMP_READY_MS,
+    ).then(
+      () => true,
+      () => false,
+    );
+    if (this.doc !== doc) throw new StaleOperationError();
+    if (!ready) throw new Error("An image is still loading. Try again in a moment.");
+  }
 
   // ---- save ----
   /** Full PDF with editors and form values serialized (matches the current undo state). */
@@ -536,6 +624,7 @@ export class ViewerController {
    */
   async saveSnapshot(): Promise<{ bytes: Uint8Array; seq: number }> {
     const doc = this.requireDoc();
+    await this.waitForStampImages(doc);
     const active = document.activeElement;
     if (active instanceof HTMLElement && this.containerEl.contains(active)) active.blur(); // commit free text
     doc.annotationStorage.resetModified(); // genaktiverer onSetModified: senere ændringer tæller modSeq op

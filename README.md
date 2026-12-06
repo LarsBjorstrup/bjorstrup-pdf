@@ -1,4 +1,4 @@
-# Bjorstrup-PDF v1.01
+# Bjorstrup-PDF v1.02
 
 Bjorstrup-PDF er en let PDF-læser og -skriver til Windows. Den kan åbne, læse, søge, markere, tegne, skrive tekstnoter, underskrive visuelt, printe og gemme. Alt sker lokalt på computeren: ingen upload og ingen telemetri.
 

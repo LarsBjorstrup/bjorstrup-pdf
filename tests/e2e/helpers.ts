@@ -21,9 +21,11 @@ export interface Launched { app: ElectronApplication; page: Page; requests: stri
 
 export async function launch(userData: string, args: string[] = [], extraEnv: Record<string, string> = {}): Promise<Launched> {
   const packagedExec = process.env.BJPDF_E2E_EXEC;
+  // Ekstra Chromium-flag, fx "--force-device-scale-factor=1.5" for at efterligne Windows-skalering.
+  const extra = (process.env.BJPDF_E2E_ARGS ?? "").split(" ").filter(Boolean);
   const app = await _electron.launch({
     executablePath: packagedExec || electronPath,
-    args: packagedExec ? [...args] : [APP_DIR, ...args],
+    args: packagedExec ? [...extra, ...args] : [...extra, APP_DIR, ...args],
     cwd: packagedExec ? path.dirname(packagedExec) : APP_DIR,
     env: { ...process.env, BJPDF_TEST: "1", BJPDF_TEST_FORCE_PROTOCOL: "1", BJPDF_TEST_USER_DATA: userData, BJPDF_TEST_FAKE_CAMERA: "1", ...extraEnv },
   });

@@ -1,4 +1,4 @@
-# Byggevejledning for Bjorstrup-PDF v1.01
+# Byggevejledning for Bjorstrup-PDF v1.02
 
 ## På Windows (anbefalet til den endelige installer)
 
@@ -9,9 +9,9 @@
    npm run dist:win
    ```
 3. Resultatet ligger i `release/`:
-   - `Bjorstrup-PDF-Setup-1.0.1.exe`: NSIS-installer til den aktuelle bruger, med genveje og tilknytning til PDF-filer.
-   - `Bjorstrup-PDF-1.0.1-portable.exe`: kan køres uden installation og opdaterer sig ikke selv.
-   - `Bjorstrup-PDF-1.0.1-win.zip`: den udpakkede app.
+   - `Bjorstrup-PDF-Setup-1.0.2.exe`: NSIS-installer til den aktuelle bruger, med genveje og tilknytning til PDF-filer.
+   - `Bjorstrup-PDF-1.0.2-portable.exe`: kan køres uden installation og opdaterer sig ikke selv.
+   - `Bjorstrup-PDF-1.0.2-win.zip`: den udpakkede app.
 
 Installeren er ikke kodesigneret, så Windows SmartScreen kan advare ved første start.
 
@@ -58,14 +58,16 @@ Byg den uden at røre produktfilerne i `release/`:
 npm run dist:test-win
 ```
 
-Resultatet ligger i `../testbygning/release/` (ved siden af `app/`). Kontrollen af, at produktets `app.asar` er uændret, skrives til `../testbygning/asar-kontrol.txt`.
+Resultatet ligger i `../testbygning/release/` (ved siden af `app/`); en anden mappe kan vælges med `BJPDF_TESTBUILD_DIR`. Scriptet kontrollerer, at produktets `app.asar` og `main.cjs` er ens før og efter (og lig `BJPDF_EXPECT_ASAR`/`BJPDF_EXPECT_MAIN`, hvis de er sat). Kontrollen af, at produktets `app.asar` er uændret, skrives til `../testbygning/asar-kontrol.txt`.
 
 ### E2E på Windows mod den pakkede testbygning
 
 Kør ikke `npm run e2e`. Den kommando bygger og starter den upakkede udviklingsapp.
 
-1. Installér Node 24 (inkl. npm), hvis det ikke allerede er gjort.
-2. Udpak `Bjorstrup-PDF-TEST-1.0.1-win.zip`.
+E2E kræver Node 22.12 eller nyere (Electron 45 kræver det). Node 20.16 er ikke nok.
+
+1. Installér Node 22.12 eller nyere (inkl. npm), gerne Node 24, hvis det ikke allerede er gjort.
+2. Udpak `Bjorstrup-PDF-TEST-1.0.2-win.zip`.
 3. Åbn en kommandoprompt i mappen `app` (fra kildekoden).
 4. Kør:
 
