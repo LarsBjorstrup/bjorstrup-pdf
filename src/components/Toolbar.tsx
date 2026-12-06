@@ -126,6 +126,7 @@ export function Toolbar(p: ToolbarProps) {
         <IconButton icon="folder" label="Open" shortcut="Ctrl+O" onClick={a.open} />
         <IconButton icon="save" label={p.dirty ? "Save (unsaved changes)" : "Save"} shortcut="Ctrl+S" disabled={!on} onClick={a.save}
           className={p.dirty ? "has-changes" : ""} />
+        <IconButton icon="export" label="Save as…" shortcut="Ctrl+Shift+S" className="tb-secondary" disabled={!on} onClick={a.saveAs} />
         <IconButton icon="sidebar" label="Thumbnails" shortcut="Ctrl+B" active={p.sidebarOpen} disabled={!on} onClick={a.toggleSidebar} />
       </div>
       <span className="tb-divider" />

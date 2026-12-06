@@ -290,6 +290,8 @@ function createWindow(): void {
   });
   mainWindow = win;
   rendererReady = false;
+  // Ø1: knib/Ctrl+hjul må aldrig zoome hele siden; visningen zoomer selv (rendereren fanger ctrl+wheel).
+  void win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => undefined);
   startLog("window-created");
 
   win.once("ready-to-show", () => {

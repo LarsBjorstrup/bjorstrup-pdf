@@ -12,7 +12,14 @@ type Extra = { saveInPlace(): Promise<boolean>; getEditorCount(): number };
 
 interface EditState { dirty: boolean; canUndo: boolean; canRedo: boolean }
 
-const saveInPlace = (page: Page) => page.evaluate(() => (window.__folioTest as unknown as Extra).saveInPlace());
+/** v1.05 (D7): Gem spørger før overskrivning; testen bekræfter i dialogen. */
+const saveInPlace = async (page: Page): Promise<boolean> => {
+  const [ok] = await Promise.all([
+    page.evaluate(() => (window.__folioTest as unknown as Extra).saveInPlace()),
+    page.getByTestId("overwrite-confirm").click(),
+  ]);
+  return ok;
+};
 const editorCount = (page: Page) => page.evaluate(() => (window.__folioTest as unknown as Extra).getEditorCount());
 
 /** Gem-status og fortryd/gentag (asynkront beregnet) + værktøjslinjens knapper stemmer overens. */

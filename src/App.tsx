@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { AboutDialog } from "./components/dialogs/AboutDialog";
 import { DocInfoDialog } from "./components/dialogs/DocInfoDialog";
+import { OverwriteDialog } from "./components/dialogs/OverwriteDialog";
 import { PasswordDialog } from "./components/dialogs/PasswordDialog";
 import { ShortcutsDialog } from "./components/dialogs/ShortcutsDialog";
 import { UnsavedDialog } from "./components/dialogs/UnsavedDialog";
@@ -35,6 +36,7 @@ type InitialView = Partial<ViewState>;
 interface FileMeta { path: string | null; name: string; size: number; readOnly: boolean; mtimeMs?: number }
 type Pending = { kind: CloseReason } | { kind: "action"; run: () => void };
 interface PasswordPrompt { reason: PasswordReason; name: string; checking: boolean; attempt: number }
+type OverwriteChoice = "overwrite" | "saveAs" | "cancel";
 interface AppProps { initialTheme: ThemePreference; initialNight: boolean }
 
 const THEME_ORDER: ThemePreference[] = ["light", "dark", "system"];
@@ -84,6 +86,8 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   const [passwordPrompt, setPasswordPrompt] = useState<PasswordPrompt | null>(null);
   const passwordResolver = useRef<((pw: string | null) => void) | null>(null);
   const passwordOwner = useRef(0);
+  const [overwriteName, setOverwriteName] = useState<string | null>(null);
+  const overwriteResolver = useRef<((choice: OverwriteChoice) => void) | null>(null);
   const [signatureOpen, setSignatureOpen] = useState(false);
   const [recent, setRecent] = useState<RecentEntry[]>([]);
   const [printing, setPrinting] = useState<{ done: number; total: number } | null>(null);
@@ -436,6 +440,16 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     };
   }, [platform, guard, openFrom, notify]);
 
+  // Ø1: Ctrl+hjul/touchpad-knib må aldrig zoome hele siden (Chromiums sidezoom), heller ikke over
+  // værktøjslinje og sidepanel. Visningen zoomer selv i ViewerController (container-lytteren kører først).
+  useEffect(() => {
+    const onWheel = (e: WheelEvent): void => {
+      if (e.ctrlKey) e.preventDefault();
+    };
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => window.removeEventListener("wheel", onWheel);
+  }, []);
+
   // ---- save / save as / export ----
   const getSnapshot = async (): Promise<{ bytes: Uint8Array; seq: number } | null> => {
     try {
@@ -461,6 +475,20 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     void recordRecent(next, openAbort.current?.signal ?? new AbortController().signal);
     void flushSession(true);
   });
+
+  // D7: Gem spørger, før en eksisterende fil overskrives. saveInner venter på svaret inde i skrivekøen.
+  const askOverwrite = (name: string): Promise<OverwriteChoice> =>
+    new Promise((resolve) => {
+      overwriteResolver.current?.("cancel");
+      overwriteResolver.current = resolve;
+      setOverwriteName(name);
+    });
+  const answerOverwrite = (choice: OverwriteChoice): void => {
+    const resolve = overwriteResolver.current;
+    overwriteResolver.current = null;
+    setOverwriteName(null);
+    resolve?.(choice);
+  };
 
   const saveAsInner = useStableCallback(async (): Promise<boolean> => {
     const c = ctrlRef.current;
@@ -494,6 +522,10 @@ export default function App({ initialTheme, initialNight }: AppProps) {
       return saveAsInner();
     }
     const doc = c.pdfDocument;
+    const choice = await askOverwrite(meta.name);
+    // Et andet dokument kan være åbnet, mens dialogen stod åben: så skrives intet.
+    if (choice === "cancel" || c.pdfDocument !== doc || fileRef.current !== meta) return false;
+    if (choice === "saveAs") return saveAsInner();
     const snap = await getSnapshot();
     if (!snap) return false;
     const bytes = snap.bytes;
@@ -810,6 +842,10 @@ export default function App({ initialTheme, initialNight }: AppProps) {
         <UnsavedDialog name={file?.name ?? "this document"} reason={pending.kind} busy={pendingBusy}
           onSave={() => void resolvePending("save")} onDiscard={() => void resolvePending("discard")}
           onCancel={() => void resolvePending("cancel")} />
+      )}
+      {overwriteName !== null && (
+        <OverwriteDialog name={overwriteName} onOverwrite={() => answerOverwrite("overwrite")}
+          onSaveAs={() => answerOverwrite("saveAs")} onCancel={() => answerOverwrite("cancel")} />
       )}
       {docOpen && signatureHost && (
         <Suspense fallback={null}>

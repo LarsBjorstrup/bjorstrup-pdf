@@ -109,15 +109,20 @@ export interface EditorUIManagerLike {
   getLayer(pageIndex: number): EditorLayerLike | null | undefined;
   addCommands(p: { cmd: () => void; undo: () => void; mustExec?: boolean }): void;
   highlightSelection?(methodOfCreation?: string): void;
+  /** D6: fjerner markeringen af alle editorer (sletter intet). */
+  unselectAll?(): void;
   imageManager?: ImageManagerLike;
 }
 export interface PageViewLike { div: HTMLDivElement; renderingState: number; pdfPage: PDFPageProxy | null; viewport: ReturnType<PDFPageProxy["getViewport"]> }
 export interface StampRequest { pageIndex: number; rect: [number, number, number, number]; dataUrl: string; altText?: string }
+/** pdf.js 6.5 updateScale: `origin` (klientkoordinater) holder punktet under markøren på plads (Ø1). */
+interface ScaleOptions { drawingDelay?: number; scaleFactor?: number; steps?: number; origin?: [number, number] }
 interface ViewerExt {
   annotationEditorMode: unknown;
   annotationEditorParams: unknown;
-  increaseScale(o?: { drawingDelay?: number }): void;
-  decreaseScale(o?: { drawingDelay?: number }): void;
+  increaseScale(o?: ScaleOptions): void;
+  decreaseScale(o?: ScaleOptions): void;
+  updateScale(o: ScaleOptions): void;
 }
 type RenderParams = Parameters<PDFPageProxy["render"]>[0];
 /** pdf.js annotationStorage.serializable: { map, hash, transfer } (hash "" når tom). */
@@ -154,6 +159,10 @@ const PRESETS = new Set(["page-width", "page-fit", "auto", "page-actual"]);
 
 function toolFromMode(mode: number): EditorTool {
   return (Object.keys(TOOL_MODES) as EditorTool[]).find((t) => TOOL_MODES[t] === mode) ?? "select";
+}
+/** D6: Esc i tekstfelter (og pdf.js' fritekst) tilhører feltet selv. */
+function isTextEntry(el: EventTarget | null): boolean {
+  return (el instanceof HTMLElement && el.isContentEditable) || el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
 }
 function detach(target: unknown): void {
   (target as { setDocument(d: null): void }).setDocument(null);
@@ -257,6 +266,8 @@ export class ViewerController {
   private readonly snapshotHashes = new Map<number, string | null>();
   private dirtyCheckQueued = false;
   private dirtyCheckModified = false;
+  /** D6: udskudt tjek for en markering, der er opstået i Select-tilstand. */
+  private staleSelectionTimer = 0;
   private openTicket = 0;
   private mode: number = ET.NONE;
   private encryptedDoc = false;
@@ -313,7 +324,11 @@ export class ViewerController {
     this.listen("annotationeditorstateschanged", onEditorStates);
     this.listen("editingstateschanged", onEditorStates);
     // A2: fortryd/gentag/slet via værktøjslinje og testkroge.
-    this.listen<unknown>("editingaction", () => this.scheduleDirtyCheck());
+    // D6: gentag/fortryd genopbygger og markerer editoren, også når redigeringslaget er slået fra.
+    this.listen<unknown>("editingaction", () => {
+      this.scheduleDirtyCheck();
+      this.scheduleStaleSelectionCheck();
+    });
     this.listen<{ mode: number }>("annotationeditormodechanged", (e) => {
       this.mode = e.mode;
       this.applyParamsFor(e.mode);
@@ -330,14 +345,48 @@ export class ViewerController {
       }),
     );
 
+    // Ø1: Ctrl+hjul zoomer om markøren. Musehjul (linje/side-delta eller stor pixel-delta): ét trin pr.
+    // hændelse. Touchpad-knib (små pixel-deltaer): glidende zoom, samlet pr. animationsramme.
+    // Hjul uden Ctrl ruller som før.
+    let pinchFactor = 1;
+    let pinchOrigin: [number, number] = [0, 0];
+    let pinchGen = -1;
+    let pinchRaf = 0;
+    const flushPinch = (): void => {
+      pinchRaf = 0;
+      if (!this.doc || pinchGen !== this.generation) {
+        pinchFactor = 1;
+        return;
+      }
+      const current = this.viewer.currentScale;
+      // pdf.js runder til hele procent: små knib samles, til de giver et synligt skridt.
+      if (Math.round(current * pinchFactor * 100) / 100 === current) return;
+      const scaleFactor = pinchFactor;
+      pinchFactor = 1;
+      (this.viewer as unknown as ViewerExt).updateScale({ drawingDelay: 300, scaleFactor, origin: pinchOrigin });
+    };
     const onWheel = (e: WheelEvent): void => {
       if (!e.ctrlKey || !this.doc) return;
       e.preventDefault();
-      if (e.deltaY < 0) this.zoomIn();
-      else this.zoomOut();
+      if (e.deltaY === 0) return;
+      const origin: [number, number] = [e.clientX, e.clientY];
+      if (e.deltaMode === WheelEvent.DOM_DELTA_PIXEL && Math.abs(e.deltaY) < 50) {
+        if (pinchGen !== this.generation) pinchFactor = 1;
+        pinchGen = this.generation;
+        pinchFactor *= Math.exp(-e.deltaY / 100);
+        pinchOrigin = origin;
+        if (!pinchRaf) pinchRaf = requestAnimationFrame(flushPinch);
+        return;
+      }
+      const ext = this.viewer as unknown as ViewerExt;
+      if (e.deltaY < 0) ext.increaseScale({ drawingDelay: 180, origin });
+      else ext.decreaseScale({ drawingDelay: 180, origin });
     };
     container.addEventListener("wheel", onWheel, { passive: false });
-    this.cleanups.push(() => container.removeEventListener("wheel", onWheel));
+    this.cleanups.push(() => {
+      container.removeEventListener("wheel", onWheel);
+      cancelAnimationFrame(pinchRaf);
+    });
 
     // A2: pdf.js' tastaturgenveje (fortryd/gentag/slet) kalder prototypemetoder direkte og sender ikke
     // altid en hændelse (fx fortryd af en farveændring). Tjek gem-status, efter pdf.js har håndteret tasten.
@@ -359,6 +408,35 @@ export class ViewerController {
     const onInput = (): void => this.scheduleDirtyCheck();
     container.addEventListener("input", onInput, true);
     this.cleanups.push(() => container.removeEventListener("input", onInput, true));
+
+    // D6: pdf.js fokuserer (og dermed markerer) en editor, når den genopbygges ved gentag/fortryd – også
+    // når redigeringslaget er slået fra. I Select-tilstand (NONE) fjernes en sådan markering igen.
+    // Boble-fase + udskudt tjek: pdf.js' egen focusin på editorens div har kørt først.
+    const onFocusIn = (e: FocusEvent): void => {
+      if (this.mode !== ET.NONE || !this.doc) return;
+      const target = e.target;
+      if (target instanceof HTMLElement && target !== container && target.closest(".annotationEditorLayer")) this.scheduleStaleSelectionCheck();
+    };
+    container.addEventListener("focusin", onFocusIn);
+    this.cleanups.push(() => {
+      container.removeEventListener("focusin", onFocusIn);
+      window.clearTimeout(this.staleSelectionTimer);
+    });
+    // D6: Esc fjerner altid markeringen, men sletter aldrig noget. Boble-fase + setTimeout, så pdf.js
+    // håndterer Esc først. Ikke i tekstfelter (deres egen Esc) og ikke i dialoger (Modal lukker på Esc).
+    const onEscape = (e: KeyboardEvent): void => {
+      if (e.key !== "Escape" || e.isComposing || !this.doc) return;
+      const focused = document.activeElement;
+      if (isTextEntry(e.target) || isTextEntry(focused)) return;
+      if ((e.target instanceof Element && e.target.closest(".modal")) || focused?.closest(".modal")) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const gen = this.generation;
+      window.setTimeout(() => {
+        if (gen === this.generation) this.unselectEditors();
+      }, 0);
+    };
+    window.addEventListener("keydown", onEscape);
+    this.cleanups.push(() => window.removeEventListener("keydown", onEscape));
 
     let raf = 0;
     const observer = new ResizeObserver(() => {
@@ -580,6 +658,21 @@ export class ViewerController {
   redo(): void { this.editingAction("redo"); }
   deleteSelected(): void { this.editingAction("delete"); }
   selectAll(): void { this.editingAction("selectAll"); }
+  /** D6: fjerner markeringen af editorer og flytter fokus ud af redigeringslaget; sletter aldrig noget. */
+  unselectEditors(): void {
+    if (!this.doc) return;
+    const active = document.activeElement;
+    // Fokus flyttes først, så pdf.js' unselect() ikke selv flytter det til et (evt. manglende) lag.
+    if (active instanceof HTMLElement && active !== this.containerEl && this.containerEl.contains(active)
+      && !isTextEntry(active) && active.closest(".annotationEditorLayer")) {
+      this.containerEl.focus({ preventScroll: true });
+    }
+    try {
+      this.ui?.unselectAll?.();
+    } catch {
+      // pdf.js-internt; en fejl her må ikke stoppe tastaturet.
+    }
+  }
 
   /** Rotation passed to stamp deserialization; single place to adjust if needed. */
   stampRotation(pageIndex: number): number {
@@ -923,6 +1016,19 @@ export class ViewerController {
   }
   private editingAction(name: "undo" | "redo" | "delete" | "selectAll"): void {
     if (this.doc) this.bus.dispatch("editingaction", { source: null, name });
+  }
+  /** D6: tjek (efter pdf.js' egen håndtering) om en editor står markeret i Select-tilstand. */
+  private scheduleStaleSelectionCheck(): void {
+    window.clearTimeout(this.staleSelectionTimer);
+    const gen = this.generation;
+    this.staleSelectionTimer = window.setTimeout(() => {
+      this.staleSelectionTimer = 0;
+      if (gen === this.generation) this.clearStaleSelection();
+    }, 0);
+  }
+  private clearStaleSelection(): void {
+    if (!this.doc || this.mode !== ET.NONE) return;
+    if (this.containerEl.querySelector(".selectedEditor")) this.unselectEditors();
   }
   private async pageText(doc: PDFDocumentProxy, n: number): Promise<string> {
     const cached = this.textCache.get(n);
