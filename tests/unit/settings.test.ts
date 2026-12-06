@@ -10,6 +10,7 @@ import {
   sanitizeWindowState,
 } from "../../electron/settingsCore";
 import type { SettingsPatch } from "../../src/shared/api";
+import { decodeSettingsBytes, parseSettingsText } from "../../electron/settingsCore";
 
 describe("settingsCore", () => {
   it("defaults: auto-update off, no feed, light theme", () => {
@@ -78,7 +79,6 @@ describe("settingsCore", () => {
   });
 });
 
-import { parseSettingsText } from "../../electron/settingsCore";
 
 describe("BOM-rettelse (v1.04)", () => {
   it("læser en indstillingsfil med UTF-8-BOM som uden", () => {
@@ -89,5 +89,21 @@ describe("BOM-rettelse (v1.04)", () => {
   it("fjerner kun ét BOM i starten og kaster stadig ved ugyldig JSON", () => {
     expect(() => parseSettingsText("\uFEFF\uFEFF{}")).toThrow();
     expect(() => parseSettingsText("\uFEFFikke json")).toThrow();
+  });
+});
+
+describe("BOM-rettelse: afkodning af indstillingsfilens bytes", () => {
+  const json = '{"theme":"dark","nightMode":true}';
+  const parse = (bytes: Uint8Array): unknown => parseSettingsText(decodeSettingsBytes(bytes));
+  it("læser UTF-8 med og uden BOM", () => {
+    const utf8 = new TextEncoder().encode(json);
+    expect(parse(utf8)).toEqual(JSON.parse(json));
+    expect(parse(Uint8Array.from([0xef, 0xbb, 0xbf, ...utf8]))).toEqual(JSON.parse(json));
+  });
+  it("læser UTF-16 LE og BE med BOM (Windows PowerShell 5.1)", () => {
+    const le = Buffer.from(json, "utf16le");
+    expect(parse(Uint8Array.from([0xff, 0xfe, ...le]))).toEqual(JSON.parse(json));
+    const be = Buffer.from(le).swap16();
+    expect(parse(Uint8Array.from([0xfe, 0xff, ...be]))).toEqual(JSON.parse(json));
   });
 });

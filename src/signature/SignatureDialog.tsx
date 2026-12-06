@@ -146,6 +146,8 @@ function DrawPad({ strokes, onChange }: DrawPadProps) {
     if (active.current || (e.pointerType === "mouse" && e.button !== 0)) return;
     e.preventDefault();
     const canvas = e.currentTarget;
+    // Defekt D5: fokus uden at rulle, så et klik på feltet aldrig flytter visningen.
+    canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(e.pointerId);
     const point = toPoint(canvas, e.nativeEvent);
     active.current = { pointerId: e.pointerId, points: [point] };
@@ -189,6 +191,7 @@ function DrawPad({ strokes, onChange }: DrawPadProps) {
           role="img"
           aria-label="Signature drawing area. Draw with a mouse, pen or finger."
           data-testid="sig-pad"
+          onMouseDown={(e) => e.preventDefault()}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={finish}
@@ -213,12 +216,14 @@ function DrawPad({ strokes, onChange }: DrawPadProps) {
 interface AdjustControlsProps {
   value: Adjust;
   onChange(next: Adjust): void;
+  /** Vises altid (fast layout, defekt D5), men er slået fra uden kilde. */
+  disabled?: boolean;
 }
 
-function AdjustControls({ value, onChange }: AdjustControlsProps) {
+function AdjustControls({ value, onChange, disabled = false }: AdjustControlsProps) {
   const id = useId();
   return (
-    <div className="sig-controls">
+    <fieldset className="sig-controls" disabled={disabled}>
       <label className="sig-label" htmlFor={`${id}-threshold`}>
         Threshold ({value.threshold})
       </label>
@@ -251,7 +256,7 @@ function AdjustControls({ value, onChange }: AdjustControlsProps) {
           Rotate 90°
         </button>
       </div>
-    </div>
+    </fieldset>
   );
 }
 
@@ -306,6 +311,7 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
 
   useEffect(() => {
     if (!input) return;
+    if (previews[tab]?.input === input) return;
     const target = tab;
     const timer = window.setTimeout(
       () => {
@@ -322,6 +328,8 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
       input.kind === "strokes" ? 0 : PROCESS_DELAY_MS,
     );
     return () => window.clearTimeout(timer);
+    // previews læses kun som vagt; at tilføje den ville starte effekten igen efter hvert resultat.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, input]);
 
   /** Forget a tab's last preview once its source is gone, so it never reappears as stale. */
@@ -441,18 +449,16 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
               <input type="file" accept="image/png,image/jpeg" data-testid="sig-file" onChange={(e) => void onFile(e)} />
             </label>
             <p className="sig-muted">The image is read locally and never uploaded. The paper background is removed automatically.</p>
-            {importError && (
-              <p className="sig-error" role="alert">
-                {importError}
-              </p>
-            )}
-            {importSource && <AdjustControls value={importAdjust} onChange={setImportAdjust} />}
+            <p className="sig-error sig-error-line" role="alert">
+              {importError ?? "\u00a0"}
+            </p>
+            <AdjustControls value={importAdjust} onChange={setImportAdjust} disabled={!importSource} />
           </>
         )}
         {tab === "camera" && (
           <>
             <CameraCapture onCapture={(image) => setCameraSource(image)} onRetake={retakePhoto} />
-            {cameraSource && <AdjustControls value={cameraAdjust} onChange={setCameraAdjust} />}
+            <AdjustControls value={cameraAdjust} onChange={setCameraAdjust} disabled={!cameraSource} />
           </>
         )}
         {tab === "saved" && saved && (
@@ -463,7 +469,7 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
         {shownResult ? (
           <img src={shownResult.dataUrl} alt="Signature preview" data-testid="sig-preview-img" />
         ) : previewError ? (
-          <p className="sig-error" role="alert">
+          <p className="sig-error">
             {previewError}
           </p>
         ) : (

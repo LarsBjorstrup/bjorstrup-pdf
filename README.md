@@ -1,4 +1,4 @@
-# Bjorstrup-PDF v1.03
+# Bjorstrup-PDF v1.04
 
 Bjorstrup-PDF er en let PDF-læser og -skriver til Windows. Den kan åbne, læse, søge, markere, tegne, skrive tekstnoter, underskrive visuelt, printe og gemme. Alt sker lokalt på computeren: ingen upload og ingen telemetri.
 
@@ -7,6 +7,7 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
 ## Sådan bruges Bjorstrup-PDF
 
 - **Åbn en PDF:** Klik på Åbn (Ctrl+O), træk filen ind i vinduet eller brug «Åbn med» i Windows.
+- **Start (fra v1.04):** Programmet starter altid på ny uden at åbne den sidste fil. Listen over seneste filer er bevaret og åbner kun noget, når man klikker. En fil, man selv åbner (dobbeltklik, Åbn eller seneste filer), starter på den side, man sidst var på.
 - **Søg:** Ctrl+F. Brug F3 og Skift+F3 til næste og forrige træf. Resultatlisten viser sidetal og tekststykke.
 - **Værktøjer:** V vælg, H markér (flere farver), D tegn (farve og tykkelse), T tekst (farve og størrelse) og G underskrift.
 - **Fortryd og gentag:** Ctrl+Z og Ctrl+Y eller knapperne på værktøjslinjen. Knapperne følger, om der er noget at fortryde eller gentage. Fortryder man tilbage til den sidst gemte tilstand, står dokumentet som gemt igen.
@@ -20,12 +21,13 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
 - **Natlæsning:** N. Indstillingen huskes også efter genstart og er uafhængig af lyst eller mørkt tema.
 - **Underskrift:**
   - Man kan tegne, importere et billede eller tage et billede med kameraet.
+  - Skrivefeltet har en grøn ramme, en hjælpelinje og teksten «Sign here». Forhåndsvisningen har fast størrelse og ensfarvet lys baggrund, så intet flytter sig, når pennen slippes (defekt D5). Den gemte underskrift er gennemsigtig.
   - Kameraet starter først, når man klikker «Use camera».
   - Underskriften lægges først i dokumentet, når man klikker «Approve and add signature».
   - Visuelle underskrifter er ikke kryptografiske digitale certifikater.
 - **Opdateringer:** I About Bjorstrup-PDF kan automatiske opdateringer slås til og fra. Standard er fra. Der er ingen opdateringskilde indbygget.
 - **Adgangskodebeskyttede PDF'er:** Bjorstrup-PDF spørger om adgangskoden og husker den kun, mens dokumentet er åbent. Gemte filer forbliver beskyttede. Der gemmes ingen miniature af beskyttede dokumenter.
-- **Indstillinger og data:** Vinduets placering, tema, natlæsning og opdateringer gemmes i `folio-settings.json` i datamappen. Senest åbnede filer og en eventuel gemt underskrift ligger lokalt i appens IndexedDB i samme mappe.
+- **Indstillinger og data:** Vinduets placering, tema, natlæsning og opdateringer gemmes i `folio-settings.json` i datamappen. Filen læses også, hvis den er gemt med BOM (UTF-8 eller UTF-16, fx fra Notesblok eller PowerShell). Senest åbnede filer og en eventuel gemt underskrift ligger lokalt i appens IndexedDB i samme mappe.
   - Installeret udgave: `%APPDATA%\Bjorstrup-PDF`.
   - Portable udgave (fra v1.03): `%APPDATA%\Bjorstrup-PDF Portable`. De to udgaver deler ikke data og kan køre samtidig.
   - Ved afinstallation spørger programmet, om datamappen skal slettes (Nej er valgt på forhånd). Stille afinstallation og opdatering beholder data. Den portable mappe slettes i hånden.

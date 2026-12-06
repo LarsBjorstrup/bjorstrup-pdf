@@ -111,3 +111,21 @@ export function mergeSettings(current: Settings, patch: SettingsPatch): Settings
 export function parseSettingsText(text: string): unknown {
   return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 }
+
+/**
+ * BOM-rettelse (v1.04): afkoder indstillingsfilens bytes efter et eventuelt BOM.
+ * EF BB BF = UTF-8 (Notesblok), FF FE = UTF-16 LE og FE FF = UTF-16 BE (fx Windows PowerShell 5.1 med «>»).
+ * Uden BOM læses filen som UTF-8 som hidtil.
+ */
+export function decodeSettingsBytes(bytes: Uint8Array): string {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder("utf-8").decode(bytes.subarray(3));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+  }
+  return new TextDecoder("utf-8").decode(bytes);
+}

@@ -10,15 +10,16 @@ interface Layout { pad: number[]; preview: number[]; modal: number[]; bodyScroll
 
 async function layout(page: Page): Promise<Layout> {
   return page.evaluate(() => {
-    const r = (sel: string): number[] => {
+    const r = (sel: string, optional = false): number[] => {
       const el = document.querySelector(sel);
+      if (!el && optional) return [];
       if (!el) throw new Error(`mangler ${sel}`);
       const b = el.getBoundingClientRect();
       return [b.left, b.top, b.width, b.height].map((v) => Math.round(v * 10) / 10);
     };
     const body = document.querySelector(".sig-dialog .modal-body") ?? document.querySelector(".modal-body");
     return {
-      pad: r('[data-testid="sig-pad"]'),
+      pad: r('[data-testid="sig-pad"]', true),
       preview: r('[data-testid="sig-preview"], .sig-preview'),
       modal: r(".sig-dialog"),
       bodyScroll: body ? body.scrollTop : -1,
@@ -92,4 +93,53 @@ test("Å2: skrivefeltet er tydeligt markeret, og forhåndsvisningen har ensfarve
   expect(style.padBorderWidth).toBeGreaterThanOrEqual(2);
   expect(style.prevImage).toBe("none");
   expect(style.prevColor).not.toBe("rgba(0, 0, 0, 0)");
+});
+
+/** Laver et lille PNG med "blæk" på hvid baggrund i rendereren (ingen rigtige dokumenter). */
+async function inkPng(page: Page, w: number, h: number): Promise<Buffer> {
+  const dataUrl = await page.evaluate(([cw, ch]) => {
+    const c = document.createElement("canvas");
+    c.width = cw; c.height = ch;
+    const ctx = c.getContext("2d")!;
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cw, ch);
+    ctx.strokeStyle = "#000"; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(cw * 0.1, ch * 0.6); ctx.lineTo(cw * 0.9, ch * 0.4); ctx.stroke();
+    return c.toDataURL("image/png");
+  }, [w, h]);
+  return Buffer.from(dataUrl.split(",")[1], "base64");
+}
+
+test("D5: fanebytte og import flytter hverken forhåndsvisning eller dialog (også i lille vindue)", async () => {
+  l = await launch(tmpDir(), [FIX("small.pdf")]);
+  await waitForDocument(l.page, "small.pdf");
+  await l.app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    w.unmaximize();
+    w.setContentSize(800, 600);
+  });
+  await l.page.waitForTimeout(300);
+  await l.page.keyboard.press("g");
+  await expect(l.page.getByTestId("sig-pad")).toBeVisible();
+  await l.page.waitForTimeout(400);
+  const fixed = async (): Promise<{ preview: number[]; modalTop: number; bodyScroll: number }> => {
+    const x = await layout(l!.page);
+    return { preview: x.preview, modalTop: x.modal[1], bodyScroll: x.bodyScroll };
+  };
+  const before = await fixed();
+  await stroke(l.page, [[0.1, 0.5], [0.9, 0.52]]);
+  await l.page.waitForTimeout(300);
+  expect(await fixed(), "lille vindue, efter strøg").toEqual(before);
+
+  await l.page.getByTestId("sig-tab-import").click();
+  await l.page.waitForTimeout(300);
+  expect(await fixed(), "fanen Import uden billede").toEqual(before);
+  for (const [w, h] of [[400, 100], [120, 400]]) {
+    await l.page.getByTestId("sig-file").setInputFiles({ name: `blaek-${w}x${h}.png`, mimeType: "image/png", buffer: await inkPng(l.page, w, h) });
+    await expect(l.page.getByTestId("sig-preview-img")).toBeVisible();
+    await l.page.waitForTimeout(400);
+    expect(await fixed(), `import ${w}x${h}`).toEqual(before);
+  }
+  await l.page.getByTestId("sig-tab-draw").click();
+  await l.page.waitForTimeout(300);
+  expect(await fixed(), "tilbage til Tegn").toEqual(before);
 });

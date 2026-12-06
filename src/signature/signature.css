@@ -95,7 +95,7 @@
 }
 
 .sig-pad:focus-visible {
-  outline: 3px solid color-mix(in srgb, var(--accent, #2f6f5e) 55%, transparent);
+  outline: 3px solid var(--accent, #2f6f5e);
   outline-offset: 2px;
 }
 
@@ -402,4 +402,29 @@
     bottom: 8px;
     width: calc(100vw - 16px);
   }
+}
+
+/* Defekt D5: fast layout i alle faner. Dialogen står fast fra toppen i stedet for at blive centreret,
+   og fanepanelet har fast højde, så forhåndsvisning og knapper aldrig flytter sig. */
+.modal-backdrop:has(> .sig-dialog) {
+  align-items: flex-start;
+  padding-top: max(16px, 4vh);
+}
+
+.sig-tabpanel {
+  height: 250px;
+  min-height: 250px;
+  overflow-y: auto;
+}
+
+fieldset.sig-controls {
+  min-width: 0;
+}
+
+fieldset.sig-controls:disabled {
+  opacity: 0.55;
+}
+
+.sig-error-line {
+  min-height: 1.4em;
 }
