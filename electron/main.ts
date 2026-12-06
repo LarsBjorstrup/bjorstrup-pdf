@@ -31,6 +31,8 @@ import {
 const APP_DISPLAY_NAME = isCompiledTestBuild() ? "Bjorstrup-PDF TEST" : "Bjorstrup-PDF";
 app.setName(APP_DISPLAY_NAME);
 const edition = detectEdition({ isPackaged: app.isPackaged, env: process.env });
+// Kontrolvarianten «STYRBAR» genkendes på exe-navnet: egen datamappe og (sammen med sikringen) N7-tilladelse.
+const styrbar = app.isPackaged && !isCompiledTestBuild() && /STYRBAR/i.test(path.basename(process.execPath));
 const userDataOverride = allowTestHooks(app.isPackaged, process.env) ? process.env.BJPDF_TEST_USER_DATA : undefined;
 if (userDataOverride) {
   // Testoverstyringen vinder altid.
@@ -40,7 +42,6 @@ if (userDataOverride) {
   // Enkeltinstans-låsen følger userData, så de to udgaver kan køre samtidig (tilsigtet).
   // Kontrolvarianten «STYRBAR» (exe-navn Bjorstrup-PDF-STYRBAR.exe) får sin egen mappe, så en
   // fjernstyret testkørsel aldrig rører Lars' data. Kun bekvemmelighed, ikke en sikring.
-  const styrbar = app.isPackaged && !isCompiledTestBuild() && /STYRBAR/i.test(path.basename(process.execPath));
   const dataName = styrbar ? `${APP_DISPLAY_NAME} STYRBAR` : APP_DISPLAY_NAME;
   const ownDir = styrbar
     ? path.join(app.getPath("appData"), edition === "portable" ? `${dataName} Portable` : dataName)
@@ -61,7 +62,9 @@ if (
   debugRequested &&
   app.isPackaged &&
   !isCompiledTestBuild() &&
-  !fuseEnabled(readFuseWireFromFile(process.execPath), FUSE_ENABLE_NODE_CLI_INSPECT)
+  // Kræver BÅDE STYRBAR-exe-navn (=> egen datamappe) OG sikringen, så en forkert navngivet bygning
+  // aldrig fjernstyres mod brugerens rigtige data (review V1).
+  !(styrbar && fuseEnabled(readFuseWireFromFile(process.execPath), FUSE_ENABLE_NODE_CLI_INSPECT))
 ) {
   startLog("refused-debug-switch");
   app.exit(1);
@@ -149,7 +152,7 @@ function focusWindow(): void {
 function deliverPath(filePath: string): void {
   if (rendererReady && liveWindow()) send(IPC.openPath, filePath);
   else pendingLaunchPath = filePath;
-  focusWindow();
+  if (!focusWhenShown) focusWindow(); // et vindue, der endnu ikke er vist, fokuseres ved ready-to-show
 }
 
 function isMainContents(contents: WebContents | null): boolean {
@@ -507,7 +510,11 @@ function startup(): void {
 }
 
 // A4: livscyklus-hændelser logges også, når enkeltinstans-låsen nægtes.
-app.on("before-quit", () => startLog("before-quit"));
+let quitting = false;
+app.on("before-quit", () => {
+  quitting = true;
+  startLog("before-quit");
+});
 app.on("will-quit", () => startLog("will-quit"));
 app.on("quit", (_event, exitCode) => startLog("quit", { exitCode }));
 app.on("child-process-gone", (_event, details) =>
@@ -519,17 +526,25 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv, workingDirectory) => {
-    const windowExists = liveWindow() !== null;
-    startLog("second-instance", { windowExists });
-    // A4: den første instans kan stadig være ved at starte (fx startet af installationsprogrammet).
-    // Uden vindue oprettes et nu; er appen ikke klar, fokuseres vinduet, når det vises.
-    if (!windowExists) {
+    const win = liveWindow();
+    startLog("second-instance", { windowExists: win !== null, quitting });
+    if (quitting) {
+      // Første instans lukker: start forfra med den anden instans' argumenter, så filen ikke tabes.
+      // Fejlfindingsflag blandt dem afvises stadig af N7 ved den nye start.
+      app.relaunch({ args: argv.slice(1) });
+      return;
+    }
+    // A4: den første instans kan stadig være ved at starte (fx et hængende vindue). Uden vindue
+    // oprettes et nu; et vindue, der endnu ikke er vist, fokuseres først, når det vises.
+    if (!win) {
       if (app.isReady() && ipcReady) createWindow();
-      else focusWhenShown = true;
+      focusWhenShown = true;
+    } else if (!win.isVisible()) {
+      focusWhenShown = true;
     }
     const filePath = findPdfInArgv(argv.slice(1), workingDirectory, existsSync);
     if (filePath) deliverPath(filePath);
-    else focusWindow();
+    else if (!focusWhenShown) focusWindow();
   });
   app.on("open-file", (event, filePath) => {
     event.preventDefault();

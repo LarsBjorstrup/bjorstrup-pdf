@@ -5,6 +5,7 @@
 # main.ts læser og bruger som tilladelse til --remote-debugging-port / --inspect.
 # Ingen installer (ingen NSIS), ingen filtilknytning.
 extends: ./electron-builder.yml
+afterAllArtifactBuild: build/styrbar-guard.cjs
 directories:
   output: release-styrbar
 win:

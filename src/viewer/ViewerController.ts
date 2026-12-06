@@ -354,6 +354,11 @@ export class ViewerController {
     };
     window.addEventListener("keydown", onKeyDown, true);
     this.cleanups.push(() => window.removeEventListener("keydown", onKeyDown, true));
+    // A2 (review M3): fritekst under redigering kommer først i annotationStorage ved commit (blur).
+    // Tjek ved hver indtastning, så ikke-committet tekst tæller som ikke gemt.
+    const onInput = (): void => this.scheduleDirtyCheck();
+    container.addEventListener("input", onInput, true);
+    this.cleanups.push(() => container.removeEventListener("input", onInput, true));
 
     let raf = 0;
     const observer = new ResizeObserver(() => {
@@ -988,8 +993,13 @@ export class ViewerController {
       if (modified && !this.state.dirty) this.setState({ dirty: true });
       return;
     }
-    const dirty = hash !== this.savedHash;
+    const dirty = hash !== this.savedHash || this.hasUncommittedText();
     if (dirty !== this.state.dirty) this.setState({ dirty });
+  }
+  /** A2: tekst i en fritekst-editor, der endnu ikke er lagt i annotationStorage (commit sker ved blur). */
+  private hasUncommittedText(): boolean {
+    const el = document.activeElement;
+    return el instanceof HTMLElement && el.isContentEditable && this.containerEl.contains(el) && (el.textContent ?? "").trim() !== "";
   }
   /** Ændringer, der tilføjer eller fjerner editorer/formularværdier, går gennem setValue/remove på instansen. */
   private watchStorage(storage: object): void {

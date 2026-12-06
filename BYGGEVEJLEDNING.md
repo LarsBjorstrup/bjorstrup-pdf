@@ -96,7 +96,7 @@ Formål: Esther og Åge kan gentest D1/D2 direkte mod produktkoden ved at styre 
 Byg (efter `npm run build`, så `dist/` er produktets):
 
 ```
-npx electron-builder --win --publish never --config electron-builder.styrbar.yml
+npm run dist:styrbar-win
 ```
 
 Resultatet ligger i `release-styrbar/`. Kontrollér bagefter, at `release-styrbar/win-unpacked/resources/app.asar` har samme sha256 som `release/win-unpacked/resources/app.asar`.

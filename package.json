@@ -22,7 +22,8 @@
     "dist:win": "npm run build && electron-builder --win --publish never",
     "dist:win:noedit": "npm run build && electron-builder --win --publish never -c.win.signAndEditExecutable=false",
     "dist:dir": "npm run build && electron-builder --win --dir --publish never",
-    "dist:test-win": "node scripts/dist-test-win.mjs"
+    "dist:test-win": "node scripts/dist-test-win.mjs",
+    "dist:styrbar-win": "npm run build && electron-builder --config electron-builder.styrbar.yml --win portable zip --x64 --publish never"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

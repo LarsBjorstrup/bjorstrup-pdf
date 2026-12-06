@@ -54,15 +54,14 @@
   !if "${PRODUCT_NAME}" != ""
   ${ifNot} ${isUpdated}
     MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Do you also want to delete your Bjorstrup-PDF data (recent files, settings and any saved signature)?$\r$\n$\r$\nChoose No to keep them." /SD IDNO IDNO bjpdf_un_keep_data
-      ; $APPDATA skal pege på den aktuelle bruger. Var konteksten "all" (installation for alle
-      ; brugere), er $APPDATA forskellig før og efter skiftet, og konteksten sættes tilbage.
-      StrCpy $R7 $APPDATA
+      ; $APPDATA skal pege på den aktuelle bruger; konteksten gendannes ud fra installationstypen.
       SetShellVarContext current
-      StrCmp $APPDATA "" bjpdf_un_restore_context
+      ${if} $APPDATA != ""
         RMDir /r "$APPDATA\${PRODUCT_NAME}"
-      bjpdf_un_restore_context:
-      StrCmp $R7 $APPDATA bjpdf_un_keep_data
+      ${endIf}
+      ${if} $installMode == "all"
         SetShellVarContext all
+      ${endIf}
     bjpdf_un_keep_data:
   ${endIf}
   !endif
