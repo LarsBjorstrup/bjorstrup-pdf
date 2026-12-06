@@ -12,6 +12,16 @@ export function detectEdition(input: { isPackaged: boolean; env: Readonly<Record
   return "installed";
 }
 
+/**
+ * B5: den portable udgave får sin egen datamappe (<appData>/<navn> Portable), så den aldrig deler
+ * seneste filer, indstillinger eller underskrift med den installerede. null = Electrons standard.
+ */
+export function userDataDirFor(input: { edition: Edition; appDataDir: string; displayName: string; platform: string }): string | null {
+  if (input.edition !== "portable") return null;
+  const p = input.platform === "win32" ? path.win32 : path.posix;
+  return p.join(input.appDataDir, `${input.displayName} Portable`);
+}
+
 export type UpdateSupport = { supported: true; feedUrl: string } | { supported: false; reason: string };
 
 export function updateSupport(input: { edition: Edition; feedUrl: string | null; platform: string }): UpdateSupport {

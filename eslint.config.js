@@ -10,6 +10,8 @@ export default [
       "dist-electron-test/**",
       "test-results/**",
       "release/**",
+      "release-styrbar/**",
+      "n7-pack/**",
       "node_modules/**",
       "public/**",
       "test-results/**",

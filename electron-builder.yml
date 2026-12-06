@@ -43,3 +43,10 @@ portable:
   artifactName: Bjorstrup-PDF-${version}-portable.exe
 # Never publish from a build. The update feed is configured at runtime in About Bjorstrup-PDF.
 publish: null
+# N7 (v1.03): ingen fjernstyring af produktet. Node-inspect-flag og NODE_OPTIONS virker ikke,
+# og exe'en kan ikke køres som ren Node. Chromiums --remote-debugging-* afvises i main.ts.
+# Gælder kun produktet; testbygningen (electron-builder.test.yml) beholder dem til e2e.
+electronFuses:
+  runAsNode: false
+  enableNodeCliInspectArguments: false
+  enableNodeOptionsEnvironmentVariable: false

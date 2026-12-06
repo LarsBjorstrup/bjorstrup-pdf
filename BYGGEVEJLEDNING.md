@@ -1,4 +1,4 @@
-# Byggevejledning for Bjorstrup-PDF v1.02
+# Byggevejledning for Bjorstrup-PDF v1.03
 
 ## På Windows (anbefalet til den endelige installer)
 
@@ -9,11 +9,13 @@
    npm run dist:win
    ```
 3. Resultatet ligger i `release/`:
-   - `Bjorstrup-PDF-Setup-1.0.2.exe`: NSIS-installer til den aktuelle bruger, med genveje og tilknytning til PDF-filer.
-   - `Bjorstrup-PDF-1.0.2-portable.exe`: kan køres uden installation og opdaterer sig ikke selv.
-   - `Bjorstrup-PDF-1.0.2-win.zip`: den udpakkede app.
+   - `Bjorstrup-PDF-Setup-1.0.3.exe`: NSIS-installer til den aktuelle bruger, med genveje og tilknytning til PDF-filer.
+   - `Bjorstrup-PDF-1.0.3-portable.exe`: kan køres uden installation og opdaterer sig ikke selv.
+   - `Bjorstrup-PDF-1.0.3-win.zip`: den udpakkede app.
 
 Installeren er ikke kodesigneret, så Windows SmartScreen kan advare ved første start.
+
+Produktets exe har Electron-sikringerne (fuses) `RunAsNode`, `EnableNodeCliInspectArguments` og `EnableNodeOptionsEnvironmentVariable` slået fra (N7, electron-builder.yml).
 
 ## På Linux (sådan er v1.00 bygget, på den fælles computer)
 
@@ -67,7 +69,7 @@ Kør ikke `npm run e2e`. Den kommando bygger og starter den upakkede udviklingsa
 E2E kræver Node 22.12 eller nyere (Electron 45 kræver det). Node 20.16 er ikke nok.
 
 1. Installér Node 22.12 eller nyere (inkl. npm), gerne Node 24, hvis det ikke allerede er gjort.
-2. Udpak `Bjorstrup-PDF-TEST-1.0.2-win.zip`.
+2. Udpak `Bjorstrup-PDF-TEST-1.0.3-win.zip`.
 3. Åbn en kommandoprompt i mappen `app` (fra kildekoden).
 4. Kør:
 
@@ -81,3 +83,67 @@ npx playwright test -c playwright.config.ts
 Erstat stien med den faktiske sti til `Bjorstrup-PDF-TEST.exe` i den udpakkede zip-mappe. Tests bruger isolerede midlertidige profiler via `BJPDF_TEST_USER_DATA` og skriver ikke i produktets datamappe.
 
 Den portable fil kan startes manuelt, men e2e skal pege på exe-filen fra den udpakkede zip (ikke på den portable pakke, som først pakker sig ud ved start).
+
+
+## Kontrolvariant «STYRBAR» (MÅ ALDRIG UDRULLES)
+
+Formål: Esther og Åge kan gentest D1/D2 direkte mod produktkoden ved at styre exe'en udefra med Playwright over CDP og lægge langsom billedafkodning på udefra. Produktet selv afviser fjernfejlfinding (N7).
+
+- Filnavne: `Bjorstrup-PDF-1.0.3-STYRBAR-portable-ALDRIG-UDRUL.exe` og `Bjorstrup-PDF-1.0.3-STYRBAR-win-ALDRIG-UDRUL.zip`. Ingen installer, ingen filtilknytning. Må aldrig gives til brugere, lægges i produktmappen eller udrulles.
+- Samme `app.asar` som produktet (bevis: identisk sha256 i `asar-kontrol.txt`). Eneste forskel: exe-navnet `Bjorstrup-PDF-STYRBAR.exe` og sikringen `EnableNodeCliInspectArguments` = til. Produktets kode læser denne sikring i sin egen exe, når der er givet et fejlfindingsflag; er den fra, afsluttes programmet med exit 1.
+- Datamappe: `%APPDATA%\Bjorstrup-PDF STYRBAR Portable` (portable) eller `%APPDATA%\Bjorstrup-PDF STYRBAR` (zip). Den rører aldrig Lars' data.
+
+Byg (efter `npm run build`, så `dist/` er produktets):
+
+```
+npx electron-builder --win --publish never --config electron-builder.styrbar.yml
+```
+
+Resultatet ligger i `release-styrbar/`. Kontrollér bagefter, at `release-styrbar/win-unpacked/resources/app.asar` har samme sha256 som `release/win-unpacked/resources/app.asar`.
+
+### Sådan styrer Esther kontrolvarianten
+
+1. Udpak zip-filen (eller brug den portable fil) i en testmappe, fx `C:\BjorstrupPDFTest\styrbar`.
+2. Start den med en port, kun på 127.0.0.1:
+
+```
+C:\BjorstrupPDFTest\styrbar\Bjorstrup-PDF-STYRBAR.exe --remote-debugging-port=9333
+```
+
+3. Tilslut med Playwright (Node 22.12+):
+
+```js
+import { chromium } from "playwright";
+const browser = await chromium.connectOverCDP("http://127.0.0.1:9333");
+const page = browser.contexts()[0].pages()[0];
+// Langsom billedafkodning lagt på udefra (som e2e-hjælperen slowImageDecoding i k6-underskrift.spec.ts):
+await page.evaluate((ms) => {
+  const orig = window.createImageBitmap.bind(window);
+  window.createImageBitmap = (...a) => new Promise((r) => setTimeout(r, ms)).then(() => orig(...a));
+}, 1500);
+// ... herefter underskriftsforløbet via brugerfladen (G, tegn/importér, «Approve and add signature», skift side, Ctrl+S/Ctrl+E).
+```
+
+Produktet har ingen testkroge (`window.__folioTest` findes ikke); styringen sker via brugerfladen.
+
+### Negativ kontrol mod v1.01
+
+v1.01-produktet har ingen N7-spærre og kan derfor styres på samme måde:
+
+```
+<sti>\Bjorstrup-PDF.exe --remote-debugging-port=9333
+```
+
+Kør samme script med samme forsinkelse (fx 1500 ms) mod v1.01. Forventet: D1 (underskriften lander på side 1 i stedet for den aktuelle side) og/eller D2 (gem/eksport af formularen afbrydes) kan udløses i v1.01. Mod STYRBAR 1.0.3 skal de ikke kunne udløses. Brug en isoleret Windows-profil eller testmappe, så v1.01 ikke rører Lars' data (v1.01 bruger `%APPDATA%\Bjorstrup-PDF`).
+
+### Bevis for at produktet afviser fjernfejlfinding
+
+```
+node tests/packaged/n7-fjernfejlfinding.mjs <produkt-exe> [<styrbar-exe>]
+```
+
+Kontrollerer, at produktet afslutter med exit 1 og ikke åbner porten ved `--remote-debugging-port`, `--inspect`, `--inspect-brk` og `--remote-debugging-pipe`, at det starter normalt uden flag, og at STYRBAR svarer på CDP og kan styres med `connectOverCDP`. På den fælles computer køres det mod Linux-pakker af samme konfiguration (samme app.asar). På Windows kan Esther køre det mod `Bjorstrup-PDF.exe` fra produktets zip og `Bjorstrup-PDF-STYRBAR.exe`.
+
+### Testbygningen
+
+Testbygningen «Bjorstrup-PDF TEST» beholder fjernfejlfinding, fordi Playwright-e2e starter den med `--inspect=0` og `--remote-debugging-port=0`.

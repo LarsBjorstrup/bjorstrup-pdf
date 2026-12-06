@@ -34,6 +34,8 @@ const MAX_SEARCH_RESULTS = 500;
 /** Hvor længe gem/eksport/print højst venter på, at stempelbilleder er indlæst (D2). */
 const STAMP_READY_MS = 10_000;
 const IMAGE_LOADING_MESSAGE = "An image is still loading. Try again in a moment.";
+/** A2: hvor mange øjebliksbilleder (seq -> fingeraftryk) der huskes. */
+const SNAPSHOT_HASHES_KEPT = 20;
 
 export type EditorTool = Exclude<ToolName, "signature">;
 export type PasswordReason = "need" | "incorrect";
@@ -118,6 +120,9 @@ interface ViewerExt {
   decreaseScale(o?: { drawingDelay?: number }): void;
 }
 type RenderParams = Parameters<PDFPageProxy["render"]>[0];
+/** pdf.js annotationStorage.serializable: { map, hash, transfer } (hash "" når tom). */
+interface SerializableLike { hash?: unknown; transfer?: unknown[] | null }
+interface EditorStatesDetails { hasSomethingToUndo?: boolean; hasSomethingToRedo?: boolean; hasSelectedEditor?: boolean }
 
 class Emitter<M extends object> {
   private listeners: { [K in keyof M]?: Set<(p: M[K]) => void> } = {};
@@ -160,6 +165,46 @@ function parsePdfDate(s: string | null): Date | null {
   let utc = Date.UTC(n(1, 0), n(2, 1) - 1, n(3, 1), n(4, 0), n(5, 0), n(6, 0));
   if (m[7] === "+" || m[7] === "-") utc -= (m[7] === "+" ? 1 : -1) * (n(8, 0) * 60 + n(9, 0)) * 60_000;
   return Number.isNaN(utc) ? null : new Date(utc);
+}
+
+/** Div'er, hvis focus() allerede er gjort rullefri (A1). */
+const noScrollDivs = new WeakSet<HTMLElement>();
+/** UI-managere, hvis addCommands allerede overvåges (A2). */
+const watchedManagers = new WeakSet<object>();
+
+/**
+ * A1: pdf.js' StampEditor kalder div.focus() uden preventScroll, når billedet er hentet igen ved gentag
+ * (#getBitmapDone); browseren ruller så stemplet frem og springer sider. Kun for vores underskriftsstempler:
+ * focus() på editorens div ruller aldrig. pdf.js opretter en ny div i render() (efter fortryd + gentag),
+ * så feltet `div` erstattes af en accessor, der også retter senere div'er. `onFocus` kaldes efter hvert fokus.
+ */
+function keepFocusFromScrolling(editor: EditorLike, onFocus: () => void): void {
+  const patch = (div: unknown): void => {
+    if (!(div instanceof HTMLElement) || noScrollDivs.has(div)) return;
+    noScrollDivs.add(div);
+    div.focus = (options?: FocusOptions): void => {
+      HTMLElement.prototype.focus.call(div, { ...options, preventScroll: true });
+      onFocus();
+    };
+  };
+  patch(editor.div);
+  const own = Object.getOwnPropertyDescriptor(editor, "div");
+  // Kun et almindeligt, skrivbart felt erstattes; ellers nøjes vi med den nuværende div.
+  if (!own || !own.configurable || !("value" in own) || !own.writable) return;
+  let current: unknown = own.value;
+  try {
+    Object.defineProperty(editor, "div", {
+      configurable: true,
+      enumerable: own.enumerable ?? true,
+      get: () => current,
+      set: (value: unknown) => {
+        current = value;
+        patch(value);
+      },
+    });
+  } catch {
+    // Den nuværende div er rettet; senere div'er ruller i værste fald som før.
+  }
 }
 
 /** True when loading `bytes` without a password asks for one. */
@@ -206,6 +251,12 @@ export class ViewerController {
   private ui: EditorUIManagerLike | null = null;
   private generation = 0;
   private modSeq = 0;
+  /** A2: fingeraftryk (pdf.js' annotationStorage-hash) for den senest gemte/åbnede tilstand. */
+  private savedHash: string | null = null;
+  /** A2: fingeraftryk pr. øjebliksbillede (seq -> hash), så markSaved kender det gemte indhold. */
+  private readonly snapshotHashes = new Map<number, string | null>();
+  private dirtyCheckQueued = false;
+  private dirtyCheckModified = false;
   private openTicket = 0;
   private mode: number = ET.NONE;
   private encryptedDoc = false;
@@ -247,16 +298,22 @@ export class ViewerController {
     });
     this.listen<{ uiManager: EditorUIManagerLike }>("annotationeditoruimanager", (e) => {
       this.ui = e.uiManager;
+      this.watchCommands(e.uiManager);
     });
-    this.listen<{ details: { hasSomethingToUndo?: boolean; hasSomethingToRedo?: boolean; hasSelectedEditor?: boolean } }>(
-      "annotationeditorstateschanged",
-      ({ details }) =>
-        this.setState({
-          canUndo: details.hasSomethingToUndo ?? this.state.canUndo,
-          canRedo: details.hasSomethingToRedo ?? this.state.canRedo,
-          hasSelection: details.hasSelectedEditor ?? this.state.hasSelection,
-        }),
-    );
+    const onEditorStates = (e: { details?: EditorStatesDetails }): void => {
+      const details = e.details ?? {};
+      this.setState({
+        canUndo: details.hasSomethingToUndo ?? this.state.canUndo,
+        canRedo: details.hasSomethingToRedo ?? this.state.canRedo,
+        hasSelection: details.hasSelectedEditor ?? this.state.hasSelection,
+      });
+      this.scheduleDirtyCheck();
+    };
+    // A3: pdf.js 6.5 sender "editingstateschanged"; ældre versioner "annotationeditorstateschanged".
+    this.listen("annotationeditorstateschanged", onEditorStates);
+    this.listen("editingstateschanged", onEditorStates);
+    // A2: fortryd/gentag/slet via værktøjslinje og testkroge.
+    this.listen<unknown>("editingaction", () => this.scheduleDirtyCheck());
     this.listen<{ mode: number }>("annotationeditormodechanged", (e) => {
       this.mode = e.mode;
       this.applyParamsFor(e.mode);
@@ -281,6 +338,22 @@ export class ViewerController {
     };
     container.addEventListener("wheel", onWheel, { passive: false });
     this.cleanups.push(() => container.removeEventListener("wheel", onWheel));
+
+    // A2: pdf.js' tastaturgenveje (fortryd/gentag/slet) kalder prototypemetoder direkte og sender ikke
+    // altid en hændelse (fx fortryd af en farveændring). Tjek gem-status, efter pdf.js har håndteret tasten.
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (!this.doc) return;
+      const key = e.key.toLowerCase();
+      const shortcut = (e.ctrlKey || e.metaKey) && (key === "z" || key === "y");
+      if (shortcut || key === "delete" || key === "backspace") {
+        const gen = this.generation;
+        setTimeout(() => {
+          if (gen === this.generation) this.scheduleDirtyCheck();
+        }, 0);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    this.cleanups.push(() => window.removeEventListener("keydown", onKeyDown, true));
 
     let raf = 0;
     const observer = new ResizeObserver(() => {
@@ -369,15 +442,27 @@ export class ViewerController {
     this.initialView = options.initialView ?? null;
     this.mode = ET.NONE;
     this.state = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
+    this.savedHash = "";
+    this.snapshotHashes.clear();
     const storage = doc.annotationStorage as unknown as ModifiedHooks;
-    storage.onSetModified = () => { this.modSeq++; this.setState({ dirty: true }); };
+    // modSeq bruges stadig til gem-konflikter (review-fund 1); gem-status afgøres af fingeraftrykket (A2).
+    storage.onSetModified = () => {
+      this.modSeq++;
+      this.scheduleDirtyCheck(true);
+    };
     storage.onResetModified = null; // Folios gem-status nulstilles kun af markSaved(seq)
+    this.watchStorage(doc.annotationStorage);
     const inited = this.waitForEvent<unknown>("pagesinit", () => true, 30_000);
     this.viewer.setDocument(doc);
     this.link.setDocument(doc, null);
     this.finder.setDocument(doc);
     this.events.emit("documentchange", { doc });
     await inited.catch(() => undefined);
+    if (this.doc === doc && gen === this.generation) {
+      // A2: udgangspunktet for gem-status er dokumentet, som det blev åbnet (normalt "").
+      this.savedHash = this.fingerprint() ?? "";
+      this.state = { ...this.state, dirty: false };
+    }
     this.emitState();
     return doc;
   }
@@ -388,6 +473,10 @@ export class ViewerController {
     // Review D1/D2 fund 5: et hængende stempeljob fra det gamle dokument må ikke blokere det nye.
     this.stampQueue = Promise.resolve();
     this.stampJobs.clear();
+    this.savedHash = null;
+    this.snapshotHashes.clear();
+    this.dirtyCheckQueued = false;
+    this.dirtyCheckModified = false;
     const doc = this.doc;
     if (!doc) return;
     this.doc = null;
@@ -547,10 +636,13 @@ export class ViewerController {
       // pdf.js flytter en indsat kopi med sin egen størrelse ("paste"-forskydning), medmindre den er
       // markeret som klon. Underskriften skal ligge præcis på den godkendte placering.
       (editor as unknown as { isClone?: boolean }).isClone = true;
+      // A1: ved gentag henter pdf.js billedet asynkront og kalder bagefter div.focus() uden preventScroll.
+      // Rettes før layer.add (som opretter div'en) og gælder også div'er, der oprettes senere.
+      // Fokus efter genindlæsning er også tegn på, at stemplet nu kan serialiseres: tjek gem-status (A2).
+      keepFocusFromScrolling(editor, () => this.scheduleDirtyCheck());
       // pdf.js' StampEditor lægger selv ét fortryd-trin (addUndoableEditor: fortryd = remove, gentag =
       // uiManager.rebuild, som henter billedet igen), når canvas'et oprettes synkront i layer.add.
       // Et eget trin oveni gav to trin pr. underskrift (review D1/D2 fund 1).
-      // Bemærk: ved gentag henter pdf.js billedet asynkront og fokuserer stemplet bagefter (kendt, accepteret).
       layer.add(editor);
       // Editoren ejer nu referencen (editor.remove() -> deleteId).
       ownedImageId = null;
@@ -562,6 +654,7 @@ export class ViewerController {
     }
     // Review-fund 13: canvas'et oprettes nu synkront; ventetiden er kun en sikring.
     await this.waitUntil(() => gen !== this.generation || Boolean(added?.div?.querySelector("canvas")), 5000).catch(() => undefined);
+    if (gen === this.generation) this.scheduleDirtyCheck();
   }
 
   /** Sidens origo i PDF-brugerrum (CropBox/viewBox x0, y0). */
@@ -615,11 +708,11 @@ export class ViewerController {
   }
 
   // ---- save ----
-  /** Full PDF with editors and form values serialized (matches the current undo state). */
   /**
    * Øjebliksbillede til gem/eksport/print (review-fund 1). pdf.js nulstiller sin "ændret"-status
    * ved hver saveDocument(); Folio bruger i stedet en ændringstæller (modSeq), så redigeringer,
-   * der sker mens der gemmes, ikke bliver markeret som gemt.
+   * der sker mens der gemmes, ikke bliver markeret som gemt. Fingeraftrykket for øjebliksbilledet
+   * huskes (A2), så markSaved ved, hvilket indhold filen nu har.
    */
   async saveSnapshot(): Promise<{ bytes: Uint8Array; seq: number }> {
     const doc = this.requireDoc();
@@ -628,6 +721,7 @@ export class ViewerController {
     if (active instanceof HTMLElement && this.containerEl.contains(active)) active.blur(); // commit free text
     doc.annotationStorage.resetModified(); // genaktiverer onSetModified: senere ændringer tæller modSeq op
     const seq = this.modSeq;
+    this.rememberSnapshot(seq, this.fingerprint());
     try {
       return { bytes: await doc.saveDocument(), seq };
     } catch (err) {
@@ -640,9 +734,21 @@ export class ViewerController {
   async saveBytes(): Promise<Uint8Array> {
     return (await this.saveSnapshot()).bytes;
   }
-  /** Kaldes kun efter vellykket Gem / Gem som (aldrig efter eksport). */
+  /**
+   * Kaldes kun efter vellykket Gem / Gem som (aldrig efter eksport). Den gemte fil svarer til
+   * øjebliksbilledet `seq`; gem-status er derefter "ikke gemt", netop når indholdet afviger fra det (A2).
+   */
   markSaved(seq: number = this.modSeq): void {
-    if (seq === this.modSeq) this.setState({ dirty: false }); // redigeret efter øjebliksbilledet -> stadig ikke gemt
+    if (!this.doc) return;
+    const hash = this.snapshotHashes.has(seq) ? (this.snapshotHashes.get(seq) ?? null) : seq === this.modSeq ? this.fingerprint() : null;
+    for (const key of [...this.snapshotHashes.keys()]) if (key < seq) this.snapshotHashes.delete(key);
+    if (hash === null) {
+      // Uden fingeraftryk: tidligere adfærd (redigeret efter øjebliksbilledet -> stadig ikke gemt).
+      if (seq === this.modSeq) this.setState({ dirty: false });
+      return;
+    }
+    this.savedHash = hash;
+    this.recomputeDirty(false);
   }
 
   // ---- search ----
@@ -831,6 +937,85 @@ export class ViewerController {
     }
     return text;
   }
+
+  // ---- gem-status (A2) ----
+  /**
+   * Indholdets fingeraftryk: pdf.js' MurmurHash over alle serialiserede editorer og formularværdier
+   * ("" når tom). null, hvis det ikke kan beregnes. Billederne i `transfer` er kloner og lukkes straks.
+   */
+  private fingerprint(): string | null {
+    const storage = this.doc?.annotationStorage as unknown as { serializable?: SerializableLike } | undefined;
+    if (!storage) return null;
+    try {
+      const serializable = storage.serializable ?? {};
+      for (const item of serializable.transfer ?? []) {
+        const closable = item as { close?: unknown } | null;
+        if (closable && typeof closable.close === "function") (closable as { close(): void }).close();
+      }
+      return typeof serializable.hash === "string" ? serializable.hash : null;
+    } catch {
+      return null;
+    }
+  }
+  private rememberSnapshot(seq: number, hash: string | null): void {
+    this.snapshotHashes.delete(seq);
+    this.snapshotHashes.set(seq, hash);
+    while (this.snapshotHashes.size > SNAPSHOT_HASHES_KEPT) {
+      const oldest = this.snapshotHashes.keys().next().value;
+      if (oldest === undefined) break;
+      this.snapshotHashes.delete(oldest);
+    }
+  }
+  /** Samler ændringer i samme opgave til én beregning (microtask). `modified`: pdf.js meldte en ændring. */
+  private scheduleDirtyCheck(modified = false): void {
+    if (!this.doc) return;
+    this.dirtyCheckModified ||= modified;
+    if (this.dirtyCheckQueued) return;
+    this.dirtyCheckQueued = true;
+    const gen = this.generation;
+    queueMicrotask(() => {
+      const wasModified = this.dirtyCheckModified;
+      this.dirtyCheckQueued = false;
+      this.dirtyCheckModified = false;
+      if (gen === this.generation) this.recomputeDirty(wasModified);
+    });
+  }
+  /** dirty = aktuelt fingeraftryk !== det gemte. Kan det ikke beregnes, markeres kun meldte ændringer. */
+  private recomputeDirty(modified: boolean): void {
+    if (!this.doc) return;
+    const hash = this.fingerprint();
+    if (hash === null || this.savedHash === null) {
+      if (modified && !this.state.dirty) this.setState({ dirty: true });
+      return;
+    }
+    const dirty = hash !== this.savedHash;
+    if (dirty !== this.state.dirty) this.setState({ dirty });
+  }
+  /** Ændringer, der tilføjer eller fjerner editorer/formularværdier, går gennem setValue/remove på instansen. */
+  private watchStorage(storage: object): void {
+    const target = storage as Record<string, unknown>;
+    for (const name of ["setValue", "remove"]) {
+      const original = target[name];
+      if (typeof original !== "function") continue;
+      target[name] = (...args: unknown[]): unknown => {
+        const result = (original as (...a: unknown[]) => unknown).apply(storage, args);
+        this.scheduleDirtyCheck();
+        return result;
+      };
+    }
+  }
+  /** Ændringer af eksisterende editorer (farve, flyt, størrelse) går gennem uiManager.addCommands. */
+  private watchCommands(ui: EditorUIManagerLike): void {
+    if (watchedManagers.has(ui)) return;
+    watchedManagers.add(ui);
+    const original = ui.addCommands;
+    if (typeof original !== "function") return;
+    ui.addCommands = (params) => {
+      original.call(ui, params);
+      this.scheduleDirtyCheck();
+    };
+  }
+
   private setState(patch: Partial<EditorState>): void {
     this.state = { ...this.state, ...patch };
     this.emitState();

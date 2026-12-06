@@ -2,6 +2,8 @@ node_modules/
 dist/
 dist-electron/
 release/
+release-styrbar/
+n7-pack/
 public/pdfjs/
 test-results/
 dist-test/

@@ -46,4 +46,25 @@
   !insertmacro BJPDF_ClearOrphanDefault "${BJPDF_LEGACY_PROGID}" bjpdf_un_legacy
   DeleteRegKey /ifempty SHELL_CONTEXT "Software\Classes\.pdf\OpenWithProgids"
   !insertmacro BJPDF_NotifyAssoc
+
+  ; B6: spørg, om brugerens data (%APPDATA%\<produktnavn>) også skal slettes.
+  ; Ikke ved opdatering; stille afinstallation (/S) beholder dataene (/SD IDNO).
+  ; Den portable mappe ("<navn> Portable") røres ikke.
+  !ifdef PRODUCT_NAME
+  !if "${PRODUCT_NAME}" != ""
+  ${ifNot} ${isUpdated}
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Do you also want to delete your Bjorstrup-PDF data (recent files, settings and any saved signature)?$\r$\n$\r$\nChoose No to keep them." /SD IDNO IDNO bjpdf_un_keep_data
+      ; $APPDATA skal pege på den aktuelle bruger. Var konteksten "all" (installation for alle
+      ; brugere), er $APPDATA forskellig før og efter skiftet, og konteksten sættes tilbage.
+      StrCpy $R7 $APPDATA
+      SetShellVarContext current
+      StrCmp $APPDATA "" bjpdf_un_restore_context
+        RMDir /r "$APPDATA\${PRODUCT_NAME}"
+      bjpdf_un_restore_context:
+      StrCmp $R7 $APPDATA bjpdf_un_keep_data
+        SetShellVarContext all
+    bjpdf_un_keep_data:
+  ${endIf}
+  !endif
+  !endif
 !macroend

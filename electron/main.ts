@@ -6,12 +6,14 @@ import path from "node:path";
 import { APP_ORIGIN, IPC } from "../src/shared/api";
 import type { AppInfo, CloseReason, PathResult, ReadFileResult, SaveResult, Settings, ThemePreference, TitleBarTheme } from "../src/shared/api";
 import { constrainBounds } from "./boundsCore";
-import { detectEdition, installDirFor } from "./editionCore";
+import { detectEdition, installDirFor, userDataDirFor } from "./editionCore";
 import { readPdf, savePdf } from "./files";
 import { handleAppProtocol, registerAppScheme } from "./protocol";
 import { SettingsStore } from "./settings";
 import { sanitizeSettingsPatch } from "./settingsCore";
-import { allowTestHooks, isCompiledTestBuild, testSavePath } from "./testModeCore";
+import { FUSE_ENABLE_NODE_CLI_INSPECT, fuseEnabled, readFuseWireFromFile } from "./fuseCore";
+import { initStartLog, startLog, startLogError } from "./startLog";
+import { allowTestHooks, hasDebugSwitch, isCompiledTestBuild, testSavePath } from "./testModeCore";
 import { UpdaterService } from "./updater";
 import {
   findPdfInArgv,
@@ -28,8 +30,48 @@ import {
 
 const APP_DISPLAY_NAME = isCompiledTestBuild() ? "Bjorstrup-PDF TEST" : "Bjorstrup-PDF";
 app.setName(APP_DISPLAY_NAME);
+const edition = detectEdition({ isPackaged: app.isPackaged, env: process.env });
 const userDataOverride = allowTestHooks(app.isPackaged, process.env) ? process.env.BJPDF_TEST_USER_DATA : undefined;
-if (userDataOverride) app.setPath("userData", path.resolve(userDataOverride));
+if (userDataOverride) {
+  // Testoverstyringen vinder altid.
+  app.setPath("userData", path.resolve(userDataOverride));
+} else {
+  // B5: den portable udgave har sin egen datamappe og deler aldrig data med den installerede.
+  // Enkeltinstans-låsen følger userData, så de to udgaver kan køre samtidig (tilsigtet).
+  // Kontrolvarianten «STYRBAR» (exe-navn Bjorstrup-PDF-STYRBAR.exe) får sin egen mappe, så en
+  // fjernstyret testkørsel aldrig rører Lars' data. Kun bekvemmelighed, ikke en sikring.
+  const styrbar = app.isPackaged && !isCompiledTestBuild() && /STYRBAR/i.test(path.basename(process.execPath));
+  const dataName = styrbar ? `${APP_DISPLAY_NAME} STYRBAR` : APP_DISPLAY_NAME;
+  const ownDir = styrbar
+    ? path.join(app.getPath("appData"), edition === "portable" ? `${dataName} Portable` : dataName)
+    : userDataDirFor({ edition, appDataDir: app.getPath("appData"), displayName: dataName, platform: process.platform });
+  if (ownDir) app.setPath("userData", ownDir);
+}
+// A4: startloggen initialiseres først nu, hvor userData-stien er endelig.
+initStartLog();
+
+// N7: produktet må ikke kunne fjernfejlfindes. Testbygningen og upakket udvikling beholder det
+// (Playwright starter Electron med --inspect=0 og --remote-debugging-port=0). Sikringer (fuses) i
+// electron-builder.yml slår Node-inspektøren fra allerede før denne kode kører.
+// Kontrolvarianten «STYRBAR» (samme app.asar som produktet) må fjernstyres, fordi dens exe har
+// sikringen EnableNodeCliInspectArguments slået til. Sikringen læses kun, når der er et flag.
+const debugRequested =
+  hasDebugSwitch(process.argv) || app.commandLine.hasSwitch("remote-debugging-port") || app.commandLine.hasSwitch("remote-debugging-pipe");
+if (
+  debugRequested &&
+  app.isPackaged &&
+  !isCompiledTestBuild() &&
+  !fuseEnabled(readFuseWireFromFile(process.execPath), FUSE_ENABLE_NODE_CLI_INSPECT)
+) {
+  startLog("refused-debug-switch");
+  app.exit(1);
+  process.exit(1);
+}
+
+startLog("start", { version: app.getVersion(), edition, packaged: app.isPackaged, testBuild: isCompiledTestBuild() });
+// Monitor ændrer ikke Electrons standardadfærd for ufangede undtagelser.
+process.on("uncaughtExceptionMonitor", (err, origin) => startLogError("uncaught-exception", err, { origin: String(origin) }));
+
 if (allowTestHooks(app.isPackaged, process.env) && process.env.BJPDF_TEST_FAKE_CAMERA === "1") app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 registerAppScheme();
 
@@ -52,7 +94,6 @@ const useProtocol = app.isPackaged || process.env.BJPDF_TEST_FORCE_PROTOCOL === 
 const trust: TrustConfig = { appOrigin: APP_ORIGIN, devServerUrl: useProtocol ? null : (devUrlEnv ?? null) };
 
 const settings = new SettingsStore(path.join(app.getPath("userData"), "folio-settings.json"));
-const edition = detectEdition({ isPackaged: app.isPackaged, env: process.env });
 
 let mainWindow: BrowserWindow | null = null;
 let updater: UpdaterService | null = null;
@@ -62,6 +103,10 @@ let dirty = false;
 let forceClose = false;
 let pendingClose: CloseReason | null = null;
 let boundsTimer: ReturnType<typeof setTimeout> | null = null;
+/** A4: IPC er registreret, så createWindow() kan kaldes (også fra "second-instance"). */
+let ipcReady = false;
+/** A4: en anden instans bad om fokus, før vinduet fandtes; fokusér, når det vises. */
+let focusWhenShown = false;
 
 const logError = (err: unknown): void => console.error("Bjorstrup-PDF:", err);
 
@@ -225,11 +270,18 @@ function createWindow(): void {
   });
   mainWindow = win;
   rendererReady = false;
+  startLog("window-created");
 
   win.once("ready-to-show", () => {
+    startLog("window-ready-to-show");
     if (stored.maximized) win.maximize();
     win.show();
+    if (focusWhenShown) {
+      focusWhenShown = false;
+      focusWindow();
+    }
   });
+  win.once("show", () => startLog("window-shown"));
   win.on("resize", scheduleBoundsSave);
   win.on("move", scheduleBoundsSave);
   win.on("maximize", scheduleBoundsSave);
@@ -257,9 +309,10 @@ function createWindow(): void {
     dirty = false;
     pendingClose = null;
   });
-  win.webContents.on("render-process-gone", () => {
+  win.webContents.on("render-process-gone", (_event, details) => {
     dirty = false;
     pendingClose = null;
+    startLog("render-process-gone", { reason: details.reason, exitCode: details.exitCode });
   });
 
   const url = trust.devServerUrl ?? `${APP_ORIGIN}/index.html`;
@@ -437,6 +490,7 @@ function registerIpc(up: UpdaterService): void {
 }
 
 function startup(): void {
+  startLog("ready");
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);
   handleAppProtocol(path.join(app.getAppPath(), "dist"));
   secureSession(session.defaultSession);
@@ -447,14 +501,32 @@ function startup(): void {
     emit: (status) => send(IPC.updateStatus, status),
   });
   registerIpc(updater);
+  ipcReady = true;
   createWindow();
   updater.configure();
 }
 
+// A4: livscyklus-hændelser logges også, når enkeltinstans-låsen nægtes.
+app.on("before-quit", () => startLog("before-quit"));
+app.on("will-quit", () => startLog("will-quit"));
+app.on("quit", (_event, exitCode) => startLog("quit", { exitCode }));
+app.on("child-process-gone", (_event, details) =>
+  startLog("child-process-gone", { type: details.type, reason: details.reason, exitCode: details.exitCode }),
+);
+
 if (!app.requestSingleInstanceLock()) {
+  startLog("single-instance-denied", { action: "quitting" });
   app.quit();
 } else {
   app.on("second-instance", (_event, argv, workingDirectory) => {
+    const windowExists = liveWindow() !== null;
+    startLog("second-instance", { windowExists });
+    // A4: den første instans kan stadig være ved at starte (fx startet af installationsprogrammet).
+    // Uden vindue oprettes et nu; er appen ikke klar, fokuseres vinduet, når det vises.
+    if (!windowExists) {
+      if (app.isReady() && ipcReady) createWindow();
+      else focusWhenShown = true;
+    }
     const filePath = findPdfInArgv(argv.slice(1), workingDirectory, existsSync);
     if (filePath) deliverPath(filePath);
     else focusWindow();
@@ -465,7 +537,10 @@ if (!app.requestSingleInstanceLock()) {
     if (valid && existsSync(valid)) deliverPath(valid);
   });
   app.on("web-contents-created", (_event, contents) => hardenContents(contents));
-  app.on("window-all-closed", () => app.quit());
+  app.on("window-all-closed", () => {
+    startLog("window-all-closed");
+    app.quit();
+  });
   app.on("will-quit", () => {
     if (boundsTimer) clearTimeout(boundsTimer);
     boundsTimer = null;
@@ -477,6 +552,7 @@ if (!app.requestSingleInstanceLock()) {
     .then(startup)
     .catch((err: unknown) => {
       logError(err);
+      startLogError("startup-failed", err);
       app.quit();
     });
 }

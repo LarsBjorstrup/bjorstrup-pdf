@@ -6,6 +6,7 @@ import {
   detectEdition,
   installDirFor,
   updateSupport,
+  userDataDirFor,
 } from "../../electron/editionCore";
 
 describe("detectEdition", () => {
@@ -65,5 +66,35 @@ describe("describeUpdateError", () => {
   it("falls back to the first line", () => {
     expect(describeUpdateError(new Error("weird\nsecond line"))).toBe("Update failed: weird");
     expect(describeUpdateError("plain")).toBe("Update failed: plain");
+  });
+});
+
+describe("userDataDirFor (B5)", () => {
+  const roaming = "C:\\Users\\u\\AppData\\Roaming";
+
+  it("gives the portable edition its own folder (Windows paths on win32)", () => {
+    expect(userDataDirFor({ edition: "portable", appDataDir: roaming, displayName: "Bjorstrup-PDF", platform: "win32" })).toBe(
+      "C:\\Users\\u\\AppData\\Roaming\\Bjorstrup-PDF Portable",
+    );
+    expect(userDataDirFor({ edition: "portable", appDataDir: roaming, displayName: "Bjorstrup-PDF TEST", platform: "win32" })).toBe(
+      "C:\\Users\\u\\AppData\\Roaming\\Bjorstrup-PDF TEST Portable",
+    );
+  });
+
+  it("uses posix paths on other platforms", () => {
+    expect(userDataDirFor({ edition: "portable", appDataDir: "/home/u/.config", displayName: "Bjorstrup-PDF", platform: "linux" })).toBe(
+      "/home/u/.config/Bjorstrup-PDF Portable",
+    );
+  });
+
+  it("keeps Electron's default for the other editions", () => {
+    for (const edition of ["installed", "development", "browser"] as const) {
+      expect(userDataDirFor({ edition, appDataDir: roaming, displayName: "Bjorstrup-PDF", platform: "win32" })).toBeNull();
+    }
+  });
+
+  it("never equals the installed edition's folder (%APPDATA%\\<name>)", () => {
+    const portable = userDataDirFor({ edition: "portable", appDataDir: roaming, displayName: "Bjorstrup-PDF", platform: "win32" });
+    expect(portable).not.toBe(`${roaming}\\Bjorstrup-PDF`);
   });
 });

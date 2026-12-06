@@ -292,3 +292,48 @@ test("formular: eksport straks efter godkendelse lykkes, også ved langsom bille
   expect(cx).toBeGreaterThan(130); expect(cx).toBeLessThan(350);
   expect(cy).toBeGreaterThan(180); expect(cy).toBeLessThan(230);
 });
+
+/** scrollTop for visningens rullebeholder (.pdfViewer's forælder; ellers den nærmeste forfader, der kan rulle). */
+async function viewerScrollTop(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const viewer = document.querySelector<HTMLElement>(".pdfViewer");
+    let scroller: HTMLElement | null = viewer?.parentElement ?? null;
+    for (let n = scroller; n; n = n.parentElement) {
+      const overflowY = getComputedStyle(n).overflowY;
+      if (n.scrollHeight > n.clientHeight + 1 && overflowY !== "visible" && overflowY !== "hidden") {
+        scroller = n;
+        break;
+      }
+    }
+    return scroller ? scroller.scrollTop : -1;
+  });
+}
+
+test("gentag af underskrift ruller ikke visningen (A1)", async () => {
+  l = await launch(tmpDir(), [FIX("small.pdf")]);
+  await waitForDocument(l.page, "small.pdf");
+  const img = await testSignatureDataUrl(l.page);
+  const signatures = () => l!.page.evaluate(() => window.__folioTest!.getSignatureCount());
+
+  await l.page.evaluate((d) => window.__folioTest!.addStampRaw(0, [100, 600, 250, 650], d), img);
+  await expect.poll(signatures).toBe(1);
+  await l.page.evaluate(() => window.__folioTest!.undo());
+  await expect.poll(signatures).toBe(0);
+  await expect.poll(async () => (await state(l!.page)).canRedo).toBe(true);
+
+  await l.page.evaluate(() => window.__folioTest!.goToPage(4));
+  await expect.poll(async () => (await state(l!.page)).page).toBe(4);
+  await l.page.waitForTimeout(500); // lad rulning og tegning falde til ro
+  const before = await viewerScrollTop(l.page);
+  expect(before).toBeGreaterThan(0);
+
+  await l.page.evaluate(() => window.__folioTest!.redo());
+  await expect.poll(signatures).toBe(1);
+  await expect.poll(async () => (await state(l!.page)).canRedo).toBe(false);
+  await l.page.waitForTimeout(1500); // pdf.js henter billedet igen asynkront og fokuserer stemplet bagefter
+
+  const after = await viewerScrollTop(l.page);
+  console.log(`GENTAG UNDERSKRIFT: scrollTop før ${before}, efter ${after}`);
+  expect((await state(l.page)).page).toBe(4);
+  expect(Math.abs(after - before)).toBeLessThan(2);
+});

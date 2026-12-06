@@ -27,3 +27,27 @@ export function testSavePath(isPackaged: boolean, env: TestEnv = process.env, co
   const p = env.BJPDF_TEST_SAVE_PATH;
   return p && p.length > 0 ? p : undefined;
 }
+
+/** N7: argumenter, der åbner for fjernfejlfinding (Chromium DevTools-protokol eller Node-inspektør). */
+const DEBUG_SWITCH_PREFIXES = [
+  "--remote-debugging-port",
+  "--remote-debugging-pipe",
+  "--remote-debugging-address",
+  "--inspect",
+  "--inspect-brk",
+  "--inspect-port",
+  "--inspect-publish-uid",
+  "--remote-allow-origins",
+] as const;
+
+/**
+ * N7: sand, hvis et argument begynder med en fejlfindingskontakt (med eller uden "=værdi",
+ * uanset store/små bogstaver). Præfiks-match, så også varianter som --inspect-brk-node afvises.
+ */
+export function hasDebugSwitch(argv: readonly unknown[]): boolean {
+  return argv.some((raw) => {
+    if (typeof raw !== "string") return false;
+    const arg = raw.trim().toLowerCase();
+    return DEBUG_SWITCH_PREFIXES.some((prefix) => arg.startsWith(prefix));
+  });
+}

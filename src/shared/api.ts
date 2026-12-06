@@ -198,6 +198,8 @@ export interface FolioTestState {
   theme: ThemePreference;
   nightReading: boolean;
   encrypted: boolean;
+  /** Seneste besked (toast), som brugeren har fået vist. */
+  lastToast: string | null;
 }
 
 export interface TestWriteOutcome {

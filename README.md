@@ -1,4 +1,4 @@
-# Bjorstrup-PDF v1.02
+# Bjorstrup-PDF v1.03
 
 Bjorstrup-PDF er en let PDF-læser og -skriver til Windows. Den kan åbne, læse, søge, markere, tegne, skrive tekstnoter, underskrive visuelt, printe og gemme. Alt sker lokalt på computeren: ingen upload og ingen telemetri.
 
@@ -9,7 +9,7 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
 - **Åbn en PDF:** Klik på Åbn (Ctrl+O), træk filen ind i vinduet eller brug «Åbn med» i Windows.
 - **Søg:** Ctrl+F. Brug F3 og Skift+F3 til næste og forrige træf. Resultatlisten viser sidetal og tekststykke.
 - **Værktøjer:** V vælg, H markér (flere farver), D tegn (farve og tykkelse), T tekst (farve og størrelse) og G underskrift.
-- **Fortryd og gentag:** Ctrl+Z og Ctrl+Y.
+- **Fortryd og gentag:** Ctrl+Z og Ctrl+Y eller knapperne på værktøjslinjen. Knapperne følger, om der er noget at fortryde eller gentage. Fortryder man tilbage til den sidst gemte tilstand, står dokumentet som gemt igen.
 - **Gem:**
   - Ctrl+S overskriver den åbne fil. Det sker kun, når man selv trykker Gem.
   - Ctrl+Skift+S (Gem som) gemmer en ny fil, som derefter er den åbne fil.
@@ -25,7 +25,12 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
   - Visuelle underskrifter er ikke kryptografiske digitale certifikater.
 - **Opdateringer:** I About Bjorstrup-PDF kan automatiske opdateringer slås til og fra. Standard er fra. Der er ingen opdateringskilde indbygget.
 - **Adgangskodebeskyttede PDF'er:** Bjorstrup-PDF spørger om adgangskoden og husker den kun, mens dokumentet er åbent. Gemte filer forbliver beskyttede. Der gemmes ingen miniature af beskyttede dokumenter.
-- **Indstillinger:** Vinduets placering, tema, natlæsning og opdateringer gemmes i `%APPDATA%\Bjorstrup-PDF\folio-settings.json`. Senest åbnede filer og en eventuel gemt underskrift ligger lokalt i appens IndexedDB.
+- **Indstillinger og data:** Vinduets placering, tema, natlæsning og opdateringer gemmes i `folio-settings.json` i datamappen. Senest åbnede filer og en eventuel gemt underskrift ligger lokalt i appens IndexedDB i samme mappe.
+  - Installeret udgave: `%APPDATA%\Bjorstrup-PDF`.
+  - Portable udgave (fra v1.03): `%APPDATA%\Bjorstrup-PDF Portable`. De to udgaver deler ikke data og kan køre samtidig.
+  - Ved afinstallation spørger programmet, om datamappen skal slettes (Nej er valgt på forhånd). Stille afinstallation og opdatering beholder data. Den portable mappe slettes i hånden.
+- **Startlog:** `logs\start.log` i datamappen (højst 256 KB, én gammel kopi `start.log.1`). Én linje pr. hændelse (start, vindue vist, afslutning med exit-kode, nægtet enkeltinstans-lås, fejl). Tider er i UTC. Ingen filnavne, stier eller dokumentindhold.
+- **Fjernfejlfinding:** Produktet afviser `--remote-debugging-port`, `--remote-debugging-pipe` og `--inspect` (afslutter med exit 1). Kun testbygningen og den særskilte kontrolvariant «STYRBAR» tillader det (se BYGGEVEJLEDNING.md).
 - **Skift fra Folio v1.00:** et nyt `productName` og `app.setName("Bjorstrup-PDF")` giver en ny mappe under `%APPDATA%`. Indstillinger, session og IndexedDB fra Folio v1.00 følger derfor ikke automatisk med. Den interne oprindelse `app://folio` er uændret.
 - **Alle genveje:** Tryk ?.
 
@@ -71,4 +76,5 @@ Se BYGGEVEJLEDNING.md.
 | src/ | Brugerflade (React) og PDF-visning (src/viewer/ViewerController.ts) |
 | src/signature/ | Underskrift: tegn, importér, kamera, placering og feltgenkendelse |
 | tests/unit, tests/e2e | Tests |
+| tests/packaged | Kontrol af de pakkede udgaver (N7: fjernfejlfinding) |
 | scripts/ | Byg, udvikling og test-PDF'er |
