@@ -14,7 +14,7 @@ export interface SignatureFlowProps {
 }
 
 /**
- * Filled in by the signature flow while it is mounted (FOLIO_TEST runs only).
+ * Filled in by the signature flow while it is mounted (BJPDF_TEST runs only).
  * Missing methods make the corresponding test hook report "not ready".
  */
 export interface SignatureTestRegistry {
@@ -23,6 +23,8 @@ export interface SignatureTestRegistry {
   cancelSignature?: () => void;
   /** Number of live camera tracks. */
   cameraActive?: () => number;
+  /** Approved placements in this session (pageIndex + PDF-rect before deserialize). */
+  approvedSignatures?: { pageIndex: number; rect: number[] }[];
 }
 
 export const signatureTestRegistry: SignatureTestRegistry = {};

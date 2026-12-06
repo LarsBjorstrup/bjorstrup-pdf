@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url);
 const lib = await import("pdfjs-dist/legacy/build/pdf.mjs");
 import { readFileSync } from "node:fs";
 const app = await _electron.launch({ executablePath: require("electron"), args: [".", "tests/fixtures/geometry.pdf"],
-  env: { ...process.env, FOLIO_TEST: "1", FOLIO_FORCE_PROTOCOL: "1", FOLIO_USER_DATA: "/tmp/folio-dbg-st-" + Date.now() } });
+  env: { ...process.env, BJPDF_TEST: "1", BJPDF_TEST_FORCE_PROTOCOL: "1", BJPDF_TEST_USER_DATA: "/tmp/folio-dbg-st-" + Date.now() } });
 const page = await app.firstWindow();
 page.on("pageerror", e => console.log("PAGEERR", e.message));
 await page.waitForFunction(() => window.__folioTest?.getState().view === "document");

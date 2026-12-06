@@ -2,7 +2,7 @@
 // gennemsigtighed, rotation og CropBox-placering korrekte.
 import { test, expect } from "playwright/test";
 import path from "node:path";
-import { PDFDocument, PDFName, PDFDict, PDFArray, PDFStream, PDFRef } from "pdf-lib";
+import { PDFDocument, PDFName, PDFDict, PDFArray, PDFStream, PDFRef, PDFNumber } from "pdf-lib";
 import { readFileSync } from "node:fs";
 import { FIX, launch, waitForDocument, state, closeApp, tmpDir, inspectPdf, testSignatureDataUrl, type Launched } from "./helpers";
 
@@ -35,6 +35,28 @@ async function stampHasSMask(file: string): Promise<boolean[]> {
   }
   return out;
 }
+
+
+/** /Rotate på første Stamp-annotation på siden (0 hvis feltet mangler). */
+async function stampRotateOnPage(file: string, pageNo: number): Promise<number> {
+  const doc = await PDFDocument.load(readFileSync(file), { ignoreEncryption: true });
+  const page = doc.getPages()[pageNo - 1];
+  const annots = page.node.lookup(PDFName.of("Annots"), PDFArray);
+  if (!annots) throw new Error("ingen annoteringer");
+  for (let i = 0; i < annots.size(); i++) {
+    const a = doc.context.lookup(annots.get(i)) as PDFDict;
+    if (String(a.get(PDFName.of("Subtype"))) !== "/Stamp") continue;
+    const r = a.get(PDFName.of("Rotate"));
+    return r instanceof PDFNumber ? r.asNumber() : 0;
+  }
+  throw new Error(`intet stempel på side ${pageNo}`);
+}
+
+const stFor = (info: Awaited<ReturnType<typeof inspectPdf>>, page: number) => {
+  const st = info.annots.filter((a) => a.page === page && a.subtype === "Stamp");
+  if (st.length !== 1) throw new Error(`forventede 1 stempel på side ${page}, fandt ${st.length}`);
+  return st[0];
+};
 
 const CASES = [
   { page: 1, label: "normal" },
@@ -91,6 +113,16 @@ test("annullér ændrer intet; godkend tilføjer gennemsigtig stempel korrekt pl
     expect(y2).toBeLessThanOrEqual(view[3] + 0.5);
     expect(x2 - x1).toBeGreaterThan(20);
   }
+  const approved = await l.page.evaluate(() => window.__folioTest!.getApprovedSignatures());
+  const rot90 = CASES.find((c) => c.page === 2)!;
+  const want90 = approved.find((a) => a.pageIndex === rot90.page - 1);
+  const got90 = stFor(info, rot90.page);
+  expect(want90, "godkendt placering for /Rotate 90 mangler").toBeTruthy();
+  const rot90Value = await stampRotateOnPage(out, rot90.page);
+  console.log(`UNDERSKRIFT /Rotate 90: godkendt=${JSON.stringify(want90?.rect)} gemt=${JSON.stringify(got90.rect)} /Rotate=${rot90Value}`);
+  expect(rot90Value).toBe(90);
+  want90!.rect.forEach((v, k) => expect(got90.rect[k]).toBeCloseTo(v, 1));
+
   const smask = await stampHasSMask(out);
   console.log("UNDERSKRIFT gennemsigtighed (SMask pr. stempel):", smask.join(","));
   expect(smask.length).toBe(4);

@@ -10,7 +10,7 @@ const shot = process.argv[3] || path.join(os.tmpdir(), "folio-m1.png");
 const userData = mkdtempSync(path.join(os.tmpdir(), "folio-m1-"));
 const t0 = Date.now();
 const app = await _electron.launch({ executablePath: electronPath, args: [".", pdf],
-  env: { ...process.env, FOLIO_TEST: "1", FOLIO_FORCE_PROTOCOL: "1", FOLIO_USER_DATA: userData } });
+  env: { ...process.env, BJPDF_TEST: "1", BJPDF_TEST_FORCE_PROTOCOL: "1", BJPDF_TEST_USER_DATA: userData } });
 const logs = [];
 try {
   const page = await app.firstWindow();

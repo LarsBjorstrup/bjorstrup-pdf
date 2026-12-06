@@ -705,7 +705,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     docOpen,
   );
 
-  // ---- test hooks (FOLIO_TEST only) ----
+  // ---- test hooks (BJPDF_TEST only) ----
   const uiState = useRef({ view, file, sidebarOpen, tool: editor.tool as ToolName, themePref, night });
   useEffect(() => {
     uiState.current = { view, file, sidebarOpen, tool: signatureOpen ? "signature" : editor.tool, themePref, night };

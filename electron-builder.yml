@@ -26,12 +26,10 @@ win:
   signAndEditExecutable: true
   executableName: Bjorstrup-PDF
   artifactName: Bjorstrup-PDF-${version}-win.${ext}
-fileAssociations:
-  - ext: pdf
-    name: PDF document
-    description: PDF document
-    role: Viewer
+# F1: ikke electron-builders fileAssociations (de overskriver .pdf-standardværdien
+# med "name" som ProgID og fjerner den ikke ved afinstallation). Se build/installer.nsh.
 nsis:
+  include: build/installer.nsh
   oneClick: true
   perMachine: false
   allowElevation: true

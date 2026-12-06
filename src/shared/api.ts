@@ -205,7 +205,7 @@ export interface TestWriteOutcome {
   outputProtected: boolean | null;
 }
 
-/** window.__folioTest – only present when FOLIO_TEST=1. */
+/** window.__folioTest – only present when BJPDF_TEST=1 in an unpackaged build. */
 export interface FolioTestHooks {
   getState(): FolioTestState;
   openPath(path: string): Promise<boolean>;
@@ -220,6 +220,7 @@ export interface FolioTestHooks {
   exportTo(path: string): Promise<TestWriteOutcome>;
   saveAs(path: string): Promise<TestWriteOutcome>;
   getSignatureCount(): number;
+  getApprovedSignatures(): { pageIndex: number; rect: number[] }[];
   startSignatureFromTestImage(dataUrl: string): Promise<void>;
   approveSignature(): Promise<boolean>;
   cancelSignature(): void;

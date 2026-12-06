@@ -24,7 +24,7 @@ export async function launch(userData: string, args: string[] = [], extraEnv: Re
     executablePath: electronPath,
     args: [APP_DIR, ...args],
     cwd: APP_DIR,
-    env: { ...process.env, FOLIO_TEST: "1", FOLIO_FORCE_PROTOCOL: "1", FOLIO_USER_DATA: userData, FOLIO_FAKE_CAMERA: "1", ...extraEnv },
+    env: { ...process.env, BJPDF_TEST: "1", BJPDF_TEST_FORCE_PROTOCOL: "1", BJPDF_TEST_USER_DATA: userData, BJPDF_TEST_FAKE_CAMERA: "1", ...extraEnv },
   });
   const page = await app.firstWindow();
   const requests: string[] = [];
@@ -75,7 +75,7 @@ function pdfjs(): Promise<PdfJs> {
   return pdfjsPromise;
 }
 
-export interface AnnotInfo { page: number; subtype: string; rect: number[] }
+export interface AnnotInfo { page: number; subtype: string; rect: number[]; rotate: number }
 export interface PageInfo { page: number; view: number[]; rotate: number }
 
 export async function inspectPdf(file: string, password?: string): Promise<{ annots: AnnotInfo[]; pages: PageInfo[] }> {
@@ -89,7 +89,8 @@ export async function inspectPdf(file: string, password?: string): Promise<{ ann
     const p = await doc.getPage(i);
     pages.push({ page: i, view: [...p.view], rotate: p.rotate });
     for (const a of await p.getAnnotations()) {
-      annots.push({ page: i, subtype: String(a.subtype), rect: [...(a.rect as number[])] });
+      const anyA = a as { subtype: string; rect: number[]; rotation?: number; rotate?: number };
+      annots.push({ page: i, subtype: String(anyA.subtype), rect: [...anyA.rect], rotate: Number(anyA.rotation ?? anyA.rotate ?? 0) });
     }
   }
   await task.destroy();

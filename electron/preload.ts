@@ -13,7 +13,7 @@ function subscribe<T>(channel: string, callback: (value: T) => void): Unsubscrib
 }
 
 const api: FolioApi = {
-  isTest: process.argv.includes("--folio-test"),
+  isTest: process.argv.includes("--bjpdf-test"),
   platform: process.platform,
   getLaunchFile: () => ipcRenderer.invoke(IPC.getLaunchFile),
   openFileDialog: () => ipcRenderer.invoke(IPC.openFileDialog),

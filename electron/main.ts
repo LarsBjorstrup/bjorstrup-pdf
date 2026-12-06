@@ -11,6 +11,7 @@ import { readPdf, savePdf } from "./files";
 import { handleAppProtocol, registerAppScheme } from "./protocol";
 import { SettingsStore } from "./settings";
 import { sanitizeSettingsPatch } from "./settingsCore";
+import { allowTestHooks, testSavePath } from "./testModeCore";
 import { UpdaterService } from "./updater";
 import {
   findPdfInArgv,
@@ -26,12 +27,12 @@ import {
 } from "./validate";
 
 app.setName("Bjorstrup-PDF");
-const userDataOverride = process.env.FOLIO_USER_DATA;
+const userDataOverride = process.env.BJPDF_TEST_USER_DATA;
 if (userDataOverride) app.setPath("userData", path.resolve(userDataOverride));
-if (process.env.FOLIO_FAKE_CAMERA === "1") app.commandLine.appendSwitch("use-fake-device-for-media-stream");
+if (allowTestHooks(app.isPackaged, process.env) && process.env.BJPDF_TEST_FAKE_CAMERA === "1") app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 registerAppScheme();
 
-const isTest = process.env.FOLIO_TEST === "1";
+const isTest = allowTestHooks(app.isPackaged, process.env);
 /** Stier, som brugeren har valgt i gem-dialogen (review-fund 7). Bruges én gang. */
 const dialogGrants = new Set<string>();
 /** Filer, Bjorstrup-PDF har åbnet eller gemt som; kun dem må Gem overskrive (review 2, fund 1). */
@@ -46,7 +47,7 @@ const OVERLAY = {
 } as const;
 
 const devUrlEnv = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
-const useProtocol = app.isPackaged || process.env.FOLIO_FORCE_PROTOCOL === "1" || !devUrlEnv;
+const useProtocol = app.isPackaged || process.env.BJPDF_TEST_FORCE_PROTOCOL === "1" || !devUrlEnv;
 const trust: TrustConfig = { appOrigin: APP_ORIGIN, devServerUrl: useProtocol ? null : (devUrlEnv ?? null) };
 
 const settings = new SettingsStore(path.join(app.getPath("userData"), "folio-settings.json"));
@@ -217,8 +218,8 @@ function createWindow(): void {
       sandbox: true,
       spellcheck: false,
       webSecurity: true,
-      devTools: !app.isPackaged || isTest,
-      additionalArguments: isTest ? ["--folio-test"] : [],
+      devTools: !app.isPackaged,
+      additionalArguments: isTest ? ["--bjpdf-test"] : [],
     },
   });
   mainWindow = win;
@@ -309,7 +310,7 @@ function registerIpc(up: UpdaterService): void {
   handle(IPC.saveDialog, async (raw): Promise<PathResult | null> => {
     const request = validateSaveDialogRequest(raw);
     if (!request) return null;
-    const testPath = isTest ? process.env.FOLIO_TEST_SAVE_PATH : undefined;
+    const testPath = testSavePath(app.isPackaged, process.env);
     if (testPath) {
       const valid = validatePdfPath(testPath);
       if (valid) dialogGrants.add(grantKey(valid));

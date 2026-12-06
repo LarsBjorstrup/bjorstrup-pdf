@@ -67,7 +67,7 @@ function notReady(name: string): Error {
   return new Error(`Signature test hook "${name}" is not ready`);
 }
 
-/** Installs window.__folioTest when running under FOLIO_TEST; returns an uninstaller. */
+/** Installs window.__folioTest when running under BJPDF_TEST (unpackaged); returns an uninstaller. */
 export function installTestHooks({ isTest, platform, controller: c, actions }: TestHookDeps): () => void {
   if (!isTest) return () => undefined;
 
@@ -185,6 +185,7 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
       cancel();
     },
     cameraActive: () => signatureTestRegistry.cameraActive?.() ?? 0,
+    getApprovedSignatures: () => signatureTestRegistry.approvedSignatures ?? [],
     nightReading: () => actions.getUiState().nightReading,
     setNightReading: (enabled) => actions.setNightReading(enabled),
     getTheme: () => actions.getUiState().theme,

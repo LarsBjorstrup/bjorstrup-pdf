@@ -79,6 +79,11 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
       setBusy(true);
       try {
         await hostRef.current.viewer.addStampFromDataUrl({ pageIndex, rect, dataUrl: sig.dataUrl, altText: "Signature" });
+        if (hostRef.current.isTest) {
+          const list = signatureTestRegistry.approvedSignatures ?? [];
+          list.push({ pageIndex, rect: [...rect] });
+          signatureTestRegistry.approvedSignatures = list;
+        }
       } catch (err) {
         if (gen === genRef.current) {
           busyRef.current = false;
@@ -130,7 +135,7 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
 
   useEffect(() => {
     if (!host.isTest) return;
-    const api: Required<SignatureTestRegistry> = {
+    const api: Required<Omit<SignatureTestRegistry, "approvedSignatures">> = {
       startSignatureFromTestImage: async (dataUrl: string) => {
         const image = await loadDataUrl(dataUrl);
         startPlacement({ dataUrl, width: image.width, height: image.height, remember: false });

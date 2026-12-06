@@ -57,7 +57,7 @@ npx electron .
 | `npm run fixtures` | Laver syntetiske test-PDF'er i tests/fixtures |
 | `xvfb-run -a npx playwright test -c playwright.config.ts` | E2E-tests pr. acceptkriterie (Electron, isolerede profiler) |
 
-E2E-testene starter Bjorstrup-PDF med `FOLIO_TEST=1`, `FOLIO_USER_DATA=<midlertidig mappe>` og `FOLIO_FAKE_CAMERA=1` (simuleret kamera). De bruger kun genererede test-PDF'er.
+E2E-testene starter Bjorstrup-PDF med `BJPDF_TEST=1`, `BJPDF_TEST_USER_DATA=<midlertidig mappe>` og `BJPDF_TEST_FAKE_CAMERA=1` (simuleret kamera). Krogene virker ikke i den pakkede app. De bruger kun genererede test-PDF'er.
 
 ## Pakning
 
