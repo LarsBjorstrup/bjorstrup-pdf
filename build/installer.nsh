@@ -3,6 +3,7 @@
 ; (hos Folio v1.00: "PDF document") og sletter ved afinstallation kun ProgID-nøglen,
 ; så standardværdien bliver hængende og peger på en ProgID, der ikke findes.
 ; Vi registrerer kun Bjorstrup-PDF.Document under OpenWithProgids.
+; Nøglen Software\Classes\PDF document røres ikke (kan tilhøre et andet program).
 
 !define BJPDF_PROGID "Bjorstrup-PDF.Document"
 !define BJPDF_LEGACY_PROGID "PDF document"
@@ -42,7 +43,6 @@
     DeleteRegValue SHELL_CONTEXT "Software\Classes\.pdf" ""
   bjpdf_un_not_default:
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.pdf\OpenWithProgids" "${BJPDF_LEGACY_PROGID}"
-  DeleteRegKey SHELL_CONTEXT "Software\Classes\${BJPDF_LEGACY_PROGID}"
   !insertmacro BJPDF_ClearOrphanDefault "${BJPDF_LEGACY_PROGID}" bjpdf_un_legacy
   DeleteRegKey /ifempty SHELL_CONTEXT "Software\Classes\.pdf\OpenWithProgids"
   !insertmacro BJPDF_NotifyAssoc

@@ -27,7 +27,7 @@ import {
 } from "./validate";
 
 app.setName("Bjorstrup-PDF");
-const userDataOverride = process.env.BJPDF_TEST_USER_DATA;
+const userDataOverride = allowTestHooks(app.isPackaged, process.env) ? process.env.BJPDF_TEST_USER_DATA : undefined;
 if (userDataOverride) app.setPath("userData", path.resolve(userDataOverride));
 if (allowTestHooks(app.isPackaged, process.env) && process.env.BJPDF_TEST_FAKE_CAMERA === "1") app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 registerAppScheme();
