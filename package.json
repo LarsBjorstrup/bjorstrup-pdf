@@ -16,7 +16,7 @@
     "build": "npm run build:renderer && npm run build:electron",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "lint": "eslint .",
-    "test": "vitest run",
+    "test": "vitest run tests/unit",
     "fixtures": "node scripts/make-test-pdfs.mjs",
     "e2e": "npm run build && npm run fixtures && playwright test -c playwright.config.ts",
     "dist:win": "npm run build && electron-builder --win --publish never",

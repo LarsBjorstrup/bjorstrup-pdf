@@ -1,0 +1,177 @@
+// IndexedDB persistence with a single cached connection. All helpers fail soft (log + fallback).
+
+export type ScaleSetting = number | string;
+
+export interface RecentEntry {
+  path: string;
+  name: string;
+  lastOpened: number;
+  page: number;
+  scale: ScaleSetting;
+  rotation: number;
+  spread: boolean;
+  /** Small JPEG data URL (≤ 30 KB) or null. */
+  thumbnail: string | null;
+  size: number;
+}
+
+export interface SessionState {
+  path: string | null;
+  page: number;
+  scale: ScaleSetting;
+  rotation: number;
+  scrollTop: number;
+  scrollLeft: number;
+  sidebarOpen: boolean;
+  spread: boolean;
+  /** false once the user returns to the library, so the document is not reopened. */
+  documentOpen: boolean;
+}
+
+export interface SavedSignature {
+  dataUrl: string;
+  width: number;
+  height: number;
+  savedAt: number;
+}
+
+type StoreName = "recent" | "session" | "prefs" | "signature";
+
+const DB_NAME = "folio";
+const DB_VERSION = 1;
+export const MAX_RECENT = 30;
+
+let dbPromise: Promise<IDBDatabase | null> | null = null;
+
+function openDb(): Promise<IDBDatabase | null> {
+  dbPromise ??= new Promise((resolve) => {
+    if (typeof indexedDB === "undefined") {
+      resolve(null);
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("recent")) db.createObjectStore("recent", { keyPath: "path" });
+      for (const name of ["session", "prefs", "signature"] as const) {
+        if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      console.warn("Folio: IndexedDB unavailable", req.error);
+      dbPromise = null;
+      resolve(null);
+    };
+  });
+  return dbPromise;
+}
+
+async function run<T>(store: StoreName, mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | undefined> {
+  const db = await openDb();
+  if (!db) return undefined;
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(store, mode);
+      const req = op(tx.objectStore(store));
+      tx.oncomplete = () => resolve(req.result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "InvalidStateError") dbPromise = null;
+    console.warn("Folio: storage operation failed", err);
+    return undefined;
+  }
+}
+
+function isRecent(v: unknown): v is RecentEntry {
+  const o = v as Partial<RecentEntry> | null;
+  return typeof o === "object" && o !== null && typeof o.path === "string" && typeof o.name === "string" && typeof o.lastOpened === "number";
+}
+
+export async function getRecent(): Promise<RecentEntry[]> {
+  const all = (await run<unknown[]>("recent", "readonly", (s) => s.getAll())) ?? [];
+  return all.filter(isRecent).sort((a, b) => b.lastOpened - a.lastOpened);
+}
+
+export async function getRecentEntry(path: string): Promise<RecentEntry | null> {
+  const v = await run<unknown>("recent", "readonly", (s) => s.get(path));
+  return isRecent(v) ? v : null;
+}
+
+export async function putRecent(entry: RecentEntry): Promise<void> {
+  await run("recent", "readwrite", (s) => s.put(entry));
+  const all = await getRecent();
+  for (const stale of all.slice(MAX_RECENT)) await removeRecent(stale.path);
+}
+
+export async function updateRecent(path: string, patch: Partial<Omit<RecentEntry, "path">>): Promise<void> {
+  const current = await getRecentEntry(path);
+  if (current) await run("recent", "readwrite", (s) => s.put({ ...current, ...patch }));
+}
+
+export async function removeRecent(path: string): Promise<void> {
+  await run("recent", "readwrite", (s) => s.delete(path));
+}
+
+export async function getSession(): Promise<SessionState | null> {
+  const v = await run<unknown>("session", "readonly", (s) => s.get("last"));
+  const o = v as Partial<SessionState> | null | undefined;
+  if (!o || typeof o !== "object" || typeof o.page !== "number") return null;
+  return {
+    path: typeof o.path === "string" ? o.path : null,
+    page: o.page,
+    scale: typeof o.scale === "number" || typeof o.scale === "string" ? o.scale : "page-width",
+    rotation: typeof o.rotation === "number" ? o.rotation : 0,
+    scrollTop: typeof o.scrollTop === "number" ? o.scrollTop : 0,
+    scrollLeft: typeof o.scrollLeft === "number" ? o.scrollLeft : 0,
+    sidebarOpen: o.sidebarOpen !== false,
+    spread: o.spread === true,
+    documentOpen: o.documentOpen === true,
+  };
+}
+
+export async function saveSession(state: SessionState): Promise<void> {
+  await run("session", "readwrite", (s) => s.put(state, "last"));
+}
+
+export async function patchSession(patch: Partial<SessionState>): Promise<void> {
+  const current = await getSession();
+  const base: SessionState = current ?? {
+    path: null, page: 1, scale: "page-width", rotation: 0, scrollTop: 0, scrollLeft: 0, sidebarOpen: true, spread: false, documentOpen: false,
+  };
+  await saveSession({ ...base, ...patch });
+}
+
+export async function getPref<T>(key: string, fallback: T): Promise<T> {
+  const v = await run<unknown>("prefs", "readonly", (s) => s.get(key));
+  return v === undefined ? fallback : (v as T);
+}
+
+export async function setPref(key: string, value: unknown): Promise<void> {
+  await run("prefs", "readwrite", (s) => s.put(value, key));
+}
+
+export async function getSavedSignature(): Promise<SavedSignature | null> {
+  const v = (await run<unknown>("signature", "readonly", (s) => s.get("saved"))) as Partial<SavedSignature> | undefined;
+  return v && typeof v.dataUrl === "string" ? (v as SavedSignature) : null;
+}
+
+export async function saveSignature(sig: SavedSignature): Promise<void> {
+  await run("signature", "readwrite", (s) => s.put(sig, "saved"));
+}
+
+export async function forgetSignature(): Promise<void> {
+  await run("signature", "readwrite", (s) => s.delete("saved"));
+}

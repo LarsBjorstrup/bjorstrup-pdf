@@ -1,0 +1,191 @@
+import type { FolioTestHooks, FolioTestState, TestWriteOutcome, ThemePreference, ToolName } from "./shared/api";
+import type { Platform } from "./platform";
+import { getRecent } from "./lib/db";
+import type { RecentEntry } from "./lib/db";
+import { signatureTestRegistry } from "./signature/types";
+import { requiresPassword } from "./viewer/ViewerController";
+import type { ViewerController } from "./viewer/ViewerController";
+import * as pdfjsLib from "pdfjs-dist";
+
+/** UI state only App knows about. */
+export interface TestUiState {
+  view: FolioTestState["view"];
+  path: string | null;
+  name: string | null;
+  sidebarOpen: boolean;
+  tool: ToolName;
+  theme: ThemePreference;
+  nightReading: boolean;
+  searchQuery: string;
+  searchResults: number;
+  lastToast: string | null;
+}
+
+/** Actions App supplies so hooks run through the same code paths as the UI. */
+export interface TestAppActions {
+  getUiState(): TestUiState;
+  openPath(path: string): Promise<boolean>;
+  goToLibrary(): Promise<void>;
+  setTheme(theme: ThemePreference): Promise<void>;
+  setNightReading(enabled: boolean): Promise<void>;
+  setTool(name: ToolName): void;
+  /** Explicit Save (as the toolbar button). */
+  save(): Promise<boolean>;
+  /** Make `path` the open document after a successful Save As. */
+  adoptSavedAs(path: string): void;
+  /** Open the signature flow so it can register its test hooks. */
+  openSignature(): void;
+}
+
+export interface TestHookDeps {
+  isTest: boolean;
+  platform: Platform;
+  controller: ViewerController;
+  actions: TestAppActions;
+}
+
+type ExtraHooks = {
+  getEditorCount(): number;
+  closeDocument(): Promise<void>;
+  getRecent(): Promise<RecentEntry[]>;
+  saveInPlace(): Promise<boolean>;
+};
+
+async function waitFor<T>(fn: () => T | null | undefined | false, timeoutMs: number): Promise<T | null> {
+  const end = performance.now() + timeoutMs;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (performance.now() > end) return null;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+function notReady(name: string): Error {
+  return new Error(`Signature test hook "${name}" is not ready`);
+}
+
+/** Installs window.__folioTest when running under FOLIO_TEST; returns an uninstaller. */
+export function installTestHooks({ isTest, platform, controller: c, actions }: TestHookDeps): () => void {
+  if (!isTest) return () => undefined;
+
+  const write = async (path: string, mode: "export" | "saveAs"): Promise<TestWriteOutcome> => {
+    const bytes = await c.saveBytes();
+    const result = await platform.writeTo(path, bytes, mode);
+    if (result.ok && mode === "saveAs") {
+      c.markSaved();
+      actions.adoptSavedAs(result.path);
+    }
+    return { result, outputProtected: c.encrypted ? await requiresPassword(bytes) : null };
+  };
+
+  const hooks: FolioTestHooks & ExtraHooks = {
+    getState: () => {
+      const ui = actions.getUiState();
+      const view = c.pdfDocument ? c.getViewState() : null;
+      const find = c.getFindStatus();
+      const s = c.editorState;
+      return {
+        view: ui.view, path: ui.path, name: ui.name,
+        page: view?.page ?? 0, pageCount: c.pagesCount, scale: c.currentScale,
+        rotation: view?.rotation ?? 0, spread: view?.spread ?? false, sidebarOpen: ui.sidebarOpen,
+        dirty: s.dirty, tool: ui.tool, canUndo: s.canUndo, canRedo: s.canRedo,
+        search: { query: ui.searchQuery || find.query, current: find.current, total: find.total, results: ui.searchResults },
+        theme: ui.theme, nightReading: ui.nightReading, encrypted: c.encrypted, lastToast: ui.lastToast,
+      };
+    },
+    openPath: (path) => actions.openPath(path),
+    goToLibrary: () => actions.goToLibrary(),
+    closeDocument: () => actions.goToLibrary(),
+    search: async (query) => {
+      c.find(query);
+      let last = -1;
+      let stable = 0;
+      await waitFor(() => {
+        const f = c.getFindStatus();
+        if (f.phase === "notfound") return true;
+        stable = f.phase !== "pending" && f.total === last ? stable + 1 : 0;
+        last = f.total;
+        return stable >= 4;
+      }, 15_000);
+      const f = c.getFindStatus();
+      return { current: f.current, total: f.total };
+    },
+    goToPage: async (page) => {
+      c.goToPage(page);
+      await c.ensurePageRendered(c.currentPageNumber - 1).catch(() => undefined);
+    },
+    setTool: (name) => actions.setTool(name),
+    addTestHighlight: async (pageIndex) => {
+      await c.ensurePageRendered(pageIndex);
+      const before = c.countEditors();
+      const span = await waitFor(() => c.getPageView(pageIndex)?.div.querySelector<HTMLElement>(".textLayer span:not(:empty)"), 3000);
+      const ui = c.uiManager;
+      const selection = window.getSelection();
+      if (!span || !ui?.highlightSelection || !selection) return false;
+      const range = document.createRange();
+      range.selectNodeContents(span);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      ui.highlightSelection("test");
+      return Boolean(await waitFor(() => c.countEditors() > before, 3000));
+    },
+    addTestInk: async (pageIndex) => {
+      await c.ensurePageRendered(pageIndex);
+      const before = c.countEditors();
+      await c.setEditorMode(pdfjsLib.AnnotationEditorType.INK);
+      const layer = await waitFor(() => c.getPageView(pageIndex)?.div.querySelector<HTMLElement>(".annotationEditorLayer"), 3000);
+      if (!layer) return false;
+      const r = layer.getBoundingClientRect();
+      const fire = (type: string, x: number, y: number): void => {
+        layer.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, composed: true, pointerId: 1, pointerType: "mouse", isPrimary: true,
+          button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: r.left + x, clientY: r.top + y,
+        }));
+      };
+      fire("pointerdown", 40, 40);
+      for (let i = 1; i <= 10; i++) fire("pointermove", 40 + i * 12, 40 + (i % 2) * 18);
+      fire("pointerup", 160, 58);
+      await c.setEditorMode(pdfjsLib.AnnotationEditorType.NONE);
+      return Boolean(await waitFor(() => c.countEditors() > before, 3000));
+    },
+    undo: () => c.undo(),
+    redo: () => c.redo(),
+    exportTo: (path) => write(path, "export"),
+    saveAs: (path) => write(path, "saveAs"),
+    saveInPlace: () => actions.save(),
+    getSignatureCount: () => c.countStampEditors(),
+    getEditorCount: () => c.countEditors(),
+    getRecent: () => getRecent(),
+    startSignatureFromTestImage: async (dataUrl) => {
+      if (!signatureTestRegistry.startSignatureFromTestImage) {
+        actions.openSignature();
+        await waitFor(() => Boolean(signatureTestRegistry.startSignatureFromTestImage), 5000);
+      }
+      const start = signatureTestRegistry.startSignatureFromTestImage;
+      if (!start) throw notReady("startSignatureFromTestImage");
+      await start(dataUrl);
+    },
+    approveSignature: async () => {
+      const approve = signatureTestRegistry.approveSignature;
+      if (!approve) throw notReady("approveSignature");
+      return approve();
+    },
+    cancelSignature: () => {
+      const cancel = signatureTestRegistry.cancelSignature;
+      if (!cancel) throw notReady("cancelSignature");
+      cancel();
+    },
+    cameraActive: () => signatureTestRegistry.cameraActive?.() ?? 0,
+    nightReading: () => actions.getUiState().nightReading,
+    setNightReading: (enabled) => actions.setNightReading(enabled),
+    getTheme: () => actions.getUiState().theme,
+    setTheme: (theme) => actions.setTheme(theme),
+    renderedPageCount: () => c.renderedPageCount(),
+  };
+
+  window.__folioTest = hooks;
+  return () => {
+    if (window.__folioTest === hooks) delete window.__folioTest;
+  };
+}

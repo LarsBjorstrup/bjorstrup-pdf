@@ -1,0 +1,707 @@
+import * as pdfjsLib from "pdfjs-dist";
+import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
+import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
+import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import type { ToolName } from "../shared/api";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+
+const { AnnotationEditorType: ET, AnnotationEditorParamsType: PT, AnnotationMode } = pdfjsLib;
+
+/** Shared getDocument options (local assets only, no eval). */
+export const PDF_ASSET_OPTIONS = {
+  cMapUrl: "./pdfjs/cmaps/",
+  cMapPacked: true,
+  standardFontDataUrl: "./pdfjs/standard_fonts/",
+  wasmUrl: "./pdfjs/wasm/",
+  iccUrl: "./pdfjs/iccs/",
+  isEvalSupported: false,
+  enableXfa: false,
+} as const;
+
+export const HIGHLIGHT_COLORS = [
+  { name: "Yellow", value: "#FFFF98" },
+  { name: "Green", value: "#53FFBC" },
+  { name: "Blue", value: "#80EBFF" },
+  { name: "Pink", value: "#FFCBE6" },
+  { name: "Red", value: "#FF4F5F" },
+] as const;
+const HIGHLIGHT_OPTION = "yellow=#FFFF98,green=#53FFBC,blue=#80EBFF,pink=#FFCBE6,red=#FF4F5F";
+const RENDERING_FINISHED = 3;
+const TEXT_CACHE_PAGES = 300;
+const MAX_SEARCH_RESULTS = 500;
+
+export type EditorTool = Exclude<ToolName, "signature">;
+export type PasswordReason = "need" | "incorrect";
+export type ScaleValue = number | string;
+export type FindPhase = "idle" | "pending" | "found" | "notfound" | "wrapped";
+
+export class PasswordCancelledError extends Error {
+  constructor() {
+    super("Password entry cancelled");
+    this.name = "PasswordCancelledError";
+  }
+}
+export class StaleOperationError extends Error {
+  constructor() {
+    super("Superseded by a newer operation");
+    this.name = "StaleOperationError";
+  }
+}
+
+export function abortError(): DOMException {
+  return new DOMException("Aborted", "AbortError");
+}
+export function isAbortError(e: unknown): boolean {
+  return (e instanceof DOMException && e.name === "AbortError") || (e instanceof Error && e.name === "RenderingCancelledException") || e instanceof StaleOperationError;
+}
+const yieldToUi = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+export interface ViewState { page: number; scale: ScaleValue; rotation: number; spread: boolean; scrollTop: number; scrollLeft: number }
+export interface OpenOptions {
+  /** Return the password, or null to cancel (open() then rejects with PasswordCancelledError). */
+  requestPassword(reason: PasswordReason): Promise<string | null>;
+  signal?: AbortSignal;
+  initialView?: Partial<ViewState>;
+}
+export interface EditorState { dirty: boolean; canUndo: boolean; canRedo: boolean; hasSelection: boolean; tool: EditorTool }
+export interface FindStatus { query: string; phase: FindPhase; current: number; total: number }
+export interface SearchResult { pageNumber: number; before: string; match: string; after: string }
+export interface ToolParams { highlightColor: string; inkColor: string; inkThickness: number; textColor: string; textSize: number }
+export interface DocumentInfo {
+  pageCount: number; pdfVersion: string | null; title: string | null; author: string | null; subject: string | null;
+  creator: string | null; producer: string | null; created: Date | null; modified: Date | null; encrypted: boolean;
+  pageWidthPt: number; pageHeightPt: number;
+}
+export interface ViewerEvents {
+  documentchange: { doc: PDFDocumentProxy | null };
+  pagechange: { page: number; total: number };
+  scalechange: { scale: number; preset: string | null };
+  rotationchange: { rotation: number };
+  statechange: EditorState;
+  findstate: FindStatus;
+  /** Fires on scroll (rAF-throttled by pdf.js): debounce before persisting, never setState per event. */
+  viewarea: ViewState;
+}
+
+/** Subset of pdf.js internals used by Folio (not part of the public typings). */
+export interface EditorLike { remove(): void; isEmpty?(): boolean }
+export interface EditorLayerLike { div?: HTMLDivElement; deserialize(data: Record<string, unknown>): Promise<EditorLike | null>; add(editor: EditorLike): void }
+export interface EditorUIManagerLike {
+  getLayer(pageIndex: number): EditorLayerLike | null | undefined;
+  addCommands(p: { cmd: () => void; undo: () => void; mustExec?: boolean }): void;
+  highlightSelection?(methodOfCreation?: string): void;
+}
+export interface PageViewLike { div: HTMLDivElement; renderingState: number; pdfPage: PDFPageProxy | null; viewport: ReturnType<PDFPageProxy["getViewport"]> }
+export interface StampRequest { pageIndex: number; rect: [number, number, number, number]; dataUrl: string; altText?: string }
+interface ViewerExt {
+  annotationEditorMode: unknown;
+  annotationEditorParams: unknown;
+  increaseScale(o?: { drawingDelay?: number }): void;
+  decreaseScale(o?: { drawingDelay?: number }): void;
+}
+type RenderParams = Parameters<PDFPageProxy["render"]>[0];
+
+class Emitter<M extends object> {
+  private listeners: { [K in keyof M]?: Set<(p: M[K]) => void> } = {};
+  on<K extends keyof M>(key: K, fn: (p: M[K]) => void): () => void {
+    const set: Set<(p: M[K]) => void> = (this.listeners[key] ??= new Set());
+    set.add(fn);
+    return () => {
+      set.delete(fn);
+    };
+  }
+  emit<K extends keyof M>(key: K, payload: M[K]): void {
+    this.listeners[key]?.forEach((fn) => fn(payload));
+  }
+  clear(): void {
+    this.listeners = {};
+  }
+}
+
+const TOOL_MODES: Record<EditorTool, number> = { select: ET.NONE, highlight: ET.HIGHLIGHT, draw: ET.INK, text: ET.FREETEXT };
+const PARAMS: Record<keyof ToolParams, { type: number; mode: number }> = {
+  highlightColor: { type: PT.HIGHLIGHT_COLOR, mode: ET.HIGHLIGHT },
+  inkColor: { type: PT.INK_COLOR, mode: ET.INK },
+  inkThickness: { type: PT.INK_THICKNESS, mode: ET.INK },
+  textColor: { type: PT.FREETEXT_COLOR, mode: ET.FREETEXT },
+  textSize: { type: PT.FREETEXT_SIZE, mode: ET.FREETEXT },
+};
+const PHASES: Record<number, FindPhase> = { [FindState.FOUND]: "found", [FindState.NOT_FOUND]: "notfound", [FindState.WRAPPED]: "wrapped", [FindState.PENDING]: "pending" };
+const PRESETS = new Set(["page-width", "page-fit", "auto", "page-actual"]);
+
+function toolFromMode(mode: number): EditorTool {
+  return (Object.keys(TOOL_MODES) as EditorTool[]).find((t) => TOOL_MODES[t] === mode) ?? "select";
+}
+function detach(target: unknown): void {
+  (target as { setDocument(d: null): void }).setDocument(null);
+}
+function parsePdfDate(s: string | null): Date | null {
+  const m = s && /^(?:D:)?(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?([Zz+-])?(\d{2})?'?(\d{2})?/.exec(s);
+  if (!m) return null;
+  const n = (i: number, d: number): number => (m[i] ? Number(m[i]) : d);
+  let utc = Date.UTC(n(1, 0), n(2, 1) - 1, n(3, 1), n(4, 0), n(5, 0), n(6, 0));
+  if (m[7] === "+" || m[7] === "-") utc -= (m[7] === "+" ? 1 : -1) * (n(8, 0) * 60 + n(9, 0)) * 60_000;
+  return Number.isNaN(utc) ? null : new Date(utc);
+}
+
+/** True when loading `bytes` without a password asks for one. */
+export async function requiresPassword(bytes: Uint8Array): Promise<boolean> {
+  const task = pdfjsLib.getDocument({ data: bytes.slice(), ...PDF_ASSET_OPTIONS });
+  const flag = { asked: false };
+  task.onPassword = () => {
+    flag.asked = true;
+    void task.destroy();
+  };
+  try {
+    await task.promise;
+    return false;
+  } catch {
+    return flag.asked;
+  } finally {
+    void task.destroy();
+  }
+}
+
+/**
+ * Imperative wrapper around the pdf.js PDFViewer. React subscribes through `events`; viewer
+ * state never lives in React. One instance per app lifetime; documents are swapped via open/close.
+ *
+ * Part C (signatures) API: pdfDocument, pdfViewer, eventBus, uiManager, container, currentPageNumber,
+ * pagesRotation, getPageView, ensurePageRendered, setEditorMode, addStampFromDataUrl, onDocumentChange, isDirty.
+ */
+export class ViewerController {
+  readonly events = new Emitter<ViewerEvents>();
+  private readonly bus = new EventBus();
+  private readonly link: PDFLinkService;
+  private readonly finder: PDFFindController;
+  private readonly viewer: PDFViewer;
+  private readonly containerEl: HTMLDivElement;
+  private readonly cleanups: Array<() => void> = [];
+  private doc: PDFDocumentProxy | null = null;
+  private ui: EditorUIManagerLike | null = null;
+  private generation = 0;
+  private mode: number = ET.NONE;
+  private encryptedDoc = false;
+  private docPassword: string | null = null;
+  private initialView: Partial<ViewState> | null = null;
+  private textCache = new Map<number, string>();
+  private state: EditorState = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
+  private findStatus: FindStatus = { query: "", phase: "idle", current: 0, total: 0 };
+  private params: ToolParams = { highlightColor: "#FFFF98", inkColor: "#1F1D1A", inkThickness: 2, textColor: "#1F1D1A", textSize: 14 };
+
+  /** `container` must be position:absolute with an inner `div.pdfViewer` (`viewerElement`). */
+  constructor(container: HTMLDivElement, viewerElement: HTMLDivElement) {
+    this.containerEl = container;
+    this.link = new PDFLinkService({ eventBus: this.bus });
+    this.finder = new PDFFindController({ eventBus: this.bus, linkService: this.link, updateMatchesCountOnProgress: true });
+    this.viewer = new PDFViewer({
+      container,
+      viewer: viewerElement,
+      eventBus: this.bus,
+      linkService: this.link,
+      findController: this.finder,
+      annotationEditorMode: ET.NONE,
+      annotationMode: AnnotationMode.ENABLE_FORMS,
+      textLayerMode: 1,
+      annotationEditorHighlightColors: HIGHLIGHT_OPTION,
+      enablePermissions: false,
+      removePageBorders: false,
+    });
+    this.link.setViewer(this.viewer);
+
+    this.listen<unknown>("pagesinit", () => this.applyInitialView());
+    this.listen<{ pageNumber: number }>("pagechanging", (e) => this.events.emit("pagechange", { page: e.pageNumber, total: this.pagesCount }));
+    this.listen<{ scale: number; presetValue?: string }>("scalechanging", (e) =>
+      this.events.emit("scalechange", { scale: e.scale, preset: e.presetValue ?? null }),
+    );
+    this.listen<{ pagesRotation: number }>("rotationchanging", (e) => this.events.emit("rotationchange", { rotation: e.pagesRotation }));
+    this.listen<unknown>("updateviewarea", () => {
+      if (this.doc) this.events.emit("viewarea", this.getViewState());
+    });
+    this.listen<{ uiManager: EditorUIManagerLike }>("annotationeditoruimanager", (e) => {
+      this.ui = e.uiManager;
+    });
+    this.listen<{ details: { hasSomethingToUndo?: boolean; hasSomethingToRedo?: boolean; hasSelectedEditor?: boolean } }>(
+      "annotationeditorstateschanged",
+      ({ details }) =>
+        this.setState({
+          canUndo: details.hasSomethingToUndo ?? this.state.canUndo,
+          canRedo: details.hasSomethingToRedo ?? this.state.canRedo,
+          hasSelection: details.hasSelectedEditor ?? this.state.hasSelection,
+        }),
+    );
+    this.listen<{ mode: number }>("annotationeditormodechanged", (e) => {
+      this.mode = e.mode;
+      this.applyParamsFor(e.mode);
+      this.setState({ tool: toolFromMode(e.mode) });
+    });
+    this.listen<{ matchesCount: { current: number; total: number } }>("updatefindmatchescount", (e) =>
+      this.setFind({ current: e.matchesCount.current, total: e.matchesCount.total }),
+    );
+    this.listen<{ state: number; matchesCount?: { current: number; total: number } }>("updatefindcontrolstate", (e) =>
+      this.setFind({
+        phase: PHASES[e.state] ?? "idle",
+        current: e.matchesCount?.current ?? this.findStatus.current,
+        total: e.matchesCount?.total ?? this.findStatus.total,
+      }),
+    );
+
+    const onWheel = (e: WheelEvent): void => {
+      if (!e.ctrlKey || !this.doc) return;
+      e.preventDefault();
+      if (e.deltaY < 0) this.zoomIn();
+      else this.zoomOut();
+    };
+    container.addEventListener("wheel", onWheel, { passive: false });
+    this.cleanups.push(() => container.removeEventListener("wheel", onWheel));
+
+    let raf = 0;
+    const observer = new ResizeObserver(() => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        const v = this.viewer.currentScaleValue;
+        if (this.doc && PRESETS.has(v)) this.viewer.currentScaleValue = v;
+      });
+    });
+    observer.observe(container);
+    this.cleanups.push(() => {
+      observer.disconnect();
+      cancelAnimationFrame(raf);
+    });
+  }
+
+  // ---- part C accessors ----
+  get pdfDocument(): PDFDocumentProxy | null { return this.doc; }
+  get pdfViewer(): PDFViewer { return this.viewer; }
+  get eventBus(): EventBus { return this.bus; }
+  /** null until pdf.js created the annotation editor UI manager for the open document. */
+  get uiManager(): EditorUIManagerLike | null { return this.ui; }
+  get container(): HTMLDivElement { return this.containerEl; }
+  get currentPageNumber(): number { return this.doc ? this.viewer.currentPageNumber : 0; }
+  get pagesRotation(): number { return this.viewer.pagesRotation; }
+  get pagesCount(): number { return this.doc ? this.viewer.pagesCount : 0; }
+  get currentScale(): number { return this.doc ? this.viewer.currentScale : 1; }
+  get editorState(): EditorState { return { ...this.state }; }
+  get toolParams(): ToolParams { return { ...this.params }; }
+  get encrypted(): boolean { return this.encryptedDoc; }
+  /** In-memory only; needed to reload encrypted output (print). */
+  get password(): string | null { return this.docPassword; }
+  get editorMode(): number { return this.mode; }
+  isDirty(): boolean { return this.state.dirty; }
+  onDocumentChange(cb: (doc: PDFDocumentProxy | null) => void): () => void {
+    return this.events.on("documentchange", (e) => cb(e.doc));
+  }
+
+  getPageView(pageIndex: number): PageViewLike | null {
+    if (!this.doc || pageIndex < 0 || pageIndex >= this.viewer.pagesCount) return null;
+    return (this.viewer.getPageView(pageIndex) as unknown as PageViewLike | undefined) ?? null;
+  }
+
+  // ---- document lifecycle ----
+  /** Opens `bytes` (ownership transfers to the pdf.js worker). Throws PasswordCancelledError / AbortError / StaleOperationError. */
+  async open(bytes: Uint8Array, options: OpenOptions): Promise<PDFDocumentProxy> {
+    await this.close();
+    const gen = this.generation;
+    const auth = { password: null as string | null, cancelled: false };
+    const task = pdfjsLib.getDocument({ data: bytes, ...PDF_ASSET_OPTIONS });
+    const cancel = (): void => {
+      auth.cancelled = true;
+      void task.destroy();
+    };
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    task.onPassword = (update: (pw: string) => void, reason: number) => {
+      const kind: PasswordReason = reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD ? "incorrect" : "need";
+      options.requestPassword(kind).then((pw) => {
+        if (pw === null || gen !== this.generation) return cancel();
+        auth.password = pw;
+        update(pw);
+      }, cancel);
+    };
+    let doc: PDFDocumentProxy;
+    try {
+      doc = await task.promise;
+    } catch (err) {
+      if (options.signal?.aborted) throw abortError();
+      if (auth.cancelled) throw new PasswordCancelledError();
+      throw err;
+    } finally {
+      options.signal?.removeEventListener("abort", cancel);
+    }
+    if (gen !== this.generation || options.signal?.aborted) {
+      void task.destroy();
+      throw new StaleOperationError();
+    }
+    this.doc = doc;
+    this.docPassword = auth.password;
+    this.encryptedDoc = auth.password !== null;
+    this.initialView = options.initialView ?? null;
+    this.mode = ET.NONE;
+    this.state = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
+    doc.annotationStorage.onSetModified = () => this.setState({ dirty: true });
+    doc.annotationStorage.onResetModified = () => this.setState({ dirty: false });
+    const inited = this.waitForEvent<unknown>("pagesinit", () => true, 30_000);
+    this.viewer.setDocument(doc);
+    this.link.setDocument(doc, null);
+    this.finder.setDocument(doc);
+    this.events.emit("documentchange", { doc });
+    await inited.catch(() => undefined);
+    this.emitState();
+    return doc;
+  }
+
+  /** Closes the document; cancels in-flight opens and async work of the previous generation. */
+  async close(): Promise<void> {
+    this.generation++;
+    const doc = this.doc;
+    if (!doc) return;
+    this.doc = null;
+    this.ui = null;
+    this.docPassword = null;
+    this.encryptedDoc = false;
+    this.textCache.clear();
+    doc.annotationStorage.onSetModified = null;
+    doc.annotationStorage.onResetModified = null;
+    detach(this.finder);
+    detach(this.viewer);
+    detach(this.link);
+    this.findStatus = { query: "", phase: "idle", current: 0, total: 0 };
+    this.state = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
+    this.events.emit("documentchange", { doc: null });
+    this.emitState();
+    this.events.emit("findstate", { ...this.findStatus });
+    await doc.destroy();
+  }
+
+  async destroy(): Promise<void> {
+    await this.close();
+    this.cleanups.splice(0).forEach((fn) => fn());
+    this.events.clear();
+  }
+
+  // ---- navigation & view ----
+  getViewState(): ViewState {
+    const v = this.viewer.currentScaleValue;
+    return {
+      page: this.currentPageNumber || 1,
+      scale: PRESETS.has(v) ? v : Number(v) || 1,
+      rotation: this.viewer.pagesRotation,
+      spread: this.viewer.spreadMode === 1,
+      scrollTop: this.containerEl.scrollTop,
+      scrollLeft: this.containerEl.scrollLeft,
+    };
+  }
+  goToPage(page: number): void {
+    if (this.doc) this.viewer.currentPageNumber = Math.min(Math.max(1, Math.round(page)), this.pagesCount);
+  }
+  nextPage(): void { if (this.doc) this.viewer.nextPage(); }
+  previousPage(): void { if (this.doc) this.viewer.previousPage(); }
+  /** Immediate CSS zoom feedback; pdf.js re-renders after the delay. */
+  zoomIn(): void { if (this.doc) (this.viewer as unknown as ViewerExt).increaseScale({ drawingDelay: 180 }); }
+  zoomOut(): void { if (this.doc) (this.viewer as unknown as ViewerExt).decreaseScale({ drawingDelay: 180 }); }
+  /** "page-width" | "page-fit" | "auto" | numeric scale (1 = 100%). */
+  setScale(value: ScaleValue): void { if (this.doc) this.viewer.currentScaleValue = String(value); }
+  rotate(delta = 90): void { if (this.doc) this.viewer.pagesRotation = (((this.viewer.pagesRotation + delta) % 360) + 360) % 360; }
+  setSpread(enabled: boolean): void { if (this.doc) this.viewer.spreadMode = enabled ? 1 : 0; }
+  setNightReading(enabled: boolean): void { this.containerEl.classList.toggle("folio-night", enabled); }
+
+  renderedPageCount(): number {
+    let n = 0;
+    for (let i = 0; i < this.pagesCount; i++) if (this.getPageView(i)?.renderingState === RENDERING_FINISHED) n++;
+    return n;
+  }
+
+  /** Scrolls the page into view if needed and resolves once it and its editor layer are rendered. */
+  async ensurePageRendered(pageIndex: number): Promise<void> {
+    const gen = this.generation;
+    const view = this.getPageView(pageIndex);
+    if (!view) throw new Error("Page not available");
+    if (view.renderingState !== RENDERING_FINISHED) {
+      const rendered = this.waitForEvent<{ pageNumber: number }>("pagerendered", (e) => e.pageNumber === pageIndex + 1, 10_000);
+      this.viewer.scrollPageIntoView({ pageNumber: pageIndex + 1 });
+      await rendered;
+    }
+    await this.waitUntil(() => gen !== this.generation || Boolean(this.ui?.getLayer(pageIndex)), 3000);
+    if (gen !== this.generation) throw new StaleOperationError();
+  }
+
+  // ---- annotation tools ----
+  /** Resolves after "annotationeditormodechanged" (or immediately if already active). */
+  async setEditorMode(mode: number): Promise<void> {
+    if (!this.doc || this.mode === mode) return;
+    const changed = this.waitForEvent<{ mode: number }>("annotationeditormodechanged", (e) => e.mode === mode, 3000);
+    try {
+      (this.viewer as unknown as ViewerExt).annotationEditorMode = { mode };
+    } catch (err) {
+      changed.catch(() => undefined);
+      throw err;
+    }
+    await changed;
+  }
+  setTool(tool: EditorTool): Promise<void> { return this.setEditorMode(TOOL_MODES[tool]); }
+
+  /** Stores the default and applies it to the selected editor(s) / active tool. */
+  setToolParam<K extends keyof ToolParams>(key: K, value: ToolParams[K]): void {
+    this.params = { ...this.params, [key]: value };
+    this.pushParam(key);
+  }
+
+  undo(): void { this.editingAction("undo"); }
+  redo(): void { this.editingAction("redo"); }
+  deleteSelected(): void { this.editingAction("delete"); }
+  selectAll(): void { this.editingAction("selectAll"); }
+
+  /** Rotation passed to stamp deserialization; single place to adjust if needed. */
+  stampRotation(pageIndex: number): number {
+    return ((this.getPageView(pageIndex)?.pdfPage?.rotate ?? 0) + this.viewer.pagesRotation) % 360;
+  }
+
+  /** Adds a transparent stamp (rect in PDF user space incl. CropBox offset) as one undoable command. */
+  async addStampFromDataUrl({ pageIndex, rect, dataUrl, altText = "Signature" }: StampRequest): Promise<void> {
+    const gen = this.generation;
+    await this.ensurePageRendered(pageIndex);
+    const previous = this.mode;
+    await this.setEditorMode(ET.STAMP);
+    const ui = this.ui;
+    const layer = ui?.getLayer(pageIndex);
+    if (!ui || !layer || gen !== this.generation) throw new Error("The page is not ready for annotations.");
+    const editor = await layer.deserialize({
+      annotationType: ET.STAMP,
+      bitmapUrl: dataUrl,
+      rect,
+      rotation: this.stampRotation(pageIndex),
+      pageIndex,
+      isCopy: true,
+      isSvg: false,
+      accessibilityData: { decorative: false, altText },
+    });
+    if (!editor || gen !== this.generation) throw new Error("Could not create the signature annotation.");
+    ui.addCommands({ cmd: () => layer.add(editor), undo: () => editor.remove(), mustExec: true });
+    // Leaving STAMP mode avoids a click on the page opening the image picker.
+    await this.setEditorMode(previous === ET.STAMP ? ET.NONE : previous).catch(() => undefined);
+  }
+
+  /** Non-empty editors in annotationStorage, optionally of one type ("stamp" | "ink" | "highlight" | "freetext"). */
+  countEditors(type?: string): number {
+    const storage = this.doc?.annotationStorage;
+    if (!storage) return 0;
+    let n = 0;
+    for (const [, value] of storage as unknown as Iterable<[string, unknown]>) {
+      if (typeof value !== "object" || value === null) continue;
+      const kind = (value.constructor as { _type?: unknown })._type;
+      if (typeof kind !== "string" || (type && kind !== type)) continue;
+      if ((value as EditorLike).isEmpty?.()) continue;
+      n++;
+    }
+    return n;
+  }
+  countStampEditors(): number { return this.countEditors("stamp"); }
+
+  // ---- save ----
+  /** Full PDF with editors and form values serialized (matches the current undo state). */
+  async saveBytes(): Promise<Uint8Array> {
+    const doc = this.requireDoc();
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && this.containerEl.contains(active)) active.blur(); // commit free text
+    return doc.saveDocument();
+  }
+  /** Call only after a successful Save / Save As (never after Export). */
+  markSaved(): void { this.doc?.annotationStorage.resetModified(); }
+
+  // ---- search ----
+  getFindStatus(): FindStatus { return { ...this.findStatus }; }
+  find(query: string, opts: { previous?: boolean; again?: boolean } = {}): void {
+    if (!this.doc) return;
+    if (!query) return this.clearFind();
+    if (!opts.again || query !== this.findStatus.query) this.setFind({ query, phase: "pending", current: 0, total: 0 });
+    this.bus.dispatch("find", {
+      source: null, type: opts.again ? "again" : "", query, caseSensitive: false, entireWord: false,
+      highlightAll: true, findPrevious: Boolean(opts.previous), matchDiacritics: false,
+    });
+  }
+  findNext(): void { this.find(this.findStatus.query, { again: true }); }
+  findPrevious(): void { this.find(this.findStatus.query, { again: true, previous: true }); }
+  clearFind(): void {
+    this.bus.dispatch("findbarclose", { source: null });
+    this.setFind({ query: "", phase: "idle", current: 0, total: 0 });
+  }
+
+  /** Results-panel data: batches of 20 pages, yields to the UI, capped at 500, rejects with AbortError. */
+  async searchResults(query: string, signal: AbortSignal, onBatch?: (results: SearchResult[]) => void): Promise<SearchResult[]> {
+    const doc = this.requireDoc();
+    const gen = this.generation;
+    const needle = query.trim().toLocaleLowerCase();
+    const results: SearchResult[] = [];
+    const check = (): void => {
+      if (signal.aborted || gen !== this.generation) throw abortError();
+    };
+    if (!needle) return results;
+    for (let p = 1; p <= doc.numPages && results.length < MAX_SEARCH_RESULTS; p++) {
+      check();
+      const text = await this.pageText(doc, p);
+      const lower = text.toLocaleLowerCase();
+      for (let i = lower.indexOf(needle); i !== -1 && results.length < MAX_SEARCH_RESULTS; i = lower.indexOf(needle, i + needle.length)) {
+        const start = Math.max(0, i - 40);
+        const end = Math.min(text.length, i + needle.length + 60);
+        results.push({
+          pageNumber: p,
+          before: (start > 0 ? "…" : "") + text.slice(start, i).trimStart(),
+          match: text.slice(i, i + needle.length),
+          after: text.slice(i + needle.length, end).trimEnd() + (end < text.length ? "…" : ""),
+        });
+      }
+      if (p % 20 === 0) {
+        onBatch?.(results.slice());
+        await yieldToUi();
+      }
+    }
+    check();
+    onBatch?.(results.slice());
+    return results;
+  }
+
+  // ---- info & thumbnails ----
+  async getDocumentInfo(): Promise<DocumentInfo> {
+    const doc = this.requireDoc();
+    const { info } = await doc.getMetadata();
+    const rec = (info ?? {}) as Record<string, unknown>;
+    const str = (k: string): string | null => (typeof rec[k] === "string" && rec[k] ? (rec[k] as string) : null);
+    const page = await doc.getPage(Math.max(1, this.currentPageNumber));
+    const [x1, y1, x2, y2] = page.view;
+    const swap = page.rotate % 180 !== 0;
+    const w = Math.abs(x2 - x1);
+    const h = Math.abs(y2 - y1);
+    return {
+      pageCount: doc.numPages, pdfVersion: str("PDFFormatVersion"), title: str("Title"), author: str("Author"),
+      subject: str("Subject"), creator: str("Creator"), producer: str("Producer"),
+      created: parsePdfDate(str("CreationDate")), modified: parsePdfDate(str("ModDate")),
+      encrypted: this.encryptedDoc || rec.IsEncrypted === true,
+      pageWidthPt: swap ? h : w, pageHeightPt: swap ? w : h,
+    };
+  }
+
+  /** Renders a thumbnail canvas (CSS width = maxWidth). Rejects with AbortError when cancelled. */
+  async renderThumbnail(pageNumber: number, maxWidth: number, signal: AbortSignal): Promise<HTMLCanvasElement> {
+    const doc = this.requireDoc();
+    const gen = this.generation;
+    const page = await doc.getPage(pageNumber);
+    if (signal.aborted || gen !== this.generation) throw abortError();
+    const rotation = (page.rotate + this.viewer.pagesRotation) % 360;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const base = page.getViewport({ scale: 1, rotation });
+    const viewport = page.getViewport({ scale: (maxWidth / base.width) * dpr, rotation });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    canvas.style.width = `${Math.round(viewport.width / dpr)}px`;
+    canvas.style.height = `${Math.round(viewport.height / dpr)}px`;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable");
+    const task = page.render({ canvas, canvasContext: ctx, viewport, annotationMode: AnnotationMode.ENABLE_STORAGE } as RenderParams);
+    const onAbort = (): void => task.cancel();
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      await task.promise;
+    } catch (err) {
+      if (signal.aborted) throw abortError();
+      throw err;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+    return canvas;
+  }
+
+  // ---- internals ----
+  private requireDoc(): PDFDocumentProxy {
+    if (!this.doc) throw new Error("No document is open");
+    return this.doc;
+  }
+  private listen<T>(name: string, fn: (e: T) => void): void {
+    this.bus.on(name, fn);
+    this.cleanups.push(() => this.bus.off(name, fn));
+  }
+  private waitForEvent<T>(name: string, pred: (e: T) => boolean, timeoutMs: number): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const fn = (e: T): void => {
+        if (!pred(e)) return;
+        done();
+        resolve(e);
+      };
+      const timer = window.setTimeout(() => {
+        done();
+        reject(new Error(`Timed out waiting for ${name}`));
+      }, timeoutMs);
+      const done = (): void => {
+        clearTimeout(timer);
+        this.bus.off(name, fn);
+      };
+      this.bus.on(name, fn);
+    });
+  }
+  private async waitUntil(pred: () => boolean, timeoutMs: number): Promise<void> {
+    const end = performance.now() + timeoutMs;
+    while (!pred()) {
+      if (performance.now() > end) throw new Error("Timed out waiting for the page");
+      await new Promise((r) => setTimeout(r, 30));
+    }
+  }
+  private applyInitialView(): void {
+    const v = this.initialView ?? {};
+    const gen = this.generation;
+    this.initialView = null;
+    if (v.rotation) this.viewer.pagesRotation = v.rotation;
+    if (v.spread) this.viewer.spreadMode = 1;
+    this.viewer.currentScaleValue = String(v.scale ?? "page-width");
+    if (v.page && v.page > 1) this.goToPage(v.page);
+    if (typeof v.scrollTop === "number" && v.scrollTop > 0) {
+      requestAnimationFrame(() => {
+        if (gen !== this.generation) return;
+        this.containerEl.scrollTop = v.scrollTop ?? 0;
+        this.containerEl.scrollLeft = v.scrollLeft ?? 0;
+      });
+    }
+    this.events.emit("pagechange", { page: this.currentPageNumber, total: this.pagesCount });
+  }
+  private pushParam(key: keyof ToolParams): void {
+    if (!this.doc) return;
+    try {
+      (this.viewer as unknown as ViewerExt).annotationEditorParams = { type: PARAMS[key].type, value: this.params[key] };
+    } catch {
+      // Editor UI not ready yet; applied on the next mode change.
+    }
+  }
+  private applyParamsFor(mode: number): void {
+    for (const key of Object.keys(PARAMS) as Array<keyof ToolParams>) if (PARAMS[key].mode === mode) this.pushParam(key);
+  }
+  private editingAction(name: "undo" | "redo" | "delete" | "selectAll"): void {
+    if (this.doc) this.bus.dispatch("editingaction", { source: null, name });
+  }
+  private async pageText(doc: PDFDocumentProxy, n: number): Promise<string> {
+    const cached = this.textCache.get(n);
+    if (cached !== undefined) {
+      this.textCache.delete(n);
+      this.textCache.set(n, cached);
+      return cached;
+    }
+    const content = await (await doc.getPage(n)).getTextContent();
+    let text = "";
+    for (const item of content.items) if ("str" in item) text += item.str + (item.hasEOL ? " " : "");
+    if (doc !== this.doc) return text;
+    this.textCache.set(n, text);
+    if (this.textCache.size > TEXT_CACHE_PAGES) {
+      const oldest = this.textCache.keys().next().value;
+      if (oldest !== undefined) this.textCache.delete(oldest);
+    }
+    return text;
+  }
+  private setState(patch: Partial<EditorState>): void {
+    this.state = { ...this.state, ...patch };
+    this.emitState();
+  }
+  private emitState(): void { this.events.emit("statechange", { ...this.state }); }
+  private setFind(patch: Partial<FindStatus>): void {
+    this.findStatus = { ...this.findStatus, ...patch };
+    this.events.emit("findstate", { ...this.findStatus });
+  }
+}
