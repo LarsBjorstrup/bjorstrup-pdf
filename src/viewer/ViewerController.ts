@@ -509,10 +509,22 @@ export class ViewerController {
     const doc = this.requireDoc();
     const active = document.activeElement;
     if (active instanceof HTMLElement && this.containerEl.contains(active)) active.blur(); // commit free text
-    return doc.saveDocument();
+    // pdf.js nulstiller "ændret"-status efter hver saveDocument(). En eksport eller print er ikke
+    // en gemning, så Folios egen status bevares; kun markSaved() gør dokumentet "gemt".
+    const storage = doc.annotationStorage as unknown as ModifiedHooks;
+    const onReset = storage.onResetModified;
+    storage.onResetModified = null;
+    try {
+      return await doc.saveDocument();
+    } finally {
+      if (this.doc === doc) storage.onResetModified = onReset;
+    }
   }
   /** Call only after a successful Save / Save As (never after Export). */
-  markSaved(): void { this.doc?.annotationStorage.resetModified(); }
+  markSaved(): void {
+    this.doc?.annotationStorage.resetModified();
+    this.setState({ dirty: false });
+  }
 
   // ---- search ----
   getFindStatus(): FindStatus { return { ...this.findStatus }; }

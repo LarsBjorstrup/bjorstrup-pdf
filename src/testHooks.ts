@@ -119,6 +119,8 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
     addTestHighlight: async (pageIndex) => {
       await c.ensurePageRendered(pageIndex);
       const before = c.countEditors();
+      // Skift til markeringsværktøjet først; ellers mister pdf.js markeringen under det asynkrone tilstandsskift.
+      await c.setEditorMode(pdfjsLib.AnnotationEditorType.HIGHLIGHT);
       const span = await waitFor(() => c.getPageView(pageIndex)?.div.querySelector<HTMLElement>(".textLayer span:not(:empty)"), 3000);
       const ui = c.uiManager;
       const selection = window.getSelection();
@@ -128,7 +130,9 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
       selection.removeAllRanges();
       selection.addRange(range);
       ui.highlightSelection("test");
-      return Boolean(await waitFor(() => c.countEditors() > before, 3000));
+      const ok = Boolean(await waitFor(() => c.countEditors() > before, 3000));
+      await c.setEditorMode(pdfjsLib.AnnotationEditorType.NONE);
+      return ok;
     },
     addTestInk: async (pageIndex) => {
       await c.ensurePageRendered(pageIndex);

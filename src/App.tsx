@@ -541,7 +541,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     printAbort.current = ac;
     setPrinting({ done: 0, total: doc.numPages });
     try {
-      await printDocument(doc, { password: c.password, signal: ac.signal, onProgress: (done, total) => setPrinting({ done, total }) });
+      await printDocument({ saveDocument: () => c.saveBytes() }, { password: c.password, signal: ac.signal, onProgress: (done, total) => setPrinting({ done, total }) });
     } catch (err) {
       if (!isAbortError(err)) notify("The document could not be prepared for printing.", "error");
     } finally {

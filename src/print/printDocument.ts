@@ -21,7 +21,10 @@ function toBlob(canvas: HTMLCanvasElement): Promise<Blob> {
  * renders each page with the print intent into images in #print-root (shown only by
  * @media print CSS), calls window.print() and cleans up afterwards. Rejects with AbortError.
  */
-export async function printDocument(source: PDFDocumentProxy, options: PrintOptions = {}): Promise<void> {
+/** Kilde til de bytes, der printes (fx ViewerController.saveBytes, som bevarer gem-status). */
+export interface PrintSource { saveDocument(): Promise<Uint8Array> }
+
+export async function printDocument(source: PrintSource | PDFDocumentProxy, options: PrintOptions = {}): Promise<void> {
   const { signal, dpi = 150 } = options;
   const check = (): void => {
     if (signal?.aborted) throw abortError();
