@@ -35,8 +35,10 @@ export function SearchPanel({ controller, docId, focusTick, onClose, onInfo }: S
     const findTimer = window.setTimeout(() => (q ? controller.find(q) : controller.clearFind()), 150);
     let listTimer = 0;
     if (!q) {
-      setResults([]);
-      setScanning(false);
+      listTimer = window.setTimeout(() => {
+        setResults([]);
+        setScanning(false);
+      }, 0);
     } else {
       listTimer = window.setTimeout(() => {
         setScanning(true);

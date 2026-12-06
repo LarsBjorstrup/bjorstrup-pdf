@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { ThemePreference, ToolName } from "../shared/api";
 import { HIGHLIGHT_COLORS } from "../viewer/ViewerController";
 import type { ToolParams } from "../viewer/ViewerController";
@@ -87,9 +87,6 @@ function Swatches({ colors, value, onChange }: { colors: ReadonlyArray<{ name: s
 function PageInput({ page, count, enabled, onGo }: { page: number; count: number; enabled: boolean; onGo(n: number): void }) {
   const [text, setText] = useState(String(page || ""));
   const [editing, setEditing] = useState(false);
-  useEffect(() => {
-    if (!editing) setText(page ? String(page) : "");
-  }, [page, editing]);
   const commit = (): void => {
     const n = Number.parseInt(text, 10);
     if (Number.isFinite(n) && n >= 1 && n <= count) onGo(n);
@@ -98,8 +95,8 @@ function PageInput({ page, count, enabled, onGo }: { page: number; count: number
   };
   return (
     <div className="page-input">
-      <input type="text" inputMode="numeric" aria-label="Page number" title="Page number" value={text} disabled={!enabled}
-        onFocus={(e) => { setEditing(true); e.currentTarget.select(); }}
+      <input type="text" inputMode="numeric" aria-label="Page number" title="Page number" value={editing ? text : (page ? String(page) : "")} disabled={!enabled}
+        onFocus={(e) => { setText(page ? String(page) : ""); setEditing(true); e.currentTarget.select(); }}
         onChange={(e) => setText(e.currentTarget.value.replace(/[^\d]/g, ""))}
         onBlur={commit}
         onKeyDown={(e) => {

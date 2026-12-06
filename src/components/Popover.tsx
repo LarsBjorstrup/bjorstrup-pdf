@@ -70,6 +70,8 @@ export function Popover({ label, icon = "chevronDown", role = "dialog", align = 
       </button>
       {open && (
         <div ref={panel} className={`popover align-${align}`} role={role} aria-label={label} onKeyDown={onKeyDown}>
+          {/* close() læser kun refs, når den kaldes fra en hændelse, ikke under render */}
+          {/* eslint-disable-next-line react-hooks/refs */}
           {children(close)}
         </div>
       )}
