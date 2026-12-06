@@ -121,3 +121,31 @@ test("formular med usigneret underskriftsfelt: forslag lander i feltet", async (
   expect(cx).toBeGreaterThan(130); expect(cx).toBeLessThan(350);
   expect(cy).toBeGreaterThan(180); expect(cy).toBeLessThan(230);
 });
+
+test("præcis placering: ønsket PDF-rect = gemt rect for sidens /Rotate × visningsrotation × CropBox", async () => {
+  const dir = tmpDir();
+  l = await launch(tmpDir(), [FIX("geometry.pdf")]);
+  await waitForDocument(l.page, "geometry.pdf");
+  const img = await testSignatureDataUrl(l.page);
+  const want: Record<number, number[]> = { 0: [150, 200, 300, 250], 1: [150, 200, 300, 250], 2: [250, 300, 400, 350], 3: [250, 300, 400, 350] };
+  for (const vr of [0, 90, 180, 270]) {
+    if (vr > 0) {
+      await closeApp(l);
+      l = await launch(tmpDir(), [FIX("geometry.pdf")]);
+      await waitForDocument(l.page, "geometry.pdf");
+    }
+    await l.page.evaluate((d) => window.__folioTest!.setViewRotation(d), vr);
+    await l.page.waitForTimeout(400);
+    for (const pi of [0, 1, 2, 3]) {
+      await l.page.evaluate(({ pi, r, img }) => window.__folioTest!.addStampRaw(pi, r, img), { pi, r: want[pi], img });
+    }
+    const out = path.join(dir, `rot-${vr}.pdf`);
+    await l.page.evaluate((p) => window.__folioTest!.exportTo(p), out);
+    const info = await inspectPdf(out);
+    for (const pi of [0, 1, 2, 3]) {
+      const st = info.annots.filter((a) => a.page === pi + 1 && a.subtype === "Stamp");
+      expect(st.length).toBe(1);
+      st[0].rect.forEach((v, k) => expect(v).toBeCloseTo(want[pi][k], 1));
+    }
+  }
+});

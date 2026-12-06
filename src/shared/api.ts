@@ -225,6 +225,12 @@ export interface FolioTestHooks {
   getTheme(): ThemePreference;
   setTheme(theme: ThemePreference): Promise<void>;
   renderedPageCount(): number;
+  /** Antal ikke-tomme redigeringsobjekter (alle typer). */
+  getEditorCount(): number;
+  /** Indsætter et stempel direkte på en given PDF-rect (kun test af placering). */
+  addStampRaw(pageIndex: number, rect: number[], dataUrl: string): Promise<void>;
+  /** Sætter visningens rotation (0/90/180/270). */
+  setViewRotation(deg: number): void;
 }
 
 declare global {

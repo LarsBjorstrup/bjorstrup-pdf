@@ -46,6 +46,8 @@ export interface TestHookDeps {
 
 type ExtraHooks = {
   getEditorCount(): number;
+  addStampRaw(pageIndex: number, rect: number[], dataUrl: string): Promise<void>;
+  setViewRotation(deg: number): void;
   closeDocument(): Promise<void>;
   getRecent(): Promise<RecentEntry[]>;
   saveInPlace(): Promise<boolean>;
@@ -160,6 +162,8 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
     saveInPlace: () => actions.save(),
     getSignatureCount: () => c.countStampEditors(),
     getEditorCount: () => c.countEditors(),
+    addStampRaw: (pageIndex, rect, dataUrl) => c.addStampFromDataUrl({ pageIndex, rect: rect as [number, number, number, number], dataUrl, altText: "Test" }),
+    setViewRotation: (deg) => { if (c.pdfViewer) c.pdfViewer.pagesRotation = deg; },
     getRecent: () => getRecent(),
     startSignatureFromTestImage: async (dataUrl) => {
       if (!signatureTestRegistry.startSignatureFromTestImage) {

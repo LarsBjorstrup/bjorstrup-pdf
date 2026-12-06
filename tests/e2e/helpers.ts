@@ -81,7 +81,7 @@ export interface PageInfo { page: number; view: number[]; rotate: number }
 export async function inspectPdf(file: string, password?: string): Promise<{ annots: AnnotInfo[]; pages: PageInfo[] }> {
   const lib = await pdfjs();
   const data = new Uint8Array(readFileSync(file));
-  const task = lib.getDocument({ data, password, isEvalSupported: false, verbosity: 0 });
+  const task = lib.getDocument({ data, password, verbosity: 0 });
   const doc = await task.promise;
   const annots: AnnotInfo[] = [];
   const pages: PageInfo[] = [];
@@ -100,7 +100,7 @@ export async function needsPassword(file: string): Promise<boolean> {
   const lib = await pdfjs();
   const data = new Uint8Array(readFileSync(file));
   try {
-    const task = lib.getDocument({ data, isEvalSupported: false, verbosity: 0 });
+    const task = lib.getDocument({ data, verbosity: 0 });
     await task.promise;
     await task.destroy();
     return false;

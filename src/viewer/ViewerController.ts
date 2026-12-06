@@ -3,6 +3,7 @@ import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { ToolName } from "../shared/api";
+import { stampDeserializeRect } from "./stampRect";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -471,20 +472,30 @@ export class ViewerController {
     const ui = this.ui;
     const layer = ui?.getLayer(pageIndex);
     if (!ui || !layer || gen !== this.generation) throw new Error("The page is not ready for annotations.");
+    const rotation = this.stampRotation(pageIndex);
     const editor = await layer.deserialize({
       annotationType: ET.STAMP,
       bitmapUrl: dataUrl,
-      rect,
-      rotation: this.stampRotation(pageIndex),
+      rect: stampDeserializeRect(rect, rotation, this.pageOrigin(pageIndex)),
+      rotation,
       pageIndex,
       isCopy: true,
       isSvg: false,
       accessibilityData: { decorative: false, altText },
     });
     if (!editor || gen !== this.generation) throw new Error("Could not create the signature annotation.");
+    // pdf.js flytter en indsat kopi med sin egen størrelse ("paste"-forskydning), medmindre den er
+    // markeret som klon. Underskriften skal ligge præcis på den godkendte placering.
+    (editor as unknown as { isClone?: boolean }).isClone = true;
     ui.addCommands({ cmd: () => layer.add(editor), undo: () => editor.remove(), mustExec: true });
     // Leaving STAMP mode avoids a click on the page opening the image picker.
     await this.setEditorMode(previous === ET.STAMP ? ET.NONE : previous).catch(() => undefined);
+  }
+
+  /** Sidens origo i PDF-brugerrum (CropBox/viewBox x0, y0). */
+  private pageOrigin(pageIndex: number): [number, number] {
+    const vb = (this.getPageView(pageIndex) as { viewport?: { viewBox?: number[] } } | null)?.viewport?.viewBox;
+    return vb && vb.length === 4 ? [vb[0], vb[1]] : [0, 0];
   }
 
   /** Non-empty editors in annotationStorage, optionally of one type ("stamp" | "ink" | "highlight" | "freetext"). */
