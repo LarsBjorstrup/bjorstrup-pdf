@@ -41,7 +41,5 @@ nsis:
   artifactName: Folio-Setup-${version}.exe
 portable:
   artifactName: Folio-${version}-portable.exe
-zip:
-  artifactName: Folio-${version}-win-x64.zip
 # Never publish from a build. The update feed is configured at runtime in About Folio.
 publish: null
