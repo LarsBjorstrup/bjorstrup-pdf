@@ -1,0 +1,47 @@
+appId: dk.bjorstrup.folio
+productName: Folio
+copyright: Copyright © 2026 Folio
+directories:
+  output: release
+files:
+  - dist/**
+  - dist-electron/**
+  - package.json
+  # The renderer bundles these; only electron-updater is needed at runtime in main.
+  - "!**/node_modules/pdfjs-dist/**"
+  - "!**/node_modules/react/**"
+  - "!**/node_modules/react-dom/**"
+  - "!**/node_modules/scheduler/**"
+asar: true
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+  # Requires rcedit (wine on Linux). Override with -c.win.signAndEditExecutable=false
+  # (see npm script dist:win:noedit) when building without wine.
+  signAndEditExecutable: true
+fileAssociations:
+  - ext: pdf
+    name: PDF document
+    description: PDF document
+    role: Viewer
+nsis:
+  oneClick: true
+  perMachine: false
+  allowElevation: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Folio
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  artifactName: Folio-Setup-${version}.exe
+portable:
+  artifactName: Folio-${version}-portable.exe
+zip:
+  artifactName: Folio-${version}-win-x64.zip
+# Never publish from a build. The update feed is configured at runtime in About Folio.
+publish: null

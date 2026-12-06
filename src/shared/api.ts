@@ -1,0 +1,235 @@
+/**
+ * Folio shared contract between the Electron main process, the preload bridge and the
+ * renderer. The renderer should import it type-only; main/preload also use the constants.
+ */
+
+/** Stable secure origin of packaged assets (keeps IndexedDB/localStorage across upgrades). */
+export const APP_ORIGIN = "app://folio";
+
+/** IPC channel names. Invoke channels return values; event channels flow main -> renderer. */
+export const IPC = {
+  getLaunchFile: "folio:get-launch-file",
+  openFileDialog: "folio:open-file-dialog",
+  readFile: "folio:read-file",
+  saveFile: "folio:save-file",
+  saveDialog: "folio:save-dialog",
+  getSettings: "folio:get-settings",
+  setSettings: "folio:set-settings",
+  setDirty: "folio:set-dirty",
+  confirmClose: "folio:confirm-close",
+  cancelClose: "folio:cancel-close",
+  setTitleBarTheme: "folio:set-title-bar-theme",
+  toggleFullscreen: "folio:toggle-fullscreen",
+  isFullscreen: "folio:is-fullscreen",
+  getAppInfo: "folio:get-app-info",
+  openInstallFolder: "folio:open-install-folder",
+  checkForUpdates: "folio:check-for-updates",
+  downloadUpdate: "folio:download-update",
+  quitAndInstall: "folio:quit-and-install",
+  getUpdateStatus: "folio:get-update-status",
+  openExternal: "folio:open-external",
+  // main -> renderer events
+  openPath: "folio:open-path",
+  closeRequested: "folio:close-requested",
+  updateStatus: "folio:update-status",
+  fullscreenChanged: "folio:fullscreen-changed",
+} as const;
+
+export type Edition = "installed" | "portable" | "development" | "browser";
+export type ThemePreference = "light" | "dark" | "system";
+export type TitleBarTheme = "light" | "dark";
+
+export interface WindowState {
+  /** null when never positioned: the window is centered on the primary display. */
+  x: number | null;
+  y: number | null;
+  width: number;
+  height: number;
+  maximized: boolean;
+}
+
+/** Persisted in userData/folio-settings.json; the source of truth for these preferences. */
+export interface Settings {
+  version: 1;
+  window: WindowState;
+  /** Off by default. Controls background checks, downloads and install-on-close. */
+  autoUpdate: boolean;
+  /** https URL of a generic electron-updater feed (folder containing latest.yml). */
+  updateFeedUrl: string | null;
+  theme: ThemePreference;
+  nightReading: boolean;
+}
+
+/** The subset of settings the renderer may change. */
+export type SettingsPatch = Partial<Pick<Settings, "autoUpdate" | "updateFeedUrl" | "theme" | "nightReading">>;
+
+export interface OpenedFile {
+  path: string;
+  name: string;
+  bytes: Uint8Array;
+  size: number;
+  mtimeMs: number;
+  /** True when the file cannot be written; Save then falls back to Save As. */
+  readOnly: boolean;
+}
+
+export type ReadErrorCode = "notfound" | "invalid" | "toolarge" | "permission" | "locked" | "io";
+export type ReadFileResult = ({ ok: true } & OpenedFile) | { ok: false; error: ReadErrorCode; message: string };
+
+export type SaveMode = "save" | "saveAs" | "export";
+export interface SaveRequest {
+  /** Absolute path ending in .pdf. */
+  path: string;
+  /** Complete PDF bytes (must start with a %PDF- header). */
+  bytes: Uint8Array;
+  mode: SaveMode;
+}
+export type SaveErrorCode = "readonly" | "locked" | "io" | "invalid";
+export type SaveResult = { ok: true; path: string } | { ok: false; error: SaveErrorCode; message: string };
+
+export type SaveDialogKind = "saveAs" | "export";
+export interface SaveDialogRequest {
+  defaultName: string;
+  kind: SaveDialogKind;
+  /** Absolute folder to start in (usually the open document's folder). */
+  defaultDirectory?: string;
+}
+
+export interface PathResult {
+  path: string;
+}
+
+export type UpdateState =
+  | "idle"
+  | "disabled"
+  | "checking"
+  | "available"
+  | "not-available"
+  | "downloading"
+  | "downloaded"
+  | "error"
+  | "unsupported";
+
+export interface UpdateStatus {
+  state: UpdateState;
+  /** 0–100 while downloading. */
+  progress?: number;
+  version?: string;
+  /** Human-readable reason (errors, unsupported editions). */
+  message?: string;
+}
+
+export interface AppInfo {
+  version: string;
+  edition: Edition;
+  installDir: string | null;
+  updateFeedConfigured: boolean;
+  updateSupported: boolean;
+  updateUnsupportedReason: string | null;
+  platform: string;
+  electronVersion: string | null;
+}
+
+export type CloseReason = "close" | "update";
+export type Unsubscribe = () => void;
+
+/** Exposed as window.folio by the preload script (desktop edition only). */
+export interface FolioApi {
+  readonly isTest: boolean;
+  readonly platform: string;
+  /** Returns the file the app was launched with (once), then null. Marks the renderer ready. */
+  getLaunchFile(): Promise<PathResult | null>;
+  openFileDialog(): Promise<PathResult | null>;
+  readFile(path: string): Promise<ReadFileResult>;
+  /** Temp file + rename; the target stays intact if anything fails. */
+  saveFile(request: SaveRequest): Promise<SaveResult>;
+  saveDialog(request: SaveDialogRequest): Promise<PathResult | null>;
+  getSettings(): Promise<Settings>;
+  /** Written to disk before the promise resolves. Rejects on invalid input. */
+  setSettings(patch: SettingsPatch): Promise<Settings>;
+  setDirty(dirty: boolean): void;
+  /** Call after the user resolved the unsaved-changes dialog; proceeds with the pending close/update. */
+  confirmClose(): Promise<void>;
+  /** Call when the user cancelled the unsaved-changes dialog. */
+  cancelClose(): void;
+  setTitleBarTheme(theme: TitleBarTheme): void;
+  toggleFullscreen(): Promise<boolean>;
+  isFullscreen(): Promise<boolean>;
+  getAppInfo(): Promise<AppInfo>;
+  openInstallFolder(): Promise<boolean>;
+  /** manual=true for an explicit user check; it never downloads automatically when auto-updates are off. */
+  checkForUpdates(manual: boolean): Promise<UpdateStatus>;
+  downloadUpdate(): Promise<UpdateStatus>;
+  /** Restart and update. If the document is dirty, main emits onCloseRequested("update") first. */
+  quitAndInstall(): Promise<boolean>;
+  getUpdateStatus(): Promise<UpdateStatus>;
+  /** Opens an http(s) URL in the default browser. Returns false if rejected. */
+  openExternal(url: string): Promise<boolean>;
+  /** Absolute path of a dropped File ("" if it is not a local file). */
+  getPathForFile(file: File): string;
+  onOpenPath(callback: (path: string) => void): Unsubscribe;
+  onCloseRequested(callback: (reason: CloseReason) => void): Unsubscribe;
+  onUpdateStatus(callback: (status: UpdateStatus) => void): Unsubscribe;
+  onFullscreenChanged(callback: (fullscreen: boolean) => void): Unsubscribe;
+}
+
+export type ToolName = "select" | "highlight" | "draw" | "text" | "signature";
+
+export interface FolioTestState {
+  view: "library" | "loading" | "document" | "error";
+  path: string | null;
+  name: string | null;
+  page: number;
+  pageCount: number;
+  scale: number;
+  rotation: number;
+  spread: boolean;
+  sidebarOpen: boolean;
+  dirty: boolean;
+  tool: ToolName;
+  canUndo: boolean;
+  canRedo: boolean;
+  search: { query: string; current: number; total: number; results: number };
+  theme: ThemePreference;
+  nightReading: boolean;
+  encrypted: boolean;
+}
+
+export interface TestWriteOutcome {
+  result: SaveResult;
+  /** For encrypted sources: whether the written file still requires a password. null if not encrypted. */
+  outputProtected: boolean | null;
+}
+
+/** window.__folioTest – only present when FOLIO_TEST=1. */
+export interface FolioTestHooks {
+  getState(): FolioTestState;
+  openPath(path: string): Promise<boolean>;
+  goToLibrary(): Promise<void>;
+  search(query: string): Promise<{ current: number; total: number }>;
+  goToPage(page: number): Promise<void>;
+  setTool(name: ToolName): void;
+  addTestHighlight(pageIndex: number): Promise<boolean>;
+  addTestInk(pageIndex: number): Promise<boolean>;
+  undo(): void;
+  redo(): void;
+  exportTo(path: string): Promise<TestWriteOutcome>;
+  saveAs(path: string): Promise<TestWriteOutcome>;
+  getSignatureCount(): number;
+  startSignatureFromTestImage(dataUrl: string): Promise<void>;
+  approveSignature(): Promise<boolean>;
+  cancelSignature(): void;
+  cameraActive(): number;
+  nightReading(): boolean;
+  setNightReading(enabled: boolean): Promise<void>;
+  getTheme(): ThemePreference;
+  setTheme(theme: ThemePreference): Promise<void>;
+  renderedPageCount(): number;
+}
+
+declare global {
+  interface Window {
+    folio?: FolioApi;
+    __folioTest?: FolioTestHooks;
+  }
+}

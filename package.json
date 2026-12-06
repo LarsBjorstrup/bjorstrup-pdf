@@ -1,0 +1,54 @@
+{
+  "name": "folio",
+  "productName": "Folio",
+  "version": "1.0.0",
+  "description": "Folio – lightweight local PDF reader and annotator",
+  "author": "Lars Bjørstrup",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "assets": "node scripts/copy-pdfjs-assets.mjs",
+    "dev": "npm run assets && node scripts/dev.mjs",
+    "build:renderer": "npm run assets && vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "npm run build:renderer && npm run build:electron",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "fixtures": "node scripts/make-test-pdfs.mjs",
+    "e2e": "npm run build && npm run fixtures && playwright test -c playwright.config.ts",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:win:noedit": "npm run build && electron-builder --win --publish never -c.win.signAndEditExecutable=false",
+    "dist:dir": "npm run build && electron-builder --win --dir --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "pdf-lib": "^1.17.1",
+    "playwright": "^1.65.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "electron@45.6.1": true,
+    "esbuild@0.28.2": true,
+    "electron-winstaller@5.4.0": true
+  }
+}

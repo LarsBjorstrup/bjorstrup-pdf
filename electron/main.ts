@@ -1,0 +1,454 @@
+// Folio Electron main process: lifecycle, window, protocol, security and IPC wiring.
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, session, shell } from "electron";
+import type { IpcMainEvent, IpcMainInvokeEvent, OpenDialogOptions, SaveDialogOptions, Session, WebContents } from "electron";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { APP_ORIGIN, IPC } from "../src/shared/api";
+import type { AppInfo, CloseReason, PathResult, ReadFileResult, SaveResult, Settings, ThemePreference, TitleBarTheme } from "../src/shared/api";
+import { constrainBounds } from "./boundsCore";
+import { detectEdition, installDirFor } from "./editionCore";
+import { readPdf, savePdf } from "./files";
+import { handleAppProtocol, registerAppScheme } from "./protocol";
+import { SettingsStore } from "./settings";
+import { sanitizeSettingsPatch } from "./settingsCore";
+import { UpdaterService } from "./updater";
+import {
+  findPdfInArgv,
+  isAllowedRequestUrl,
+  isTrustedUrl,
+  isVideoOnlyMediaRequest,
+  validateExternalUrl,
+  validatePdfPath,
+  validateSaveDialogRequest,
+  validateSaveRequest,
+  validateTitleBarTheme,
+  type TrustConfig,
+} from "./validate";
+
+app.setName("Folio");
+const userDataOverride = process.env.FOLIO_USER_DATA;
+if (userDataOverride) app.setPath("userData", path.resolve(userDataOverride));
+if (process.env.FOLIO_FAKE_CAMERA === "1") app.commandLine.appendSwitch("use-fake-device-for-media-stream");
+registerAppScheme();
+
+const isTest = process.env.FOLIO_TEST === "1";
+const MIN_SIZE = { width: 640, height: 420 };
+const TITLE_BAR_HEIGHT = 36;
+const BOUNDS_DEBOUNCE_MS = 400;
+const OVERLAY = {
+  light: { color: "#FAF8F3", symbolColor: "#1F1D1A" },
+  dark: { color: "#121212", symbolColor: "#E9E6E0" },
+} as const;
+
+const devUrlEnv = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
+const useProtocol = app.isPackaged || process.env.FOLIO_FORCE_PROTOCOL === "1" || !devUrlEnv;
+const trust: TrustConfig = { appOrigin: APP_ORIGIN, devServerUrl: useProtocol ? null : (devUrlEnv ?? null) };
+
+const settings = new SettingsStore(path.join(app.getPath("userData"), "folio-settings.json"));
+const edition = detectEdition({ isPackaged: app.isPackaged, env: process.env });
+
+let mainWindow: BrowserWindow | null = null;
+let updater: UpdaterService | null = null;
+let pendingLaunchPath: string | null = findPdfInArgv(process.argv.slice(1), process.cwd(), existsSync);
+let rendererReady = false;
+let dirty = false;
+let forceClose = false;
+let pendingClose: CloseReason | null = null;
+let boundsTimer: ReturnType<typeof setTimeout> | null = null;
+
+const logError = (err: unknown): void => console.error("Folio:", err);
+
+function liveWindow(): BrowserWindow | null {
+  return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+}
+
+function send(channel: string, value: unknown): void {
+  liveWindow()?.webContents.send(channel, value);
+}
+
+function themeFor(pref: ThemePreference): TitleBarTheme {
+  if (pref === "system") return nativeTheme.shouldUseDarkColors ? "dark" : "light";
+  return pref;
+}
+
+function overlayFor(theme: TitleBarTheme): { color: string; symbolColor: string; height: number } {
+  return { ...OVERLAY[theme], height: TITLE_BAR_HEIGHT };
+}
+
+function applyTitleBarTheme(theme: TitleBarTheme): void {
+  const win = liveWindow();
+  if (!win) return;
+  try {
+    win.setTitleBarOverlay(overlayFor(theme));
+  } catch {
+    // overlay unsupported on this platform
+  }
+  win.setBackgroundColor(OVERLAY[theme].color);
+}
+
+function focusWindow(): void {
+  const win = liveWindow();
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function deliverPath(filePath: string): void {
+  if (rendererReady && liveWindow()) send(IPC.openPath, filePath);
+  else pendingLaunchPath = filePath;
+  focusWindow();
+}
+
+function isMainContents(contents: WebContents | null): boolean {
+  const win = liveWindow();
+  return !!contents && !!win && contents === win.webContents;
+}
+
+function isTrustedSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  if (!isMainContents(event.sender)) return false;
+  try {
+    const frame = event.senderFrame;
+    return !!frame && frame.parent === null && isTrustedUrl(frame.url, trust);
+  } catch {
+    return false;
+  }
+}
+
+function handle(channel: string, fn: (...args: unknown[]) => unknown): void {
+  ipcMain.handle(channel, (event, ...args: unknown[]) => {
+    if (!isTrustedSender(event)) throw new Error("Rejected IPC from untrusted sender");
+    return fn(...args);
+  });
+}
+
+function listen(channel: string, fn: (arg: unknown) => void): void {
+  ipcMain.on(channel, (event, arg: unknown) => {
+    if (isTrustedSender(event)) fn(arg);
+  });
+}
+
+function captureWindowState(): void {
+  const win = liveWindow();
+  if (!win) return;
+  const b = win.getNormalBounds();
+  settings.setWindow({ x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized() });
+}
+
+function scheduleBoundsSave(): void {
+  if (boundsTimer) clearTimeout(boundsTimer);
+  boundsTimer = setTimeout(() => {
+    boundsTimer = null;
+    captureWindowState();
+    settings.persist().catch(logError);
+  }, BOUNDS_DEBOUNCE_MS);
+}
+
+function requestClose(reason: CloseReason): void {
+  pendingClose = reason;
+  focusWindow();
+  send(IPC.closeRequested, reason);
+}
+
+function installNow(): boolean {
+  forceClose = true;
+  const started = updater?.quitAndInstall() ?? false;
+  if (!started) forceClose = false;
+  return started;
+}
+
+function secureSession(ses: Session): void {
+  ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const info = details as { requestingUrl?: string; mediaTypes?: readonly string[] };
+    callback(
+      isVideoOnlyMediaRequest(
+        { permission, fromMainWindow: isMainContents(contents), requestingUrl: info.requestingUrl, mediaTypes: info.mediaTypes },
+        trust,
+      ),
+    );
+  });
+  ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    const mediaType = (details as { mediaType?: string }).mediaType;
+    return permission === "media" && mediaType === "video" && isMainContents(contents) && isTrustedUrl(requestingOrigin, trust);
+  });
+  ses.setDevicePermissionHandler(() => false);
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    const allowed = details.url.startsWith("chrome-extension:") || isAllowedRequestUrl(details.url, trust.devServerUrl);
+    callback({ cancel: !allowed });
+  });
+}
+
+function hardenContents(contents: WebContents): void {
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+  contents.on("will-navigate", (event) => {
+    if (!isTrustedUrl(event.url, trust)) event.preventDefault();
+  });
+}
+
+function createWindow(): void {
+  const current: Settings = settings.get();
+  const stored = current.window;
+  const placed = constrainBounds(
+    stored,
+    screen.getAllDisplays().map((d) => d.workArea),
+    screen.getPrimaryDisplay().workArea,
+    MIN_SIZE,
+  );
+  const theme = themeFor(current.theme);
+  const win = new BrowserWindow({
+    ...placed,
+    minWidth: MIN_SIZE.width,
+    minHeight: MIN_SIZE.height,
+    show: false,
+    title: "Folio",
+    backgroundColor: OVERLAY[theme].color,
+    titleBarStyle: "hidden",
+    titleBarOverlay: overlayFor(theme),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      webSecurity: true,
+      devTools: !app.isPackaged || isTest,
+      additionalArguments: isTest ? ["--folio-test"] : [],
+    },
+  });
+  mainWindow = win;
+  rendererReady = false;
+
+  win.once("ready-to-show", () => {
+    if (stored.maximized) win.maximize();
+    win.show();
+  });
+  win.on("resize", scheduleBoundsSave);
+  win.on("move", scheduleBoundsSave);
+  win.on("maximize", scheduleBoundsSave);
+  win.on("unmaximize", scheduleBoundsSave);
+  win.on("enter-full-screen", () => send(IPC.fullscreenChanged, true));
+  win.on("leave-full-screen", () => send(IPC.fullscreenChanged, false));
+
+  win.on("close", (event) => {
+    if (dirty && !forceClose) {
+      event.preventDefault();
+      requestClose("close");
+      return;
+    }
+    if (boundsTimer) clearTimeout(boundsTimer);
+    boundsTimer = null;
+    captureWindowState();
+    settings.flushSync();
+  });
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+
+  // A reload or crash discards renderer state, so no unsaved changes remain to guard.
+  win.webContents.on("did-start-loading", () => {
+    dirty = false;
+    pendingClose = null;
+  });
+  win.webContents.on("render-process-gone", () => {
+    dirty = false;
+    pendingClose = null;
+  });
+
+  const url = trust.devServerUrl ?? `${APP_ORIGIN}/index.html`;
+  win.loadURL(url).catch(logError);
+}
+
+function registerIpc(up: UpdaterService): void {
+  handle(IPC.getLaunchFile, (): PathResult | null => {
+    rendererReady = true;
+    const launch = pendingLaunchPath;
+    pendingLaunchPath = null;
+    return launch ? { path: launch } : null;
+  });
+
+  handle(IPC.openFileDialog, async (): Promise<PathResult | null> => {
+    const options: OpenDialogOptions = {
+      title: "Open PDF",
+      properties: ["openFile"],
+      filters: [{ name: "PDF documents", extensions: ["pdf"] }],
+    };
+    const win = liveWindow();
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    const valid = result.canceled ? null : validatePdfPath(result.filePaths[0]);
+    return valid ? { path: valid } : null;
+  });
+
+  handle(IPC.readFile, async (raw): Promise<ReadFileResult> => {
+    const filePath = validatePdfPath(raw);
+    if (!filePath) return { ok: false, error: "invalid", message: "Only PDF files can be opened." };
+    return readPdf(filePath);
+  });
+
+  handle(IPC.saveFile, async (raw): Promise<SaveResult> => {
+    const request = validateSaveRequest(raw);
+    if (!request) return { ok: false, error: "invalid", message: "The document could not be saved because the data was invalid." };
+    return savePdf(request.path, request.bytes);
+  });
+
+  handle(IPC.saveDialog, async (raw): Promise<PathResult | null> => {
+    const request = validateSaveDialogRequest(raw);
+    if (!request) return null;
+    const testPath = isTest ? process.env.FOLIO_TEST_SAVE_PATH : undefined;
+    if (testPath) {
+      const valid = validatePdfPath(testPath);
+      return valid ? { path: valid } : null;
+    }
+    const options: SaveDialogOptions = {
+      title: request.kind === "export" ? "Export a copy" : "Save As",
+      defaultPath: path.join(request.defaultDirectory ?? app.getPath("documents"), request.defaultName),
+      filters: [{ name: "PDF documents", extensions: ["pdf"] }],
+      properties: ["showOverwriteConfirmation", "createDirectory"],
+    };
+    const win = liveWindow();
+    const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return null;
+    const chosen = /\.pdf$/i.test(result.filePath) ? result.filePath : `${result.filePath}.pdf`;
+    const valid = validatePdfPath(chosen);
+    return valid ? { path: valid } : null;
+  });
+
+  handle(IPC.getSettings, () => settings.get());
+
+  handle(IPC.setSettings, async (raw) => {
+    const patch = sanitizeSettingsPatch(raw);
+    if (!patch) throw new Error("Invalid settings");
+    const before = settings.get();
+    const next = await settings.update(patch);
+    if (before.autoUpdate !== next.autoUpdate || before.updateFeedUrl !== next.updateFeedUrl) up.configure();
+    return next;
+  });
+
+  listen(IPC.setDirty, (raw) => {
+    if (typeof raw === "boolean") dirty = raw;
+  });
+
+  handle(IPC.confirmClose, () => {
+    const reason = pendingClose;
+    pendingClose = null;
+    if (!reason) return;
+    dirty = false;
+    if (reason === "update") {
+      installNow();
+      return;
+    }
+    forceClose = true;
+    liveWindow()?.close();
+  });
+
+  listen(IPC.cancelClose, () => {
+    pendingClose = null;
+  });
+
+  listen(IPC.setTitleBarTheme, (raw) => {
+    const theme = validateTitleBarTheme(raw);
+    if (theme) applyTitleBarTheme(theme);
+  });
+
+  handle(IPC.toggleFullscreen, () => {
+    const win = liveWindow();
+    if (!win) return false;
+    const next = !win.isFullScreen();
+    win.setFullScreen(next);
+    return next;
+  });
+
+  handle(IPC.isFullscreen, () => liveWindow()?.isFullScreen() ?? false);
+
+  const installDir = (): string | null =>
+    installDirFor(edition, { execPath: process.execPath, appPath: app.getAppPath(), env: process.env, platform: process.platform });
+
+  handle(IPC.getAppInfo, (): AppInfo => {
+    const support = up.support();
+    return {
+      version: app.getVersion(),
+      edition,
+      installDir: installDir(),
+      updateFeedConfigured: settings.get().updateFeedUrl !== null,
+      updateSupported: support.supported,
+      updateUnsupportedReason: support.supported ? null : support.reason,
+      platform: process.platform,
+      electronVersion: process.versions.electron ?? null,
+    };
+  });
+
+  handle(IPC.openInstallFolder, async () => {
+    const dir = installDir();
+    if (!dir) return false;
+    return (await shell.openPath(dir)) === "";
+  });
+
+  handle(IPC.checkForUpdates, (raw) => up.checkForUpdates(raw === true));
+  handle(IPC.downloadUpdate, () => up.download());
+  handle(IPC.getUpdateStatus, () => up.getStatus());
+
+  handle(IPC.quitAndInstall, () => {
+    if (up.getStatus().state !== "downloaded") return false;
+    if (dirty) {
+      requestClose("update");
+      return true;
+    }
+    return installNow();
+  });
+
+  handle(IPC.openExternal, async (raw) => {
+    const url = validateExternalUrl(raw);
+    if (!url) return false;
+    try {
+      await shell.openExternal(url);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function startup(): void {
+  if (process.platform !== "darwin") Menu.setApplicationMenu(null);
+  handleAppProtocol(path.join(app.getAppPath(), "dist"));
+  secureSession(session.defaultSession);
+  updater = new UpdaterService({
+    edition,
+    platform: process.platform,
+    getSettings: () => settings.get(),
+    emit: (status) => send(IPC.updateStatus, status),
+  });
+  registerIpc(updater);
+  createWindow();
+  updater.configure();
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", (_event, argv, workingDirectory) => {
+    const filePath = findPdfInArgv(argv.slice(1), workingDirectory, existsSync);
+    if (filePath) deliverPath(filePath);
+    else focusWindow();
+  });
+  app.on("open-file", (event, filePath) => {
+    event.preventDefault();
+    const valid = validatePdfPath(filePath);
+    if (valid && existsSync(valid)) deliverPath(valid);
+  });
+  app.on("web-contents-created", (_event, contents) => hardenContents(contents));
+  app.on("window-all-closed", () => app.quit());
+  app.on("will-quit", () => {
+    if (boundsTimer) clearTimeout(boundsTimer);
+    boundsTimer = null;
+    updater?.dispose();
+    settings.flushSync();
+  });
+  app
+    .whenReady()
+    .then(startup)
+    .catch((err: unknown) => {
+      logError(err);
+      app.quit();
+    });
+}
