@@ -1,10 +1,10 @@
-# Folio v1.00
+# Bjorstrup-PDF v1.01
 
-Folio er en let PDF-læser og -skriver til Windows. Den kan åbne, læse, søge, markere, tegne, skrive tekstnoter, underskrive visuelt, printe og gemme. Alt sker lokalt på computeren: ingen upload og ingen telemetri.
+Bjorstrup-PDF er en let PDF-læser og -skriver til Windows. Den kan åbne, læse, søge, markere, tegne, skrive tekstnoter, underskrive visuelt, printe og gemme. Alt sker lokalt på computeren: ingen upload og ingen telemetri.
 
 Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
 
-## Sådan bruges Folio
+## Sådan bruges Bjorstrup-PDF
 
 - **Åbn en PDF:** Klik på Åbn (Ctrl+O), træk filen ind i vinduet eller brug «Åbn med» i Windows.
 - **Søg:** Ctrl+F. Brug F3 og Skift+F3 til næste og forrige træf. Resultatlisten viser sidetal og tekststykke.
@@ -14,7 +14,7 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
   - Ctrl+S overskriver den åbne fil. Det sker kun, når man selv trykker Gem.
   - Ctrl+Skift+S (Gem som) gemmer en ny fil, som derefter er den åbne fil.
   - Ctrl+E (Eksportér kopi) gemmer en kopi og lader det åbne dokument være uændret.
-  - Er filen ændret af et andet program, efter Folio åbnede den, overskriver Gem den ikke. Brug Gem som.
+  - Er filen ændret af et andet program, efter Bjorstrup-PDF åbnede den, overskriver Gem den ikke. Brug Gem som.
   - Der skrives altid først til en midlertidig fil, som derefter erstatter den gamle.
 - **Print:** Ctrl+P. Noter, markeringer og underskrifter kommer med.
 - **Natlæsning:** N. Indstillingen huskes også efter genstart og er uafhængig af lyst eller mørkt tema.
@@ -23,14 +23,15 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
   - Kameraet starter først, når man klikker «Use camera».
   - Underskriften lægges først i dokumentet, når man klikker «Approve and add signature».
   - Visuelle underskrifter er ikke kryptografiske digitale certifikater.
-- **Opdateringer:** I About Folio kan automatiske opdateringer slås til og fra. Standard er fra. Der er ingen opdateringskilde indbygget.
-- **Adgangskodebeskyttede PDF'er:** Folio spørger om adgangskoden og husker den kun, mens dokumentet er åbent. Gemte filer forbliver beskyttede. Der gemmes ingen miniature af beskyttede dokumenter.
-- **Indstillinger:** Vinduets placering, tema, natlæsning og opdateringer gemmes i `%APPDATA%\Folio\folio-settings.json`. Senest åbnede filer og en eventuel gemt underskrift ligger lokalt i appens IndexedDB.
+- **Opdateringer:** I About Bjorstrup-PDF kan automatiske opdateringer slås til og fra. Standard er fra. Der er ingen opdateringskilde indbygget.
+- **Adgangskodebeskyttede PDF'er:** Bjorstrup-PDF spørger om adgangskoden og husker den kun, mens dokumentet er åbent. Gemte filer forbliver beskyttede. Der gemmes ingen miniature af beskyttede dokumenter.
+- **Indstillinger:** Vinduets placering, tema, natlæsning og opdateringer gemmes i `%APPDATA%\Bjorstrup-PDF\folio-settings.json`. Senest åbnede filer og en eventuel gemt underskrift ligger lokalt i appens IndexedDB.
+- **Skift fra Folio v1.00:** et nyt `productName` og `app.setName("Bjorstrup-PDF")` giver en ny mappe under `%APPDATA%`. Indstillinger, session og IndexedDB fra Folio v1.00 følger derfor ikke automatisk med. Den interne oprindelse `app://folio` er uændret.
 - **Alle genveje:** Tryk ?.
 
 Brugerfladen er på engelsk, som i byggeprompten.
 
-## Sådan køres Folio fra kildekoden
+## Sådan køres Bjorstrup-PDF fra kildekoden
 
 Krav: Node 24 og npm.
 
@@ -56,7 +57,7 @@ npx electron .
 | `npm run fixtures` | Laver syntetiske test-PDF'er i tests/fixtures |
 | `xvfb-run -a npx playwright test -c playwright.config.ts` | E2E-tests pr. acceptkriterie (Electron, isolerede profiler) |
 
-E2E-testene starter Folio med `FOLIO_TEST=1`, `FOLIO_USER_DATA=<midlertidig mappe>` og `FOLIO_FAKE_CAMERA=1` (simuleret kamera). De bruger kun genererede test-PDF'er.
+E2E-testene starter Bjorstrup-PDF med `FOLIO_TEST=1`, `FOLIO_USER_DATA=<midlertidig mappe>` og `FOLIO_FAKE_CAMERA=1` (simuleret kamera). De bruger kun genererede test-PDF'er.
 
 ## Pakning
 

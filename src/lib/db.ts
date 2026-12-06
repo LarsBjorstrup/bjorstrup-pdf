@@ -69,7 +69,7 @@ function openDb(): Promise<IDBDatabase | null> {
       resolve(db);
     };
     req.onerror = () => {
-      console.warn("Folio: IndexedDB unavailable", req.error);
+      console.warn("Bjorstrup-PDF: IndexedDB unavailable", req.error);
       dbPromise = null;
       resolve(null);
     };
@@ -90,7 +90,7 @@ async function run<T>(store: StoreName, mode: IDBTransactionMode, op: (s: IDBObj
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "InvalidStateError") dbPromise = null;
-    console.warn("Folio: storage operation failed", err);
+    console.warn("Bjorstrup-PDF: storage operation failed", err);
     return undefined;
   }
 }

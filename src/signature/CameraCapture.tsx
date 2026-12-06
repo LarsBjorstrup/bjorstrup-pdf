@@ -35,7 +35,7 @@ export function cameraErrorMessage(err: unknown): string {
     case "NotAllowedError":
     case "PermissionDeniedError":
     case "SecurityError":
-      return "Camera permission denied. Allow camera access for Folio (Windows Settings › Privacy & security › Camera) and try again.";
+      return "Camera permission denied. Allow camera access for Bjorstrup-PDF (Windows Settings › Privacy & security › Camera) and try again.";
     case "NotReadableError":
     case "TrackStartError":
       return "The camera is in use by another application or could not be started. Close the other app and try again.";
@@ -151,7 +151,7 @@ export default function CameraCapture({ onCapture, onRetake }: CameraCaptureProp
       {(phase === "idle" || phase === "error") && (
         <>
           <p className="sig-muted">
-            Hold your signature on white paper in front of the camera. Folio asks for video access only, and nothing leaves this computer.
+            Hold your signature on white paper in front of the camera. Bjorstrup-PDF asks for video access only, and nothing leaves this computer.
           </p>
           {error && (
             <p className="sig-error" role="alert">

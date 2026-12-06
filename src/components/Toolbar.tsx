@@ -231,7 +231,7 @@ export function Toolbar(p: ToolbarProps) {
               <div className="menu-sep" role="separator" />
               {item("Document information", "info", a.info, { disabled: !on })}
               {item("Keyboard shortcuts", "keyboard", a.shortcuts, { shortcut: "?" })}
-              {item("About Folio", "file", a.about)}
+              {item("About Bjorstrup-PDF", "file", a.about)}
             </>
           );
         }}

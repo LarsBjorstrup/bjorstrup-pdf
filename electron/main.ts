@@ -1,4 +1,4 @@
-// Folio Electron main process: lifecycle, window, protocol, security and IPC wiring.
+// Bjorstrup-PDF Electron main process: lifecycle, window, protocol, security and IPC wiring.
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, session, shell } from "electron";
 import type { IpcMainEvent, IpcMainInvokeEvent, OpenDialogOptions, SaveDialogOptions, Session, WebContents } from "electron";
 import { existsSync } from "node:fs";
@@ -25,7 +25,7 @@ import {
   type TrustConfig,
 } from "./validate";
 
-app.setName("Folio");
+app.setName("Bjorstrup-PDF");
 const userDataOverride = process.env.FOLIO_USER_DATA;
 if (userDataOverride) app.setPath("userData", path.resolve(userDataOverride));
 if (process.env.FOLIO_FAKE_CAMERA === "1") app.commandLine.appendSwitch("use-fake-device-for-media-stream");
@@ -34,7 +34,7 @@ registerAppScheme();
 const isTest = process.env.FOLIO_TEST === "1";
 /** Stier, som brugeren har valgt i gem-dialogen (review-fund 7). Bruges én gang. */
 const dialogGrants = new Set<string>();
-/** Filer, Folio har åbnet eller gemt som; kun dem må Gem overskrive (review 2, fund 1). */
+/** Filer, Bjorstrup-PDF har åbnet eller gemt som; kun dem må Gem overskrive (review 2, fund 1). */
 const docPaths = new Set<string>();
 const grantKey = (p: string): string => (process.platform === "win32" ? p.toLowerCase() : p);
 const MIN_SIZE = { width: 640, height: 420 };
@@ -61,7 +61,7 @@ let forceClose = false;
 let pendingClose: CloseReason | null = null;
 let boundsTimer: ReturnType<typeof setTimeout> | null = null;
 
-const logError = (err: unknown): void => console.error("Folio:", err);
+const logError = (err: unknown): void => console.error("Bjorstrup-PDF:", err);
 
 function liveWindow(): BrowserWindow | null {
   return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
@@ -206,7 +206,7 @@ function createWindow(): void {
     minWidth: MIN_SIZE.width,
     minHeight: MIN_SIZE.height,
     show: false,
-    title: "Folio",
+    title: "Bjorstrup-PDF",
     backgroundColor: OVERLAY[theme].color,
     titleBarStyle: "hidden",
     titleBarOverlay: overlayFor(theme),
@@ -296,7 +296,7 @@ function registerIpc(up: UpdaterService): void {
     const request = validateSaveRequest(raw);
     if (!request) return { ok: false, error: "invalid", message: "The document could not be saved because the data was invalid." };
     // Review-fund 7: Gem som/Eksport må kun skrive til en sti, brugeren har valgt i dialogen.
-    // Review 2, fund 1: Gem (overskriv) kun til en fil, Folio selv har åbnet eller gemt som.
+    // Review 2, fund 1: Gem (overskriv) kun til en fil, Bjorstrup-PDF selv har åbnet eller gemt som.
     const key = grantKey(request.path);
     const testBypass = isTest && !app.isPackaged;
     const allowed = testBypass || (request.mode === "save" ? docPaths.has(key) : dialogGrants.delete(key));

@@ -1,8 +1,8 @@
 {
-  "name": "folio",
-  "productName": "Folio",
-  "version": "1.0.0",
-  "description": "Folio – lightweight local PDF reader and annotator",
+  "name": "bjorstrup-pdf",
+  "productName": "Bjorstrup-PDF",
+  "version": "1.0.1",
+  "description": "Bjorstrup-PDF – lightweight local PDF reader and annotator",
   "author": "Lars Bjørstrup",
   "license": "UNLICENSED",
   "private": true,

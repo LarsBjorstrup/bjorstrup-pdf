@@ -62,7 +62,7 @@ const Thumb = memo(function Thumb({ page, controller, cache, active, onSelect }:
           el.replaceChildren(canvas);
         },
         (err: unknown) => {
-          if (!isAbortError(err)) console.warn("Folio: thumbnail failed", err);
+          if (!isAbortError(err)) console.warn("Bjorstrup-PDF: thumbnail failed", err);
         },
       );
     }, 60);

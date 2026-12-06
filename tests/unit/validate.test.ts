@@ -76,7 +76,7 @@ describe("paths", () => {
     const exists = (p: string): boolean => p === "/home/u/doc.pdf";
     expect(findPdfInArgv(["--flag", "a.txt", "-x.pdf", "doc.pdf"], "/home/u", exists, "linux")).toBe("/home/u/doc.pdf");
     expect(findPdfInArgv(["missing.pdf"], "/home/u", exists, "linux")).toBeNull();
-    expect(findPdfInArgv(["C:\\app\\Folio.exe", "D:\\f\\b.pdf"], "C:\\", () => true, "win32")).toBe("D:\\f\\b.pdf");
+    expect(findPdfInArgv(["C:\\app\\Bjorstrup-PDF.exe", "D:\\f\\b.pdf"], "C:\\", () => true, "win32")).toBe("D:\\f\\b.pdf");
   });
 });
 

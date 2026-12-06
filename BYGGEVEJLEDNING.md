@@ -1,4 +1,4 @@
-# Byggevejledning for Folio v1.00
+# Byggevejledning for Bjorstrup-PDF v1.01
 
 ## På Windows (anbefalet til den endelige installer)
 
@@ -9,9 +9,9 @@
    npm run dist:win
    ```
 3. Resultatet ligger i `release/`:
-   - `Folio-Setup-1.0.0.exe`: NSIS-installer til den aktuelle bruger, med genveje og tilknytning til PDF-filer.
-   - `Folio-1.0.0-portable.exe`: kan køres uden installation og opdaterer sig ikke selv.
-   - `Folio-1.0.0-win.zip`: den udpakkede app.
+   - `Bjorstrup-PDF-Setup-1.0.1.exe`: NSIS-installer til den aktuelle bruger, med genveje og tilknytning til PDF-filer.
+   - `Bjorstrup-PDF-1.0.1-portable.exe`: kan køres uden installation og opdaterer sig ikke selv.
+   - `Bjorstrup-PDF-1.0.1-win.zip`: den udpakkede app.
 
 Installeren er ikke kodesigneret, så Windows SmartScreen kan advare ved første start.
 
@@ -30,12 +30,12 @@ cd app && npm install && npm run dist:win
 Bemærk:
 - Et Wine-præfiks, der er oprettet før wine32 blev installeret, virker ikke («could not load kernel32.dll»). Brug derfor et nyt præfiks.
 - `npm run dist:win:noedit` bygger uden at redigere exe-filens ressourcer, hvis Wine ikke er tilgængelig.
-- Under Wine kan Folio ikke startes (Wine mangler grafikfunktioner, exit 3), og en stille installation (`/S`) gav exit 2. Installation og start skal derfor afprøves på en rigtig Windows-maskine.
+- Under Wine kan Bjorstrup-PDF ikke startes (Wine mangler grafikfunktioner, exit 3), og en stille installation (`/S`) gav exit 2. Installation og start skal derfor afprøves på en rigtig Windows-maskine.
 
 ## Opdateringer (electron-updater)
 
 - Der er ingen opdateringskilde indbygget, og byggeopsætningen har `publish: null`. Intet bliver publiceret.
-- En opdateringskilde (https, generic) kan sættes i indstillingsfilen `%APPDATA%\Folio\folio-settings.json` (`updateFeedUrl`).
+- En opdateringskilde (https, generic) kan sættes i indstillingsfilen `%APPDATA%\Bjorstrup-PDF\folio-settings.json` (`updateFeedUrl`).
 - Automatiske opdateringer er slået fra som standard. Kun den installerede udgave kan opdatere sig selv.
 - Oprettelse af et opdateringsrepo kræver Lars' ja.
 

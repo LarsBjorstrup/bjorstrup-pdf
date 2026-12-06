@@ -24,9 +24,9 @@ function statusText(s: UpdateStatus | null): string {
     case "disabled": return "Automatic updates are off. You can still check manually.";
     case "checking": return "Checking for updates…";
     case "available": return `Version ${s.version ?? ""} is available.`;
-    case "not-available": return "Folio is up to date.";
+    case "not-available": return "Bjorstrup-PDF is up to date.";
     case "downloading": return `Downloading update… ${Math.round(s.progress ?? 0)}%`;
-    case "downloaded": return `Version ${s.version ?? ""} is ready. It installs when you close Folio, or restart now.`;
+    case "downloaded": return `Version ${s.version ?? ""} is ready. It installs when you close Bjorstrup-PDF, or restart now.`;
     case "error": return `Update failed: ${s.message ?? "unknown error"}. Check the feed address and your connection, then try again.`;
     case "unsupported": return s.message ?? "Updates are not available for this copy.";
     default: return "";
@@ -107,12 +107,12 @@ export function AboutDialog({ platform, onClose, notify }: AboutDialogProps) {
   const state = status?.state;
 
   return (
-    <Modal title="About Folio" onCancel={onClose} className="wide"
+    <Modal title="About Bjorstrup-PDF" onCancel={onClose} className="wide"
       footer={<button type="button" className="btn primary" onClick={onClose}>Close</button>}>
       <div className="about-head">
         <Logo size={32} />
         <div>
-          <div className="about-name">Folio {info ? info.version : ""}</div>
+          <div className="about-name">Bjorstrup-PDF {info ? info.version : ""}</div>
           <div className="muted">{edition ? `${edition.label} edition` : "Loading…"}{info?.electronVersion ? ` · Electron ${info.electronVersion}` : ""}</div>
         </div>
       </div>
@@ -144,7 +144,7 @@ export function AboutDialog({ platform, onClose, notify }: AboutDialogProps) {
               <span>Automatic updates</span>
             </label>
             <p className="muted small">
-              When on, Folio checks in the background, downloads updates and installs them silently when you close it.
+              When on, Bjorstrup-PDF checks in the background, downloads updates and installs them silently when you close it.
               When off, nothing is checked or downloaded unless you ask.
             </p>
             <label className="field">
@@ -155,7 +155,7 @@ export function AboutDialog({ platform, onClose, notify }: AboutDialogProps) {
               </div>
             </label>
             {feedError && <p className="form-error" role="alert">{feedError}</p>}
-            {!info?.updateFeedConfigured && <p className="muted small">No update feed is configured, so Folio cannot look for updates.</p>}
+            {!info?.updateFeedConfigured && <p className="muted small">No update feed is configured, so Bjorstrup-PDF cannot look for updates.</p>}
             <div className="update-actions">
               <button type="button" className="btn" disabled={busy || !info?.updateSupported || state === "checking" || state === "downloading"}
                 onClick={() => void run(() => platform.checkForUpdates(true))}>
@@ -181,7 +181,7 @@ export function AboutDialog({ platform, onClose, notify }: AboutDialogProps) {
       <section className="about-section" aria-labelledby="privacy-heading">
         <h3 id="privacy-heading">Privacy</h3>
         <p className="muted small">
-          Documents and signatures are processed on this computer only. Folio sends no usage data; update checks contact only the feed you configure.
+          Documents and signatures are processed on this computer only. Bjorstrup-PDF sends no usage data; update checks contact only the feed you configure.
         </p>
         <button type="button" className="btn" onClick={() => void forget()}>Forget saved signature</button>
       </section>

@@ -22,7 +22,7 @@ import { applyTheme, resolveTheme, useSystemDark } from "./lib/theme";
 import { getPlatform } from "./platform";
 import type { LoadedFile } from "./platform";
 import { printDocument } from "./print/printDocument";
-import type { CloseReason, SaveResult, ThemePreference, ToolName } from "./shared/api";
+import { PRODUCT_NAME, type CloseReason, type SaveResult, type ThemePreference, type ToolName } from "./shared/api";
 import type { SignatureHost } from "./signature/types";
 import { installTestHooks } from "./testHooks";
 import { PasswordCancelledError, ViewerController, isAbortError, requiresPassword } from "./viewer/ViewerController";
@@ -174,7 +174,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     platform.setTitleBarTheme(theme);
   }, [platform, theme]);
   useEffect(() => {
-    document.title = file ? `${editor.dirty ? "● " : ""}${file.name} – Folio` : "Folio";
+    document.title = file ? `${editor.dirty ? "● " : ""}${file.name} – ${PRODUCT_NAME}` : PRODUCT_NAME;
   }, [file, editor.dirty]);
   useEffect(() => {
     void platform.isFullscreen().then(setFullscreen);
@@ -185,7 +185,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
       platform.onUpdateStatus((s) => {
         if (s.state !== "downloaded" || updateNotified.current) return;
         updateNotified.current = true;
-        notify(`Update ${s.version ?? ""} is ready. It installs when you close Folio (or restart from About Folio).`, "info");
+        notify(`Update ${s.version ?? ""} is ready. It installs when you close ${PRODUCT_NAME} (or restart from About ${PRODUCT_NAME}).`, "info");
       }),
     [platform, notify],
   );
@@ -235,7 +235,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
       if (thumbnail && !signal.aborted && c.pdfDocument === doc) await updateRecent(meta.path, { thumbnail });
       void refreshRecent();
     } catch (err) {
-      if (!isAbortError(err)) console.warn("Folio: recent thumbnail failed", err);
+      if (!isAbortError(err)) console.warn("Bjorstrup-PDF: recent thumbnail failed", err);
     }
   });
 

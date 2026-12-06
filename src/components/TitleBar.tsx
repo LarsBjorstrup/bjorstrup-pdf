@@ -11,7 +11,7 @@ export function TitleBar({ title, dirty }: TitleBarProps) {
     <header className="titlebar">
       <div className="titlebar-brand">
         <Logo />
-        <span>Folio</span>
+        <span>Bjorstrup-PDF</span>
       </div>
       {title && (
         <div className="titlebar-doc">

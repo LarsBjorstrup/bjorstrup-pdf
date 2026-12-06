@@ -17,7 +17,7 @@ export function Library({ recent, isDesktop, onOpen, onOpenRecent, onRemove }: L
       <div className="library-inner">
         <section className="library-hero">
           <Logo size={36} />
-          <h1>Folio</h1>
+          <h1>Bjorstrup-PDF</h1>
           <p className="muted">Open a PDF to read, search, annotate and sign.</p>
           <button type="button" className="drop-zone" onClick={onOpen} aria-label="Open a PDF file (Ctrl+O)">
             <Icon name="folder" size={22} />

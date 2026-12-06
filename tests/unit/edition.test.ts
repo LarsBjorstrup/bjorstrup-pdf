@@ -41,10 +41,10 @@ describe("updateSupport", () => {
 });
 
 describe("installDirFor", () => {
-  const input = { execPath: "C:\\Users\\u\\AppData\\Local\\Programs\\Folio\\Folio.exe", appPath: "/src/app", env: {}, platform: "win32" };
+  const input = { execPath: "C:\\Users\\u\\AppData\\Local\\Programs\\Bjorstrup-PDF\\Bjorstrup-PDF.exe", appPath: "/src/app", env: {}, platform: "win32" };
 
   it("per edition", () => {
-    expect(installDirFor("installed", input)).toBe("C:\\Users\\u\\AppData\\Local\\Programs\\Folio");
+    expect(installDirFor("installed", input)).toBe("C:\\Users\\u\\AppData\\Local\\Programs\\Bjorstrup-PDF");
     expect(installDirFor("portable", { ...input, env: { PORTABLE_EXECUTABLE_DIR: "D:\\Tools" } })).toBe("D:\\Tools");
     expect(installDirFor("portable", input)).toBeNull();
     expect(installDirFor("development", input)).toBe("/src/app");

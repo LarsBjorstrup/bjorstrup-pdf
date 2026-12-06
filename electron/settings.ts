@@ -51,7 +51,7 @@ export class SettingsStore {
       } catch {
         // temp file may not exist
       }
-      console.error("Folio: could not write settings", err);
+      console.error("Bjorstrup-PDF: could not write settings", err);
     }
   }
 

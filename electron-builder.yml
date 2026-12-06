@@ -1,6 +1,6 @@
-appId: dk.bjorstrup.folio
-productName: Folio
-copyright: Copyright © 2026 Folio
+appId: dk.bjorstrup.pdf
+productName: Bjorstrup-PDF
+copyright: Copyright © 2026 Lars Bjørstrup
 directories:
   output: release
 files:
@@ -24,6 +24,8 @@ win:
   # Requires rcedit (wine on Linux). Override with -c.win.signAndEditExecutable=false
   # (see npm script dist:win:noedit) when building without wine.
   signAndEditExecutable: true
+  executableName: Bjorstrup-PDF
+  artifactName: Bjorstrup-PDF-${version}-win.${ext}
 fileAssociations:
   - ext: pdf
     name: PDF document
@@ -35,11 +37,11 @@ nsis:
   allowElevation: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Folio
+  shortcutName: Bjorstrup-PDF
   deleteAppDataOnUninstall: false
   runAfterFinish: true
-  artifactName: Folio-Setup-${version}.exe
+  artifactName: Bjorstrup-PDF-Setup-${version}.exe
 portable:
-  artifactName: Folio-${version}-portable.exe
-# Never publish from a build. The update feed is configured at runtime in About Folio.
+  artifactName: Bjorstrup-PDF-${version}-portable.exe
+# Never publish from a build. The update feed is configured at runtime in About Bjorstrup-PDF.
 publish: null

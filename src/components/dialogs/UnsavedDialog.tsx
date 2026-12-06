@@ -12,7 +12,7 @@ interface UnsavedDialogProps {
 
 const DETAIL: Record<UnsavedDialogProps["reason"], string> = {
   close: "Your annotations will be lost if you close without saving.",
-  update: "Folio restarts to install the update. Unsaved annotations will be lost.",
+  update: "Bjorstrup-PDF restarts to install the update. Unsaved annotations will be lost.",
   action: "Your annotations will be lost if you continue without saving.",
 };
 

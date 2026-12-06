@@ -114,9 +114,9 @@ export async function savePdf(target: string, bytes: Uint8Array, expectedMtimeMs
   try {
     const st = await stat(target);
     if (!st.isFile()) return { ok: false, error: "io", message: "The destination is not a file." };
-    // Review-fund 2: overskriv aldrig en fil, som et andet program har ændret, efter Folio åbnede den.
+    // Review-fund 2: overskriv aldrig en fil, som et andet program har ændret, efter Bjorstrup-PDF åbnede den.
     if (expectedMtimeMs !== undefined && Math.abs(st.mtimeMs - expectedMtimeMs) > 1) {
-      return { ok: false, error: "conflict", message: "The file was changed by another program after Folio opened it. Use Save As to keep both versions." };
+      return { ok: false, error: "conflict", message: "The file was changed by another program after Bjorstrup-PDF opened it. Use Save As to keep both versions." };
     }
     existingMode = st.mode & 0o777;
   } catch (err) {
