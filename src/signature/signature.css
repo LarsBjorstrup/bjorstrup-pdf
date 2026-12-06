@@ -415,6 +415,7 @@
   height: 250px;
   min-height: 250px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 fieldset.sig-controls {

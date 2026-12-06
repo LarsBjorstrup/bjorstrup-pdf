@@ -50,6 +50,7 @@ test("D5: skrivefelt og forhåndsvisning flytter sig ikke, når pennen slippes",
   await expect(l.page.getByTestId("sig-pad")).toBeVisible();
   await l.page.waitForTimeout(400);
   const before = await layout(l.page);
+  expect(before.pad, "skrivefeltet findes").toHaveLength(4);
 
   // Strøg med vidt forskellig form, så en forhåndsvisning uden faste mål ville skifte højde.
   const strokes: Array<Array<[number, number]>> = [
@@ -139,6 +140,33 @@ test("D5: fanebytte og import flytter hverken forhåndsvisning eller dialog (ogs
     await l.page.waitForTimeout(400);
     expect(await fixed(), `import ${w}x${h}`).toEqual(before);
   }
+  await l.page.getByTestId("sig-tab-draw").click();
+  await l.page.waitForTimeout(300);
+  expect(await fixed(), "tilbage til Tegn").toEqual(before);
+});
+
+test("D5: kamerafanen (falsk kamera) flytter hverken forhåndsvisning, dialog eller fanepanelets bredde", async () => {
+  l = await launch(tmpDir(), [FIX("small.pdf")], { BJPDF_TEST_FAKE_CAMERA: "1" });
+  await waitForDocument(l.page, "small.pdf");
+  await l.page.keyboard.press("g");
+  await expect(l.page.getByTestId("sig-pad")).toBeVisible();
+  await l.page.waitForTimeout(400);
+  const fixed = async (): Promise<{ preview: number[]; modalTop: number; panelWidth: number }> => {
+    const x = await layout(l!.page);
+    const panelWidth = await l!.page.evaluate(() => (document.querySelector(".sig-tabpanel") as HTMLElement).clientWidth);
+    return { preview: x.preview, modalTop: x.modal[1], panelWidth };
+  };
+  const before = await fixed();
+  await l.page.getByTestId("sig-tab-camera").click();
+  await l.page.waitForTimeout(300);
+  expect(await fixed(), "fanen Kamera før start").toEqual(before);
+  await l.page.getByTestId("sig-use-camera").click();
+  await expect(l.page.getByTestId("sig-capture")).toBeVisible({ timeout: 10_000 });
+  await l.page.waitForTimeout(800);
+  expect(await fixed(), "kamera kører").toEqual(before);
+  await l.page.getByTestId("sig-capture").click();
+  await l.page.waitForTimeout(1000);
+  expect(await fixed(), "efter billede").toEqual(before);
   await l.page.getByTestId("sig-tab-draw").click();
   await l.page.waitForTimeout(300);
   expect(await fixed(), "tilbage til Tegn").toEqual(before);

@@ -21,7 +21,7 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
 - **Natlæsning:** N. Indstillingen huskes også efter genstart og er uafhængig af lyst eller mørkt tema.
 - **Underskrift:**
   - Man kan tegne, importere et billede eller tage et billede med kameraet.
-  - Skrivefeltet har en grøn ramme, en hjælpelinje og teksten «Sign here». Forhåndsvisningen har fast størrelse og ensfarvet lys baggrund, så intet flytter sig, når pennen slippes (defekt D5). Den gemte underskrift er gennemsigtig.
+  - Skrivefeltet har en grøn ramme, en hjælpelinje og teksten «Sign here». Forhåndsvisningen har fast størrelse og ensfarvet lys baggrund, så intet flytter sig, når pennen slippes. Den gemte underskrift er gennemsigtig.
   - Kameraet starter først, når man klikker «Use camera».
   - Underskriften lægges først i dokumentet, når man klikker «Approve and add signature».
   - Visuelle underskrifter er ikke kryptografiske digitale certifikater.
