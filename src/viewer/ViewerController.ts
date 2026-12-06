@@ -185,6 +185,8 @@ export class ViewerController {
   private doc: PDFDocumentProxy | null = null;
   private ui: EditorUIManagerLike | null = null;
   private generation = 0;
+  private modSeq = 0;
+  private openTicket = 0;
   private mode: number = ET.NONE;
   private encryptedDoc = false;
   private docPassword: string | null = null;
@@ -306,7 +308,11 @@ export class ViewerController {
   // ---- document lifecycle ----
   /** Opens `bytes` (ownership transfers to the pdf.js worker). Throws PasswordCancelledError / AbortError / StaleOperationError. */
   async open(bytes: Uint8Array, options: OpenOptions): Promise<PDFDocumentProxy> {
+    const ticket = ++this.openTicket;
     await this.close();
+    // Review-fund 8: en nyere åbning eller afbrydelse under close() gør denne åbning forældet.
+    if (ticket !== this.openTicket) throw new StaleOperationError();
+    if (options.signal?.aborted) throw abortError();
     const gen = this.generation;
     const auth = { password: null as string | null, cancelled: false };
     const task = pdfjsLib.getDocument({ data: bytes, ...PDF_ASSET_OPTIONS });
@@ -344,8 +350,8 @@ export class ViewerController {
     this.mode = ET.NONE;
     this.state = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
     const storage = doc.annotationStorage as unknown as ModifiedHooks;
-    storage.onSetModified = () => this.setState({ dirty: true });
-    storage.onResetModified = () => this.setState({ dirty: false });
+    storage.onSetModified = () => { this.modSeq++; this.setState({ dirty: true }); };
+    storage.onResetModified = null; // Folios gem-status nulstilles kun af markSaved(seq)
     const inited = this.waitForEvent<unknown>("pagesinit", () => true, 30_000);
     this.viewer.setDocument(doc);
     this.link.setDocument(doc, null);
@@ -468,28 +474,35 @@ export class ViewerController {
     const gen = this.generation;
     await this.ensurePageRendered(pageIndex);
     const previous = this.mode;
+    let added: { div?: HTMLElement } | null = null;
     await this.setEditorMode(ET.STAMP);
-    const ui = this.ui;
-    const layer = ui?.getLayer(pageIndex);
-    if (!ui || !layer || gen !== this.generation) throw new Error("The page is not ready for annotations.");
-    const rotation = this.stampRotation(pageIndex);
-    const editor = await layer.deserialize({
-      annotationType: ET.STAMP,
-      bitmapUrl: dataUrl,
-      rect: stampDeserializeRect(rect, rotation, this.pageOrigin(pageIndex)),
-      rotation,
-      pageIndex,
-      isCopy: true,
-      isSvg: false,
-      accessibilityData: { decorative: false, altText },
-    });
-    if (!editor || gen !== this.generation) throw new Error("Could not create the signature annotation.");
-    // pdf.js flytter en indsat kopi med sin egen størrelse ("paste"-forskydning), medmindre den er
-    // markeret som klon. Underskriften skal ligge præcis på den godkendte placering.
-    (editor as unknown as { isClone?: boolean }).isClone = true;
-    ui.addCommands({ cmd: () => layer.add(editor), undo: () => editor.remove(), mustExec: true });
-    // Leaving STAMP mode avoids a click on the page opening the image picker.
-    await this.setEditorMode(previous === ET.STAMP ? ET.NONE : previous).catch(() => undefined);
+    try {
+      const ui = this.ui;
+      const layer = ui?.getLayer(pageIndex);
+      if (!ui || !layer || gen !== this.generation) throw new Error("The page is not ready for annotations.");
+      const rotation = this.stampRotation(pageIndex);
+      const editor = await layer.deserialize({
+        annotationType: ET.STAMP,
+        bitmapUrl: dataUrl,
+        rect: stampDeserializeRect(rect, rotation, this.pageOrigin(pageIndex)),
+        rotation,
+        pageIndex,
+        isCopy: true,
+        isSvg: false,
+        accessibilityData: { decorative: false, altText },
+      });
+      if (!editor || gen !== this.generation) throw new Error("Could not create the signature annotation.");
+      // pdf.js flytter en indsat kopi med sin egen størrelse ("paste"-forskydning), medmindre den er
+      // markeret som klon. Underskriften skal ligge præcis på den godkendte placering.
+      (editor as unknown as { isClone?: boolean }).isClone = true;
+      ui.addCommands({ cmd: () => layer.add(editor), undo: () => editor.remove(), mustExec: true });
+      added = editor as unknown as { div?: HTMLElement };
+    } finally {
+      // Review-fund 4: forlad altid STAMP-tilstand straks, også ved fejl (ellers kan et klik oprette et ekstra stempel).
+      if (gen === this.generation) await this.setEditorMode(previous === ET.STAMP ? ET.NONE : previous).catch(() => undefined);
+    }
+    // Review-fund 13: vent (uden for STAMP-tilstand) til billedet er tegnet, så gem/print straks efter ikke giver et tomt stempel.
+    await this.waitUntil(() => gen !== this.generation || Boolean(added?.div?.querySelector("canvas")), 5000).catch(() => undefined);
   }
 
   /** Sidens origo i PDF-brugerrum (CropBox/viewBox x0, y0). */
@@ -516,25 +529,26 @@ export class ViewerController {
 
   // ---- save ----
   /** Full PDF with editors and form values serialized (matches the current undo state). */
-  async saveBytes(): Promise<Uint8Array> {
+  /**
+   * Øjebliksbillede til gem/eksport/print (review-fund 1). pdf.js nulstiller sin "ændret"-status
+   * ved hver saveDocument(); Folio bruger i stedet en ændringstæller (modSeq), så redigeringer,
+   * der sker mens der gemmes, ikke bliver markeret som gemt.
+   */
+  async saveSnapshot(): Promise<{ bytes: Uint8Array; seq: number }> {
     const doc = this.requireDoc();
     const active = document.activeElement;
     if (active instanceof HTMLElement && this.containerEl.contains(active)) active.blur(); // commit free text
-    // pdf.js nulstiller "ændret"-status efter hver saveDocument(). En eksport eller print er ikke
-    // en gemning, så Folios egen status bevares; kun markSaved() gør dokumentet "gemt".
-    const storage = doc.annotationStorage as unknown as ModifiedHooks;
-    const onReset = storage.onResetModified;
-    storage.onResetModified = null;
-    try {
-      return await doc.saveDocument();
-    } finally {
-      if (this.doc === doc) storage.onResetModified = onReset;
-    }
+    doc.annotationStorage.resetModified(); // genaktiverer onSetModified: senere ændringer tæller modSeq op
+    const seq = this.modSeq;
+    return { bytes: await doc.saveDocument(), seq };
   }
-  /** Call only after a successful Save / Save As (never after Export). */
-  markSaved(): void {
-    this.doc?.annotationStorage.resetModified();
-    this.setState({ dirty: false });
+  /** Fuld PDF med noter og formularværdier (svarer til fortryd-tilstanden). Ændrer ikke gem-status. */
+  async saveBytes(): Promise<Uint8Array> {
+    return (await this.saveSnapshot()).bytes;
+  }
+  /** Kaldes kun efter vellykket Gem / Gem som (aldrig efter eksport). */
+  markSaved(seq: number = this.modSeq): void {
+    if (seq === this.modSeq) this.setState({ dirty: false }); // redigeret efter øjebliksbilledet -> stadig ikke gemt
   }
 
   // ---- search ----

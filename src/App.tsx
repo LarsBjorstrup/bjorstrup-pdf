@@ -32,7 +32,7 @@ const SignatureFlow = lazy(() => import("./signature/SignatureFlow"));
 
 type View = "library" | "loading" | "document" | "error";
 type InitialView = Partial<ViewState>;
-interface FileMeta { path: string | null; name: string; size: number; readOnly: boolean }
+interface FileMeta { path: string | null; name: string; size: number; readOnly: boolean; mtimeMs?: number }
 type Pending = { kind: CloseReason } | { kind: "action"; run: () => void };
 interface PasswordPrompt { reason: PasswordReason; name: string; checking: boolean; attempt: number }
 interface AppProps { initialTheme: ThemePreference; initialNight: boolean }
@@ -83,6 +83,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   const [pendingBusy, setPendingBusy] = useState(false);
   const [passwordPrompt, setPasswordPrompt] = useState<PasswordPrompt | null>(null);
   const passwordResolver = useRef<((pw: string | null) => void) | null>(null);
+  const passwordOwner = useRef(0);
   const [signatureOpen, setSignatureOpen] = useState(false);
   const [recent, setRecent] = useState<RecentEntry[]>([]);
   const [printing, setPrinting] = useState<{ done: number; total: number } | null>(null);
@@ -190,10 +191,11 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   );
 
   // ---- password prompt ----
-  const askPassword = (reason: PasswordReason, name: string): Promise<string | null> =>
+  const askPassword = (reason: PasswordReason, name: string, seq: number): Promise<string | null> =>
     new Promise((resolve) => {
       passwordResolver.current?.(null);
       passwordResolver.current = resolve;
+      passwordOwner.current = seq;
       setPasswordPrompt((p) => ({ reason, name, checking: false, attempt: (p?.attempt ?? 0) + 1 }));
     });
   const answerPassword = (pw: string | null): void => {
@@ -202,7 +204,9 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     setPasswordPrompt((p) => (pw !== null && p ? { ...p, checking: true } : null));
     resolve?.(pw);
   };
-  const dropPasswordPrompt = (): void => {
+  /** Med `seq` lukkes prompten kun, hvis den tilhører netop den åbning (review-fund 5). */
+  const dropPasswordPrompt = (seq?: number): void => {
+    if (seq !== undefined && seq !== passwordOwner.current) return;
     passwordResolver.current?.(null);
     passwordResolver.current = null;
     setPasswordPrompt(null);
@@ -212,15 +216,18 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   const recordRecent = useStableCallback(async (meta: FileMeta, signal: AbortSignal) => {
     const c = ctrlRef.current;
     if (!meta.path || !c?.pdfDocument) return;
+    const doc = c.pdfDocument;
     const prev = await getRecentEntry(meta.path);
+    if (signal.aborted || c.pdfDocument !== doc) return; // review-fund 10
     const v = c.getViewState();
     await putRecent({
       path: meta.path, name: meta.name, lastOpened: Date.now(), page: v.page, scale: v.scale, rotation: v.rotation,
-      spread: v.spread, thumbnail: prev?.thumbnail ?? null, size: meta.size,
+      spread: v.spread, thumbnail: c.encrypted ? null : prev?.thumbnail ?? null, size: meta.size,
     });
     void refreshRecent();
     await delay(800); // let the visible pages render first
-    if (signal.aborted) return;
+    // Review-fund 3: ingen miniature (klartekst) af adgangskodebeskyttede dokumenter.
+    if (signal.aborted || c.encrypted) return;
     try {
       const canvas = await c.renderThumbnail(1, 180, signal);
       const thumbnail = canvasToThumbnail(canvas);
@@ -244,9 +251,9 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     setSignatureOpen(false);
     setSearchOpen(false);
     try {
-      await c.open(loaded.bytes, { signal: ac.signal, initialView: initial ?? undefined, requestPassword: (r) => askPassword(r, loaded.name) });
+      await c.open(loaded.bytes, { signal: ac.signal, initialView: initial ?? undefined, requestPassword: (r) => askPassword(r, loaded.name, seq) });
     } catch (err) {
-      dropPasswordPrompt();
+      dropPasswordPrompt(seq);
       if (seq !== openSeq.current || isAbortError(err)) return false;
       if (err instanceof PasswordCancelledError) {
         setView("library");
@@ -256,11 +263,12 @@ export default function App({ initialTheme, initialNight }: AppProps) {
       }
       setOpenError(openErrorText(err, loaded.name));
       setView("error");
+      void flushSession(false); // review-fund 9: forsøg ikke at genåbne en fil, der fejler
       return false;
     }
-    setPasswordPrompt(null);
+    dropPasswordPrompt(seq);
     if (seq !== openSeq.current) return false;
-    const meta: FileMeta = { path: loaded.path, name: loaded.name, size: loaded.size, readOnly: loaded.readOnly };
+    const meta: FileMeta = { path: loaded.path, name: loaded.name, size: loaded.size, readOnly: loaded.readOnly, mtimeMs: loaded.mtimeMs };
     setFileMeta(meta);
     const v = c.getViewState();
     setSpread(v.spread);
@@ -293,6 +301,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
       } catch (err) {
         if (seq !== openSeq.current) return false;
         notify(openErrorText(err, displayName), "error");
+        if (!ctrlRef.current?.pdfDocument) void flushSession(false);
         setView(previous);
         return false;
       }
@@ -327,7 +336,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
 
   /** Runs `run` now, or after the unsaved-changes dialog was resolved. */
   const guard = useStableCallback((run: () => void) => {
-    if (ctrlRef.current?.isDirty()) setPending({ kind: "action", run });
+    if (ctrlRef.current?.isDirty()) setPending((p) => p ?? { kind: "action", run });
     else run();
   });
 
@@ -380,7 +389,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   }, [controller, platform, openPath]);
 
   useEffect(() => platform.onOpenPath((path) => guard(() => void openPath(path))), [platform, guard, openPath]);
-  useEffect(() => platform.onCloseRequested((reason) => setPending({ kind: reason })), [platform]);
+  useEffect(() => platform.onCloseRequested((reason) => setPending((p) => (p && p.kind !== "action" ? p : { kind: reason }))), [platform]);
 
   // ---- drag and drop anywhere in the window ----
   useEffect(() => {
@@ -428,9 +437,9 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   }, [platform, guard, openFrom, notify]);
 
   // ---- save / save as / export ----
-  const getBytes = async (): Promise<Uint8Array | null> => {
+  const getSnapshot = async (): Promise<{ bytes: Uint8Array; seq: number } | null> => {
     try {
-      return (await ctrlRef.current?.saveBytes()) ?? null;
+      return (await ctrlRef.current?.saveSnapshot()) ?? null;
     } catch (err) {
       notify(`The document could not be prepared for saving${err instanceof Error ? `: ${err.message}` : "."}`, "error");
       return null;
@@ -444,59 +453,62 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   };
   const failed = (r: SaveResult): r is Extract<SaveResult, { ok: false }> => !r.ok;
 
-  const adoptSavedAs = useStableCallback((path: string) => {
+  const adoptSavedAs = useStableCallback((path: string, mtimeMs?: number) => {
     const meta = fileRef.current;
     if (!meta) return;
-    const next: FileMeta = { ...meta, path, name: basename(path), readOnly: false };
+    const next: FileMeta = { ...meta, path, name: basename(path), readOnly: false, mtimeMs };
     setFileMeta(next);
     void recordRecent(next, openAbort.current?.signal ?? new AbortController().signal);
     void flushSession(true);
   });
 
-  const saveAs = useStableCallback(async (): Promise<boolean> => {
+  const saveAsInner = useStableCallback(async (): Promise<boolean> => {
     const c = ctrlRef.current;
     const meta = fileRef.current;
     if (!c?.pdfDocument || !meta) return false;
-    const bytes = await getBytes();
-    if (!bytes) return false;
+    const snap = await getSnapshot();
+    if (!snap) return false;
+    const bytes = snap.bytes;
     const result = await platform.saveAs(bytes, meta.name, meta.path);
     if (!result) return false;
     if (failed(result)) {
       notify(saveErrorText(result), "error");
       return false;
     }
-    c.markSaved();
-    if (platform.isDesktop) adoptSavedAs(result.path);
+    c.markSaved(snap.seq);
+    if (platform.isDesktop) adoptSavedAs(result.path, result.mtimeMs);
     notify(platform.isDesktop ? `Saved as ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
     reportProtection(bytes);
     return true;
   });
 
-  const save = useStableCallback(async (): Promise<boolean> => {
+  const saveInner = useStableCallback(async (): Promise<boolean> => {
     const c = ctrlRef.current;
     const meta = fileRef.current;
     if (!c?.pdfDocument || !meta) return false;
     if (!meta.path || meta.readOnly) {
       if (meta.path) notify("This file is read-only. Choose where to save a copy.", "info");
-      return saveAs();
+      return saveAsInner();
     }
-    const bytes = await getBytes();
-    if (!bytes) return false;
-    const result = await platform.save(meta.path, bytes, meta.name);
+    const snap = await getSnapshot();
+    if (!snap) return false;
+    const bytes = snap.bytes;
+    const result = await platform.save(meta.path, bytes, meta.name, meta.mtimeMs);
     if (failed(result)) {
       notify(saveErrorText(result), "error");
       return false;
     }
-    c.markSaved();
+    c.markSaved(snap.seq);
+    if (result.mtimeMs !== undefined) setFileMeta({ ...meta, mtimeMs: result.mtimeMs });
     notify(`Saved ${meta.name}`, "success");
     reportProtection(bytes);
     return true;
   });
 
-  const exportCopy = useStableCallback(async () => {
+  const exportCopyInner = useStableCallback(async () => {
     const meta = fileRef.current;
     if (!ctrlRef.current?.pdfDocument || !meta) return;
-    const bytes = await getBytes();
+    const bytes = (await getSnapshot())?.bytes;
     if (!bytes) return;
     const result = await platform.exportCopy(bytes, `${stem(meta.name)} (copy).pdf`, meta.path);
     if (!result) return;
@@ -507,6 +519,21 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     notify(platform.isDesktop ? `Exported a copy to ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
     reportProtection(bytes);
   });
+
+  // Review-fund 1: kun én gem/gem som/eksport ad gangen (ingen samtidige skrivninger til samme fil).
+  const busyWrite = useRef(false);
+  const singleFlight = <T,>(fn: () => Promise<T>, fallback: T) => async (): Promise<T> => {
+    if (busyWrite.current) return fallback;
+    busyWrite.current = true;
+    try {
+      return await fn();
+    } finally {
+      busyWrite.current = false;
+    }
+  };
+  const saveAs = useStableCallback(singleFlight(() => saveAsInner(), false));
+  const save = useStableCallback(singleFlight(() => saveInner(), false));
+  const exportCopy = useStableCallback(singleFlight(() => exportCopyInner(), undefined));
 
   // ---- unsaved-changes dialog (close, restart-to-update, switching documents) ----
   const resolvePending = useStableCallback(async (choice: "save" | "discard" | "cancel") => {

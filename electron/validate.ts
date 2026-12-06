@@ -33,7 +33,7 @@ export function isTrustedUrl(url: string | null | undefined, trust: TrustConfig)
   return `${parsed.protocol}//${parsed.host}` === trust.appOrigin;
 }
 
-const LOCAL_PROTOCOLS = new Set(["app:", "file:", "devtools:", "data:", "blob:"]);
+const LOCAL_PROTOCOLS = new Set(["app:", "devtools:", "data:", "blob:"]);
 
 /** Renderer network filter: only local schemes and the dev server are reachable. */
 export function isAllowedRequestUrl(url: string, devServerUrl: string | null): boolean {
@@ -131,7 +131,9 @@ export function validateSaveRequest(value: unknown, platform: string = process.p
   if (!filePath || (mode !== "save" && mode !== "saveAs" && mode !== "export")) return null;
   const bytes = toBytes(value.bytes);
   if (!bytes || bytes.byteLength < 8 || bytes.byteLength > MAX_PDF_BYTES || !looksLikePdf(bytes)) return null;
-  return { path: filePath, bytes, mode };
+  const m = value.expectedMtimeMs;
+  if (m !== undefined && (typeof m !== "number" || !Number.isFinite(m) || mode !== "save")) return null;
+  return m === undefined ? { path: filePath, bytes, mode } : { path: filePath, bytes, mode, expectedMtimeMs: m };
 }
 
 const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;

@@ -169,7 +169,8 @@ export async function getSavedSignature(): Promise<SavedSignature | null> {
 }
 
 export async function saveSignature(sig: SavedSignature): Promise<void> {
-  await run("signature", "readwrite", (s) => s.put(sig, "saved"));
+  const key = await run("signature", "readwrite", (s) => s.put(sig, "saved"));
+  if (key === undefined) throw new Error("The signature could not be stored."); // review-fund 12
 }
 
 export async function forgetSignature(): Promise<void> {

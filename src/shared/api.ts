@@ -83,9 +83,11 @@ export interface SaveRequest {
   /** Complete PDF bytes (must start with a %PDF- header). */
   bytes: Uint8Array;
   mode: SaveMode;
+  /** Kun ved "save": filens ændringstid ved åbning. Er filen ændret af et andet program siden, afvises gemningen ("conflict"). */
+  expectedMtimeMs?: number;
 }
-export type SaveErrorCode = "readonly" | "locked" | "io" | "invalid";
-export type SaveResult = { ok: true; path: string } | { ok: false; error: SaveErrorCode; message: string };
+export type SaveErrorCode = "readonly" | "locked" | "io" | "invalid" | "conflict";
+export type SaveResult = { ok: true; path: string; mtimeMs?: number } | { ok: false; error: SaveErrorCode; message: string };
 
 export type SaveDialogKind = "saveAs" | "export";
 export interface SaveDialogRequest {

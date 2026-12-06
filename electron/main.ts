@@ -32,6 +32,9 @@ if (process.env.FOLIO_FAKE_CAMERA === "1") app.commandLine.appendSwitch("use-fak
 registerAppScheme();
 
 const isTest = process.env.FOLIO_TEST === "1";
+/** Stier, som brugeren har valgt i gem-dialogen (review-fund 7). Bruges én gang. */
+const dialogGrants = new Set<string>();
+const grantKey = (p: string): string => (process.platform === "win32" ? p.toLowerCase() : p);
 const MIN_SIZE = { width: 640, height: 420 };
 const TITLE_BAR_HEIGHT = 36;
 const BOUNDS_DEBOUNCE_MS = 400;
@@ -288,7 +291,11 @@ function registerIpc(up: UpdaterService): void {
   handle(IPC.saveFile, async (raw): Promise<SaveResult> => {
     const request = validateSaveRequest(raw);
     if (!request) return { ok: false, error: "invalid", message: "The document could not be saved because the data was invalid." };
-    return savePdf(request.path, request.bytes);
+    // Review-fund 7: Gem som/Eksport må kun skrive til en sti, brugeren har valgt i dialogen.
+    if (!isTest && request.mode !== "save" && !dialogGrants.delete(grantKey(request.path))) {
+      return { ok: false, error: "invalid", message: "Choose the destination in the save dialog." };
+    }
+    return savePdf(request.path, request.bytes, request.expectedMtimeMs);
   });
 
   handle(IPC.saveDialog, async (raw): Promise<PathResult | null> => {
@@ -297,6 +304,7 @@ function registerIpc(up: UpdaterService): void {
     const testPath = isTest ? process.env.FOLIO_TEST_SAVE_PATH : undefined;
     if (testPath) {
       const valid = validatePdfPath(testPath);
+      if (valid) dialogGrants.add(grantKey(valid));
       return valid ? { path: valid } : null;
     }
     const options: SaveDialogOptions = {
@@ -308,8 +316,18 @@ function registerIpc(up: UpdaterService): void {
     const win = liveWindow();
     const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
     if (result.canceled || !result.filePath) return null;
-    const chosen = /\.pdf$/i.test(result.filePath) ? result.filePath : `${result.filePath}.pdf`;
+    let chosen = result.filePath;
+    if (!/\.pdf$/i.test(chosen)) {
+      // Review-fund 6: ".pdf" tilføjes efter dialogens overskrivningsadvarsel, så spørg igen selv.
+      chosen = `${chosen}.pdf`;
+      if (existsSync(chosen)) {
+        const box = { type: "warning" as const, buttons: ["Replace", "Cancel"], defaultId: 1, cancelId: 1, message: `${path.basename(chosen)} already exists. Replace it?` };
+        const { response } = win ? await dialog.showMessageBox(win, box) : await dialog.showMessageBox(box);
+        if (response !== 0) return null;
+      }
+    }
     const valid = validatePdfPath(chosen);
+    if (valid) dialogGrants.add(grantKey(valid));
     return valid ? { path: valid } : null;
   });
 

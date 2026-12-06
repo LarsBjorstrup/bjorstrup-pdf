@@ -72,10 +72,10 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
   if (!isTest) return () => undefined;
 
   const write = async (path: string, mode: "export" | "saveAs"): Promise<TestWriteOutcome> => {
-    const bytes = await c.saveBytes();
+    const { bytes, seq } = await c.saveSnapshot();
     const result = await platform.writeTo(path, bytes, mode);
     if (result.ok && mode === "saveAs") {
-      c.markSaved();
+      c.markSaved(seq);
       actions.adoptSavedAs(result.path);
     }
     return { result, outputProtected: c.encrypted ? await requiresPassword(bytes) : null };

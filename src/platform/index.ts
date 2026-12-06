@@ -22,6 +22,8 @@ export interface LoadedFile {
   size: number;
   /** Save falls back to Save As when true (always true in the browser). */
   readOnly: boolean;
+  /** Filens ændringstid ved indlæsning (bruges til at opdage ændringer fra andre programmer). */
+  mtimeMs?: number;
 }
 
 export class FileOpenError extends Error {
@@ -47,7 +49,7 @@ export interface Platform {
   /** Dropped File: read via its local path on desktop, in memory in the browser. */
   readDroppedFile(file: File): Promise<LoadedFile>;
   /** Explicit Save over `path` (temp file + rename on desktop; download in browser). */
-  save(path: string | null, bytes: Uint8Array, name: string): Promise<SaveResult>;
+  save(path: string | null, bytes: Uint8Array, name: string, expectedMtimeMs?: number): Promise<SaveResult>;
   /** null = user cancelled the dialog. */
   saveAs(bytes: Uint8Array, defaultName: string, currentPath: string | null): Promise<SaveResult | null>;
   exportCopy(bytes: Uint8Array, defaultName: string, currentPath: string | null): Promise<SaveResult | null>;
@@ -87,7 +89,7 @@ function createElectronPlatform(api: FolioApi): Platform {
   const readPath = async (path: string): Promise<LoadedFile> => {
     const r = await api.readFile(path);
     if (!r.ok) throw new FileOpenError(r.error, r.message);
-    return { path: r.path, name: r.name, bytes: r.bytes, size: r.size, readOnly: r.readOnly };
+    return { path: r.path, name: r.name, bytes: r.bytes, size: r.size, readOnly: r.readOnly, mtimeMs: r.mtimeMs };
   };
   const writeTo = (path: string, bytes: Uint8Array, mode: SaveMode): Promise<SaveResult> => api.saveFile({ path, bytes, mode });
   const withDialog = async (kind: "saveAs" | "export", bytes: Uint8Array, defaultName: string, currentPath: string | null) => {
@@ -111,9 +113,9 @@ function createElectronPlatform(api: FolioApi): Platform {
       const bytes = new Uint8Array(await file.arrayBuffer());
       return { path: null, name: file.name, bytes, size: bytes.byteLength, readOnly: true };
     },
-    save: (path, bytes) =>
+    save: (path, bytes, _name, expectedMtimeMs) =>
       path
-        ? writeTo(path, bytes, "save")
+        ? api.saveFile(expectedMtimeMs === undefined ? { path, bytes, mode: "save" } : { path, bytes, mode: "save", expectedMtimeMs })
         : Promise.resolve({ ok: false, error: "invalid", message: "This document has no file location. Use Save As." }),
     saveAs: (bytes, name, current) => withDialog("saveAs", bytes, name, current),
     exportCopy: (bytes, name, current) => withDialog("export", bytes, name, current),
