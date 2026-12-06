@@ -7,16 +7,6 @@ export type QuarterTurn = 0 | 90 | 180 | 270;
 export interface ProcessOptions {
   /** Separate ink from paper (imported images and photos). Drawn signatures already carry alpha. */
   removeBackground: boolean;
-  /** 0..255 luminance; brighter pixels become transparent.<<<FILE src/signature/process.ts>>>
-// DOM bridge between canvases/images and the pure signature image operations.
-import { applyContrast, autoTrim, flipHorizontal, removeBackground, rotate90 } from "../lib/signatureImage";
-import type { ImageLike } from "../lib/signatureImage";
-
-export type QuarterTurn = 0 | 90 | 180 | 270;
-
-export interface ProcessOptions {
-  /** Separate ink from paper (imported images and photos). Drawn signatures already carry alpha. */
-  removeBackground: boolean;
   /** 0..255 luminance; brighter pixels become transparent. */
   threshold: number;
   /** -100..100. */

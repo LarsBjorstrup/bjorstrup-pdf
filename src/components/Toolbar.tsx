@@ -1,0 +1,244 @@
+import { useEffect, useState } from "react";
+import type { ThemePreference, ToolName } from "../shared/api";
+import { HIGHLIGHT_COLORS } from "../viewer/ViewerController";
+import type { ToolParams } from "../viewer/ViewerController";
+import { Icon, IconButton } from "./Icon";
+import type { IconName } from "./Icon";
+import { Popover } from "./Popover";
+
+export interface ToolbarActions {
+  open(): void;
+  save(): void;
+  saveAs(): void;
+  exportCopy(): void;
+  print(): void;
+  library(): void;
+  toggleSidebar(): void;
+  goToPage(page: number): void;
+  previousPage(): void;
+  nextPage(): void;
+  zoomIn(): void;
+  zoomOut(): void;
+  setScale(value: string): void;
+  rotate(): void;
+  toggleSpread(): void;
+  tool(name: ToolName): void;
+  param<K extends keyof ToolParams>(key: K, value: ToolParams[K]): void;
+  undo(): void;
+  redo(): void;
+  toggleSearch(): void;
+  toggleNight(): void;
+  cycleTheme(): void;
+  toggleFullscreen(): void;
+  info(): void;
+  shortcuts(): void;
+  about(): void;
+}
+
+export interface ToolbarProps {
+  enabled: boolean;
+  page: number;
+  pageCount: number;
+  scale: number;
+  preset: string | null;
+  spread: boolean;
+  sidebarOpen: boolean;
+  searchOpen: boolean;
+  tool: ToolName;
+  params: ToolParams;
+  canUndo: boolean;
+  canRedo: boolean;
+  dirty: boolean;
+  night: boolean;
+  theme: ThemePreference;
+  fullscreen: boolean;
+  printing: boolean;
+  actions: ToolbarActions;
+}
+
+const PEN_COLORS = [
+  { name: "Ink black", value: "#1F1D1A" },
+  { name: "Forest", value: "#2F6F5E" },
+  { name: "Blue", value: "#2B59C3" },
+  { name: "Red", value: "#C0392B" },
+  { name: "Orange", value: "#E67E22" },
+] as const;
+const TEXT_SIZES = [8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48];
+const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+const PRESET_LABELS: Record<string, string> = { "page-width": "Fit width", "page-fit": "Fit page", auto: "Automatic" };
+const THEME_INFO: Record<ThemePreference, { icon: IconName; label: string; next: string }> = {
+  light: { icon: "sun", label: "Light", next: "dark" },
+  dark: { icon: "moon", label: "Dark", next: "system" },
+  system: { icon: "contrast", label: "System", next: "light" },
+};
+
+function Swatches({ colors, value, onChange }: { colors: ReadonlyArray<{ name: string; value: string }>; value: string; onChange(v: string): void }) {
+  return (
+    <div className="swatches" role="group" aria-label="Color">
+      {colors.map((c) => (
+        <button key={c.value} type="button" className={`swatch${c.value.toLowerCase() === value.toLowerCase() ? " is-active" : ""}`}
+          style={{ background: c.value }} aria-label={c.name} title={c.name} aria-pressed={c.value.toLowerCase() === value.toLowerCase()}
+          onClick={() => onChange(c.value)} />
+      ))}
+    </div>
+  );
+}
+
+function PageInput({ page, count, enabled, onGo }: { page: number; count: number; enabled: boolean; onGo(n: number): void }) {
+  const [text, setText] = useState(String(page || ""));
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!editing) setText(page ? String(page) : "");
+  }, [page, editing]);
+  const commit = (): void => {
+    const n = Number.parseInt(text, 10);
+    if (Number.isFinite(n) && n >= 1 && n <= count) onGo(n);
+    else setText(String(page));
+    setEditing(false);
+  };
+  return (
+    <div className="page-input">
+      <input type="text" inputMode="numeric" aria-label="Page number" title="Page number" value={text} disabled={!enabled}
+        onFocus={(e) => { setEditing(true); e.currentTarget.select(); }}
+        onChange={(e) => setText(e.currentTarget.value.replace(/[^\d]/g, ""))}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          else if (e.key === "Escape") { setText(String(page)); setEditing(false); e.currentTarget.blur(); }
+        }} />
+      <span className="page-count" aria-label={`of ${count} pages`}>/ {count || "–"}</span>
+    </div>
+  );
+}
+
+export function Toolbar(p: ToolbarProps) {
+  const a = p.actions;
+  const on = p.enabled;
+  const pct = `${Math.round(p.scale * 100)}%`;
+  const zoomValue = p.preset ?? (ZOOM_STEPS.includes(p.scale) ? String(p.scale) : "custom");
+  const theme = THEME_INFO[p.theme];
+  const toolButton = (name: ToolName, icon: IconName, label: string, key: string) => (
+    <IconButton icon={icon} label={label} shortcut={key} active={p.tool === name} disabled={!on}
+      onClick={() => a.tool(p.tool === name && name !== "select" ? "select" : name)} />
+  );
+
+  return (
+    <div className="toolbar" role="toolbar" aria-label="Document toolbar">
+      <div className="tb-group">
+        <IconButton icon="library" label="Library" onClick={a.library} />
+        <IconButton icon="folder" label="Open" shortcut="Ctrl+O" onClick={a.open} />
+        <IconButton icon="save" label={p.dirty ? "Save (unsaved changes)" : "Save"} shortcut="Ctrl+S" disabled={!on} onClick={a.save}
+          className={p.dirty ? "has-changes" : ""} />
+        <IconButton icon="sidebar" label="Thumbnails" shortcut="Ctrl+B" active={p.sidebarOpen} disabled={!on} onClick={a.toggleSidebar} />
+      </div>
+      <span className="tb-divider" />
+      <div className="tb-group">
+        <IconButton icon="chevronLeft" label="Previous page" shortcut="PageUp" className="tb-wide" disabled={!on || p.page <= 1} onClick={a.previousPage} />
+        <PageInput page={p.page} count={p.pageCount} enabled={on} onGo={a.goToPage} />
+        <IconButton icon="chevronRight" label="Next page" shortcut="PageDown" className="tb-wide" disabled={!on || p.page >= p.pageCount} onClick={a.nextPage} />
+      </div>
+      <span className="tb-divider tb-wide" />
+      <div className="tb-group">
+        <IconButton icon="minus" label="Zoom out" shortcut="Ctrl+-" disabled={!on} onClick={a.zoomOut} />
+        <select className="zoom-select" aria-label="Zoom" title={`Zoom ${pct}`} value={zoomValue} disabled={!on}
+          onChange={(e) => a.setScale(e.currentTarget.value)}>
+          <option value="custom" hidden>{pct}</option>
+          {Object.entries(PRESET_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>{p.preset === value ? `${label} · ${pct}` : label}</option>
+          ))}
+          {ZOOM_STEPS.map((s) => <option key={s} value={String(s)}>{Math.round(s * 100)}%</option>)}
+        </select>
+        <IconButton icon="plus" label="Zoom in" shortcut="Ctrl+=" disabled={!on} onClick={a.zoomIn} />
+        <IconButton icon="rotate" label="Rotate clockwise" shortcut="R" className="tb-secondary" disabled={!on} onClick={a.rotate} />
+        <IconButton icon="spread" label="Two-page spread" active={p.spread} className="tb-secondary" disabled={!on} onClick={a.toggleSpread} />
+      </div>
+      <span className="tb-spacer" />
+      <div className="tb-group tools" aria-label="Annotation tools" role="group">
+        {toolButton("select", "cursor", "Select", "V")}
+        <div className="tool-split">
+          {toolButton("highlight", "highlight", "Highlight", "H")}
+          <Popover label="Highlight color" disabled={!on}>
+            {() => (
+              <div className="tool-options">
+                <span className="opt-label">Highlight color</span>
+                <Swatches colors={HIGHLIGHT_COLORS} value={p.params.highlightColor} onChange={(v) => a.param("highlightColor", v)} />
+              </div>
+            )}
+          </Popover>
+        </div>
+        <div className="tool-split">
+          {toolButton("draw", "pen", "Draw", "D")}
+          <Popover label="Drawing options" disabled={!on}>
+            {() => (
+              <div className="tool-options">
+                <span className="opt-label">Color</span>
+                <Swatches colors={PEN_COLORS} value={p.params.inkColor} onChange={(v) => a.param("inkColor", v)} />
+                <label className="opt-label" htmlFor="ink-thickness">Thickness · {p.params.inkThickness} pt</label>
+                <input id="ink-thickness" type="range" min={1} max={20} value={p.params.inkThickness}
+                  onChange={(e) => a.param("inkThickness", Number(e.currentTarget.value))} />
+              </div>
+            )}
+          </Popover>
+        </div>
+        <div className="tool-split">
+          {toolButton("text", "text", "Text", "T")}
+          <Popover label="Text options" disabled={!on}>
+            {() => (
+              <div className="tool-options">
+                <span className="opt-label">Color</span>
+                <Swatches colors={PEN_COLORS} value={p.params.textColor} onChange={(v) => a.param("textColor", v)} />
+                <label className="opt-label" htmlFor="text-size">Size</label>
+                <select id="text-size" value={p.params.textSize} onChange={(e) => a.param("textSize", Number(e.currentTarget.value))}>
+                  {TEXT_SIZES.map((s) => <option key={s} value={s}>{s} pt</option>)}
+                </select>
+              </div>
+            )}
+          </Popover>
+        </div>
+        {toolButton("signature", "sign", "Sign", "G")}
+      </div>
+      <span className="tb-divider" />
+      <div className="tb-group">
+        <IconButton icon="undo" label="Undo" shortcut="Ctrl+Z" disabled={!on || !p.canUndo} onClick={a.undo} />
+        <IconButton icon="redo" label="Redo" shortcut="Ctrl+Y" disabled={!on || !p.canRedo} onClick={a.redo} />
+        <IconButton icon="search" label="Search" shortcut="Ctrl+F" active={p.searchOpen} disabled={!on} onClick={a.toggleSearch} />
+      </div>
+      <span className="tb-divider tb-secondary" />
+      <div className="tb-group tb-secondary">
+        <IconButton icon="moon" label="Night reading" shortcut="N" active={p.night} onClick={a.toggleNight} />
+        <IconButton icon={theme.icon} label={`Theme: ${theme.label} (switch to ${theme.next})`} onClick={a.cycleTheme} />
+        <IconButton icon="expand" label={p.fullscreen ? "Exit fullscreen" : "Fullscreen"} shortcut="F11" active={p.fullscreen} onClick={a.toggleFullscreen} />
+        <IconButton icon="print" label="Print" shortcut="Ctrl+P" disabled={!on || p.printing} onClick={a.print} />
+      </div>
+      <Popover label="More" icon="more" role="menu" align="right">
+        {(close) => {
+          const item = (label: string, icon: IconName, fn: () => void, opts: { shortcut?: string; disabled?: boolean; narrow?: boolean } = {}) => (
+            <button type="button" role="menuitem" className={`menu-item${opts.narrow ? " menu-narrow" : ""}`} disabled={opts.disabled}
+              onClick={() => { close(); fn(); }}>
+              <Icon name={icon} size={16} />
+              <span>{label}</span>
+              {opts.shortcut && <kbd>{opts.shortcut}</kbd>}
+            </button>
+          );
+          return (
+            <>
+              {item("Save as…", "save", a.saveAs, { shortcut: "Ctrl+Shift+S", disabled: !on })}
+              {item("Export a copy…", "export", a.exportCopy, { shortcut: "Ctrl+E", disabled: !on })}
+              {item("Print…", "print", a.print, { shortcut: "Ctrl+P", disabled: !on || p.printing, narrow: true })}
+              <div className="menu-sep menu-narrow" role="separator" />
+              {item("Rotate clockwise", "rotate", a.rotate, { shortcut: "R", disabled: !on, narrow: true })}
+              {item(p.spread ? "Single pages" : "Two-page spread", "spread", a.toggleSpread, { disabled: !on, narrow: true })}
+              {item(p.night ? "Turn off night reading" : "Night reading", "moon", a.toggleNight, { shortcut: "N", narrow: true })}
+              {item(`Theme: ${theme.label}`, theme.icon, a.cycleTheme, { narrow: true })}
+              {item(p.fullscreen ? "Exit fullscreen" : "Fullscreen", "expand", a.toggleFullscreen, { shortcut: "F11", narrow: true })}
+              <div className="menu-sep" role="separator" />
+              {item("Document information", "info", a.info, { disabled: !on })}
+              {item("Keyboard shortcuts", "keyboard", a.shortcuts, { shortcut: "?" })}
+              {item("About Folio", "file", a.about)}
+            </>
+          );
+        }}
+      </Popover>
+    </div>
+  );
+}

@@ -1,0 +1,792 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { AboutDialog } from "./components/dialogs/AboutDialog";
+import { DocInfoDialog } from "./components/dialogs/DocInfoDialog";
+import { PasswordDialog } from "./components/dialogs/PasswordDialog";
+import { ShortcutsDialog } from "./components/dialogs/ShortcutsDialog";
+import { UnsavedDialog } from "./components/dialogs/UnsavedDialog";
+import { Library } from "./components/Library";
+import { SearchPanel } from "./components/SearchPanel";
+import { Sidebar } from "./components/Sidebar";
+import { TitleBar } from "./components/TitleBar";
+import { Toasts } from "./components/Toasts";
+import { Toolbar } from "./components/Toolbar";
+import type { ToolbarActions } from "./components/Toolbar";
+import { useShortcuts } from "./hooks/useShortcuts";
+import { useStableCallback } from "./hooks/useStableCallback";
+import { useToasts } from "./hooks/useToasts";
+import { getRecent, getRecentEntry, getSession, patchSession, putRecent, removeRecent, saveSession, setPref, updateRecent } from "./lib/db";
+import type { RecentEntry } from "./lib/db";
+import { basename, canvasToThumbnail, openErrorText, saveErrorText, stem } from "./lib/format";
+import { decideStartup, samePath, sanitizeScale, sanitizeSession } from "./lib/session";
+import { applyTheme, resolveTheme, useSystemDark } from "./lib/theme";
+import { getPlatform } from "./platform";
+import type { LoadedFile } from "./platform";
+import { printDocument } from "./print/printDocument";
+import type { CloseReason, SaveResult, ThemePreference, ToolName } from "./shared/api";
+import type { SignatureHost } from "./signature/types";
+import { installTestHooks } from "./testHooks";
+import { PasswordCancelledError, ViewerController, isAbortError, requiresPassword } from "./viewer/ViewerController";
+import type { EditorState, PasswordReason, ToolParams, ViewState } from "./viewer/ViewerController";
+
+const SignatureFlow = lazy(() => import("./signature/SignatureFlow"));
+
+type View = "library" | "loading" | "document" | "error";
+type InitialView = Partial<ViewState>;
+interface FileMeta { path: string | null; name: string; size: number; readOnly: boolean }
+type Pending = { kind: CloseReason } | { kind: "action"; run: () => void };
+interface PasswordPrompt { reason: PasswordReason; name: string; checking: boolean; attempt: number }
+interface AppProps { initialTheme: ThemePreference; initialNight: boolean }
+
+const THEME_ORDER: ThemePreference[] = ["light", "dark", "system"];
+const EMPTY_EDITOR: EditorState = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
+
+function viewFromEntry(e: RecentEntry): InitialView {
+  return { page: e.page, scale: sanitizeScale(e.scale), rotation: e.rotation, spread: e.spread };
+}
+function isPdfFile(f: File): boolean {
+  return f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+}
+const delay = (ms: number): Promise<void> => new Promise((r) => window.setTimeout(r, ms));
+
+export default function App({ initialTheme, initialNight }: AppProps) {
+  const platform = useMemo(() => getPlatform(), []);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const viewerRef = useRef<HTMLDivElement>(null);
+  const ctrlRef = useRef<ViewerController | null>(null);
+  const [controller, setController] = useState<ViewerController | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [view, setView] = useState<View>("loading");
+  const [file, setFile] = useState<FileMeta | null>(null);
+  const fileRef = useRef<FileMeta | null>(null);
+  const [loadingName, setLoadingName] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  const [pageCount, setPageCount] = useState(0);
+  const [scale, setScale] = useState(1);
+  const [preset, setPreset] = useState<string | null>("page-width");
+  const [rotation, setRotation] = useState(0);
+  const [spread, setSpread] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const sidebarRef = useRef(true);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchFocus, setSearchFocus] = useState(0);
+  const searchInfo = useRef({ query: "", results: 0 });
+  const [editor, setEditor] = useState<EditorState>(EMPTY_EDITOR);
+  const [params, setParams] = useState<ToolParams | null>(null);
+  const [themePref, setThemePref] = useState(initialTheme);
+  const systemDark = useSystemDark();
+  const theme = resolveTheme(themePref, systemDark);
+  const [night, setNight] = useState(initialNight);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [pendingBusy, setPendingBusy] = useState(false);
+  const [passwordPrompt, setPasswordPrompt] = useState<PasswordPrompt | null>(null);
+  const passwordResolver = useRef<((pw: string | null) => void) | null>(null);
+  const [signatureOpen, setSignatureOpen] = useState(false);
+  const [recent, setRecent] = useState<RecentEntry[]>([]);
+  const [printing, setPrinting] = useState<{ done: number; total: number } | null>(null);
+  const printAbort = useRef<AbortController | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [docId, setDocId] = useState(0);
+  const openSeq = useRef(0);
+  const openAbort = useRef<AbortController | null>(null);
+  const explicitOpen = useRef(false);
+  const sessionTimer = useRef(0);
+  const updateNotified = useRef(false);
+  const { toasts, notify, dismiss, lastToast } = useToasts();
+
+  const docOpen = view === "document";
+  const chrome = docOpen || (view === "loading" && !booting);
+
+  const setFileMeta = (meta: FileMeta | null): void => {
+    fileRef.current = meta;
+    setFile(meta);
+  };
+  const setSidebar = (open: boolean): void => {
+    sidebarRef.current = open;
+    setSidebarOpen(open);
+  };
+  const refreshRecent = useStableCallback(async () => setRecent(await getRecent()));
+
+  // ---- session persistence (debounced; never blocks interaction) ----
+  const flushSession = useStableCallback(async (documentOpen: boolean): Promise<void> => {
+    window.clearTimeout(sessionTimer.current);
+    sessionTimer.current = 0;
+    const c = ctrlRef.current;
+    const meta = fileRef.current;
+    if (!c?.pdfDocument || !meta?.path) {
+      await patchSession(documentOpen ? { sidebarOpen: sidebarRef.current } : { sidebarOpen: sidebarRef.current, documentOpen: false });
+      return;
+    }
+    const v = c.getViewState();
+    await saveSession({
+      path: meta.path, page: v.page, scale: v.scale, rotation: v.rotation, scrollTop: v.scrollTop, scrollLeft: v.scrollLeft,
+      sidebarOpen: sidebarRef.current, spread: v.spread, documentOpen,
+    });
+    await updateRecent(meta.path, { page: v.page, scale: v.scale, rotation: v.rotation, spread: v.spread });
+  });
+  const scheduleSession = useStableCallback(() => {
+    window.clearTimeout(sessionTimer.current);
+    sessionTimer.current = window.setTimeout(() => void flushSession(true), 500);
+  });
+
+  // ---- controller lifetime ----
+  useEffect(() => {
+    const container = containerRef.current;
+    const viewerEl = viewerRef.current;
+    if (!container || !viewerEl) return undefined;
+    const c = new ViewerController(container, viewerEl);
+    ctrlRef.current = c;
+    setController(c);
+    setParams(c.toolParams);
+    const offs = [
+      c.events.on("pagechange", (e) => {
+        setPage(e.page);
+        setPageCount(e.total);
+      }),
+      c.events.on("scalechange", (e) => {
+        setScale(e.scale);
+        setPreset(e.preset);
+      }),
+      c.events.on("rotationchange", (e) => setRotation(e.rotation)),
+      c.events.on("statechange", setEditor),
+      c.events.on("viewarea", () => scheduleSession()),
+      c.events.on("documentchange", (e) => {
+        setDocId((n) => n + 1);
+        setPageCount(e.doc ? e.doc.numPages : 0);
+        if (!e.doc) setPage(0);
+      }),
+    ];
+    return () => {
+      offs.forEach((off) => off());
+      window.clearTimeout(sessionTimer.current);
+      ctrlRef.current = null;
+      void c.destroy();
+    };
+  }, [scheduleSession]);
+
+  useEffect(() => platform.setDirty(editor.dirty), [platform, editor.dirty]);
+  useEffect(() => controller?.setNightReading(night), [controller, night]);
+  useEffect(() => {
+    applyTheme(theme);
+    platform.setTitleBarTheme(theme);
+  }, [platform, theme]);
+  useEffect(() => {
+    document.title = file ? `${editor.dirty ? "● " : ""}${file.name} – Folio` : "Folio";
+  }, [file, editor.dirty]);
+  useEffect(() => {
+    void platform.isFullscreen().then(setFullscreen);
+    return platform.onFullscreenChanged(setFullscreen);
+  }, [platform]);
+  useEffect(
+    () =>
+      platform.onUpdateStatus((s) => {
+        if (s.state !== "downloaded" || updateNotified.current) return;
+        updateNotified.current = true;
+        notify(`Update ${s.version ?? ""} is ready. It installs when you close Folio (or restart from About Folio).`, "info");
+      }),
+    [platform, notify],
+  );
+
+  // ---- password prompt ----
+  const askPassword = (reason: PasswordReason, name: string): Promise<string | null> =>
+    new Promise((resolve) => {
+      passwordResolver.current?.(null);
+      passwordResolver.current = resolve;
+      setPasswordPrompt((p) => ({ reason, name, checking: false, attempt: (p?.attempt ?? 0) + 1 }));
+    });
+  const answerPassword = (pw: string | null): void => {
+    const resolve = passwordResolver.current;
+    passwordResolver.current = null;
+    setPasswordPrompt((p) => (pw !== null && p ? { ...p, checking: true } : null));
+    resolve?.(pw);
+  };
+  const dropPasswordPrompt = (): void => {
+    passwordResolver.current?.(null);
+    passwordResolver.current = null;
+    setPasswordPrompt(null);
+  };
+
+  // ---- opening documents ----
+  const recordRecent = useStableCallback(async (meta: FileMeta, signal: AbortSignal) => {
+    const c = ctrlRef.current;
+    if (!meta.path || !c?.pdfDocument) return;
+    const prev = await getRecentEntry(meta.path);
+    const v = c.getViewState();
+    await putRecent({
+      path: meta.path, name: meta.name, lastOpened: Date.now(), page: v.page, scale: v.scale, rotation: v.rotation,
+      spread: v.spread, thumbnail: prev?.thumbnail ?? null, size: meta.size,
+    });
+    void refreshRecent();
+    await delay(800); // let the visible pages render first
+    if (signal.aborted) return;
+    try {
+      const canvas = await c.renderThumbnail(1, 180, signal);
+      const thumbnail = canvasToThumbnail(canvas);
+      canvas.width = canvas.height = 0;
+      if (thumbnail && !signal.aborted) await updateRecent(meta.path, { thumbnail });
+      void refreshRecent();
+    } catch (err) {
+      if (!isAbortError(err)) console.warn("Folio: recent thumbnail failed", err);
+    }
+  });
+
+  const openLoaded = useStableCallback(async (loaded: LoadedFile, initial: InitialView | null, seq: number): Promise<boolean> => {
+    const c = ctrlRef.current;
+    if (!c) return false;
+    openAbort.current?.abort();
+    const ac = new AbortController();
+    openAbort.current = ac;
+    setFileMeta(null);
+    setLoadingName(loaded.name);
+    setView("loading");
+    setSignatureOpen(false);
+    setSearchOpen(false);
+    try {
+      await c.open(loaded.bytes, { signal: ac.signal, initialView: initial ?? undefined, requestPassword: (r) => askPassword(r, loaded.name) });
+    } catch (err) {
+      dropPasswordPrompt();
+      if (seq !== openSeq.current || isAbortError(err)) return false;
+      if (err instanceof PasswordCancelledError) {
+        setView("library");
+        void flushSession(false);
+        void refreshRecent();
+        return false;
+      }
+      setOpenError(openErrorText(err, loaded.name));
+      setView("error");
+      return false;
+    }
+    setPasswordPrompt(null);
+    if (seq !== openSeq.current) return false;
+    const meta: FileMeta = { path: loaded.path, name: loaded.name, size: loaded.size, readOnly: loaded.readOnly };
+    setFileMeta(meta);
+    const v = c.getViewState();
+    setSpread(v.spread);
+    setRotation(v.rotation);
+    setPage(v.page);
+    setPageCount(c.pagesCount);
+    setScale(c.currentScale);
+    setOpenError(null);
+    setView("document");
+    if (meta.path) {
+      void recordRecent(meta, ac.signal);
+      void flushSession(true);
+    } else {
+      void flushSession(false);
+    }
+    return true;
+  });
+
+  const openFrom = useStableCallback(
+    async (load: () => Promise<LoadedFile>, displayName: string, initial?: InitialView | null, explicit = true): Promise<boolean> => {
+      if (explicit) explicitOpen.current = true;
+      const seq = ++openSeq.current;
+      openAbort.current?.abort();
+      const previous: View = ctrlRef.current?.pdfDocument ? "document" : "library";
+      setLoadingName(displayName);
+      setView("loading");
+      let loaded: LoadedFile;
+      try {
+        loaded = await load();
+      } catch (err) {
+        if (seq !== openSeq.current) return false;
+        notify(openErrorText(err, displayName), "error");
+        setView(previous);
+        return false;
+      }
+      if (seq !== openSeq.current) return false;
+      let view = initial;
+      if (view === undefined && loaded.path) {
+        const entry = await getRecentEntry(loaded.path);
+        view = entry ? viewFromEntry(entry) : null;
+      }
+      if (seq !== openSeq.current) return false;
+      return openLoaded(loaded, view ?? null, seq);
+    },
+  );
+
+  const openPath = useStableCallback((path: string, initial?: InitialView | null, explicit = true) =>
+    openFrom(() => platform.readPath(path), basename(path), initial, explicit),
+  );
+
+  const goToLibrary = useStableCallback(async () => {
+    openSeq.current++;
+    openAbort.current?.abort();
+    dropPasswordPrompt();
+    setSignatureOpen(false);
+    setSearchOpen(false);
+    // Remember where the reader was, but never reopen automatically after returning to the library.
+    await flushSession(false);
+    await ctrlRef.current?.close();
+    setFileMeta(null);
+    setView("library");
+    void refreshRecent();
+  });
+
+  /** Runs `run` now, or after the unsaved-changes dialog was resolved. */
+  const guard = useStableCallback((run: () => void) => {
+    if (ctrlRef.current?.isDirty()) setPending({ kind: "action", run });
+    else run();
+  });
+
+  const openDialog = useStableCallback(() =>
+    guard(() => {
+      void (async () => {
+        let picked: LoadedFile | null;
+        try {
+          picked = await platform.openDialog();
+        } catch (err) {
+          notify(openErrorText(err, "The file"), "error");
+          return;
+        }
+        if (picked) {
+          const file = picked;
+          await openFrom(async () => file, file.name);
+        }
+      })();
+    }),
+  );
+
+  // ---- startup: explicit file > reopen session > library ----
+  const booted = useRef(false);
+  useEffect(() => {
+    if (!controller || booted.current) return;
+    booted.current = true;
+    void (async () => {
+      const [launch, raw, rec] = await Promise.all([platform.getLaunchFile().catch(() => null), getSession(), getRecent()]);
+      setRecent(rec);
+      const session = sanitizeSession(raw);
+      if (session) setSidebar(session.sidebarOpen);
+      if (explicitOpen.current) {
+        setBooting(false);
+        return;
+      }
+      const decision = decideStartup({
+        launchFile: launch,
+        session,
+        recent: rec.map((e) => ({ path: e.path, page: e.page, scale: sanitizeScale(e.scale), rotation: e.rotation })),
+      });
+      setBooting(false);
+      if (decision.kind === "library") {
+        setView("library");
+        return;
+      }
+      const spreadPref = decision.viewSource === "session" ? session?.spread : rec.find((e) => samePath(e.path, decision.path))?.spread;
+      const initial = decision.view ? { ...decision.view, spread: spreadPref ?? false } : null;
+      await openPath(decision.path, initial, decision.source === "launch");
+    })();
+  }, [controller, platform, openPath]);
+
+  useEffect(() => platform.onOpenPath((path) => guard(() => void openPath(path))), [platform, guard, openPath]);
+  useEffect(() => platform.onCloseRequested((reason) => setPending({ kind: reason })), [platform]);
+
+  // ---- drag and drop anywhere in the window ----
+  useEffect(() => {
+    let depth = 0;
+    const hasFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+    const onEnter = (e: DragEvent): void => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth++;
+      setDragging(true);
+    };
+    const onOver = (e: DragEvent): void => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    };
+    const onLeave = (e: DragEvent): void => {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDragging(false);
+    };
+    const onDrop = (e: DragEvent): void => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setDragging(false);
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const dropped = Array.from(e.dataTransfer?.files ?? []).find(isPdfFile);
+      if (!dropped) {
+        notify("Only PDF files can be opened.", "error");
+        return;
+      }
+      guard(() => void openFrom(() => platform.readDroppedFile(dropped), dropped.name));
+    };
+    window.addEventListener("dragenter", onEnter);
+    window.addEventListener("dragover", onOver);
+    window.addEventListener("dragleave", onLeave);
+    window.addEventListener("drop", onDrop);
+    return () => {
+      window.removeEventListener("dragenter", onEnter);
+      window.removeEventListener("dragover", onOver);
+      window.removeEventListener("dragleave", onLeave);
+      window.removeEventListener("drop", onDrop);
+    };
+  }, [platform, guard, openFrom, notify]);
+
+  // ---- save / save as / export ----
+  const getBytes = async (): Promise<Uint8Array | null> => {
+    try {
+      return (await ctrlRef.current?.saveBytes()) ?? null;
+    } catch (err) {
+      notify(`The document could not be prepared for saving${err instanceof Error ? `: ${err.message}` : "."}`, "error");
+      return null;
+    }
+  };
+  const reportProtection = (bytes: Uint8Array): void => {
+    if (!ctrlRef.current?.encrypted) return;
+    void requiresPassword(bytes).then((stays) =>
+      notify(stays ? "The written file is still password-protected with the same password." : "Note: the written file is not password-protected.", "info"),
+    );
+  };
+  const failed = (r: SaveResult): r is Extract<SaveResult, { ok: false }> => !r.ok;
+
+  const adoptSavedAs = useStableCallback((path: string) => {
+    const meta = fileRef.current;
+    if (!meta) return;
+    const next: FileMeta = { ...meta, path, name: basename(path), readOnly: false };
+    setFileMeta(next);
+    void recordRecent(next, openAbort.current?.signal ?? new AbortController().signal);
+    void flushSession(true);
+  });
+
+  const saveAs = useStableCallback(async (): Promise<boolean> => {
+    const c = ctrlRef.current;
+    const meta = fileRef.current;
+    if (!c?.pdfDocument || !meta) return false;
+    const bytes = await getBytes();
+    if (!bytes) return false;
+    const result = await platform.saveAs(bytes, meta.name, meta.path);
+    if (!result) return false;
+    if (failed(result)) {
+      notify(saveErrorText(result), "error");
+      return false;
+    }
+    c.markSaved();
+    if (platform.isDesktop) adoptSavedAs(result.path);
+    notify(platform.isDesktop ? `Saved as ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
+    reportProtection(bytes);
+    return true;
+  });
+
+  const save = useStableCallback(async (): Promise<boolean> => {
+    const c = ctrlRef.current;
+    const meta = fileRef.current;
+    if (!c?.pdfDocument || !meta) return false;
+    if (!meta.path || meta.readOnly) {
+      if (meta.path) notify("This file is read-only. Choose where to save a copy.", "info");
+      return saveAs();
+    }
+    const bytes = await getBytes();
+    if (!bytes) return false;
+    const result = await platform.save(meta.path, bytes, meta.name);
+    if (failed(result)) {
+      notify(saveErrorText(result), "error");
+      return false;
+    }
+    c.markSaved();
+    notify(`Saved ${meta.name}`, "success");
+    reportProtection(bytes);
+    return true;
+  });
+
+  const exportCopy = useStableCallback(async () => {
+    const meta = fileRef.current;
+    if (!ctrlRef.current?.pdfDocument || !meta) return;
+    const bytes = await getBytes();
+    if (!bytes) return;
+    const result = await platform.exportCopy(bytes, `${stem(meta.name)} (copy).pdf`, meta.path);
+    if (!result) return;
+    if (failed(result)) {
+      notify(saveErrorText(result), "error");
+      return;
+    }
+    notify(platform.isDesktop ? `Exported a copy to ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
+    reportProtection(bytes);
+  });
+
+  // ---- unsaved-changes dialog (close, restart-to-update, switching documents) ----
+  const resolvePending = useStableCallback(async (choice: "save" | "discard" | "cancel") => {
+    const p = pending;
+    if (!p) return;
+    if (choice === "cancel") {
+      setPending(null);
+      if (p.kind !== "action") platform.cancelClose();
+      return;
+    }
+    if (choice === "save") {
+      setPendingBusy(true);
+      const ok = await save();
+      setPendingBusy(false);
+      if (!ok) return; // keep the dialog: the user can retry, discard or cancel
+    }
+    setPending(null);
+    if (p.kind === "action") {
+      p.run();
+      return;
+    }
+    await flushSession(true);
+    await platform.confirmClose();
+  });
+
+  // ---- print ----
+  const print = useStableCallback(async () => {
+    const c = ctrlRef.current;
+    const doc = c?.pdfDocument;
+    if (!c || !doc || printAbort.current) return;
+    const ac = new AbortController();
+    printAbort.current = ac;
+    setPrinting({ done: 0, total: doc.numPages });
+    try {
+      await printDocument(doc, { password: c.password, signal: ac.signal, onProgress: (done, total) => setPrinting({ done, total }) });
+    } catch (err) {
+      if (!isAbortError(err)) notify("The document could not be prepared for printing.", "error");
+    } finally {
+      printAbort.current = null;
+      setPrinting(null);
+    }
+  });
+
+  // ---- preferences ----
+  const changeTheme = useStableCallback(async (next: ThemePreference) => {
+    setThemePref(next);
+    void setPref("theme", next);
+    try {
+      await platform.setSettings({ theme: next });
+    } catch {
+      notify("The theme preference could not be saved.", "error");
+    }
+  });
+  const changeNight = useStableCallback(async (enabled: boolean) => {
+    setNight(enabled);
+    void setPref("nightReading", enabled);
+    try {
+      await platform.setSettings({ nightReading: enabled });
+    } catch {
+      notify("The night reading preference could not be saved.", "error");
+    }
+  });
+  const toggleFullscreen = useStableCallback(async () => setFullscreen(await platform.toggleFullscreen()));
+
+  const selectTool = useStableCallback((name: ToolName) => {
+    const c = ctrlRef.current;
+    if (!c?.pdfDocument) return;
+    if (name === "signature") {
+      setSignatureOpen(true);
+      return;
+    }
+    c.setTool(name).catch(() => notify("That tool is not available right now.", "error"));
+  });
+  const setToolParam = useStableCallback(<K extends keyof ToolParams>(key: K, value: ToolParams[K]) => {
+    const c = ctrlRef.current;
+    if (!c) return;
+    c.setToolParam(key, value);
+    setParams(c.toolParams);
+  });
+  const toggleSidebar = useStableCallback(() => {
+    setSidebar(!sidebarRef.current);
+    scheduleSession();
+  });
+  const openSearch = useStableCallback(() => {
+    setSearchOpen(true);
+    setSearchFocus((n) => n + 1);
+  });
+  const onSearchInfo = useStableCallback((query: string, results: number) => {
+    searchInfo.current = { query, results };
+  });
+  const goToPage = useStableCallback((n: number) => ctrlRef.current?.goToPage(n));
+
+  const actions: ToolbarActions = {
+    open: openDialog,
+    save: () => void save(),
+    saveAs: () => void saveAs(),
+    exportCopy: () => void exportCopy(),
+    print: () => void print(),
+    library: () => guard(() => void goToLibrary()),
+    toggleSidebar,
+    goToPage,
+    previousPage: () => controller?.previousPage(),
+    nextPage: () => controller?.nextPage(),
+    zoomIn: () => controller?.zoomIn(),
+    zoomOut: () => controller?.zoomOut(),
+    setScale: (v) => controller?.setScale(v),
+    rotate: () => {
+      controller?.rotate(90);
+      scheduleSession();
+    },
+    toggleSpread: () => {
+      controller?.setSpread(!spread);
+      setSpread(!spread);
+      scheduleSession();
+    },
+    tool: selectTool,
+    param: setToolParam,
+    undo: () => controller?.undo(),
+    redo: () => controller?.redo(),
+    toggleSearch: () => (searchOpen ? setSearchOpen(false) : openSearch()),
+    toggleNight: () => void changeNight(!night),
+    cycleTheme: () => void changeTheme(THEME_ORDER[(THEME_ORDER.indexOf(themePref) + 1) % THEME_ORDER.length] ?? "light"),
+    toggleFullscreen: () => void toggleFullscreen(),
+    info: () => setDialog("info"),
+    shortcuts: () => setDialog("shortcuts"),
+    about: () => setDialog("about"),
+  };
+
+  useShortcuts(
+    {
+      open: actions.open,
+      save: actions.save,
+      saveAs: actions.saveAs,
+      exportCopy: actions.exportCopy,
+      print: actions.print,
+      search: openSearch,
+      findNext: () => controller?.findNext(),
+      findPrevious: () => controller?.findPrevious(),
+      zoomIn: actions.zoomIn,
+      zoomOut: actions.zoomOut,
+      fitWidth: () => controller?.setScale("page-width"),
+      undo: actions.undo,
+      redo: actions.redo,
+      deleteSelection: () => controller?.deleteSelected(),
+      tool: selectTool,
+      night: actions.toggleNight,
+      fullscreen: actions.toggleFullscreen,
+      sidebar: toggleSidebar,
+      rotate: actions.rotate,
+      shortcuts: actions.shortcuts,
+      firstPage: () => controller?.goToPage(1),
+      lastPage: () => controller?.goToPage(controller.pagesCount),
+      nextPage: actions.nextPage,
+      previousPage: actions.previousPage,
+      escape: () => {
+        if (searchOpen) {
+          setSearchOpen(false);
+          return true;
+        }
+        if (fullscreen) {
+          void toggleFullscreen();
+          return true;
+        }
+        return false;
+      },
+    },
+    docOpen,
+  );
+
+  // ---- test hooks (FOLIO_TEST only) ----
+  const uiState = useRef({ view, file, sidebarOpen, tool: editor.tool as ToolName, themePref, night });
+  useEffect(() => {
+    uiState.current = { view, file, sidebarOpen, tool: signatureOpen ? "signature" : editor.tool, themePref, night };
+  });
+  useEffect(() => {
+    if (!controller) return undefined;
+    return installTestHooks({
+      isTest: platform.isTest,
+      platform,
+      controller,
+      actions: {
+        getUiState: () => {
+          const s = uiState.current;
+          return {
+            view: s.view, path: s.file?.path ?? null, name: s.file?.name ?? null, sidebarOpen: s.sidebarOpen, tool: s.tool,
+            theme: s.themePref, nightReading: s.night, searchQuery: searchInfo.current.query,
+            searchResults: searchInfo.current.results, lastToast: lastToast.current,
+          };
+        },
+        openPath: (path) => openPath(path),
+        goToLibrary: () => goToLibrary(),
+        setTheme: (t) => changeTheme(t),
+        setNightReading: (b) => changeNight(b),
+        setTool: (n) => selectTool(n),
+        save: () => save(),
+        adoptSavedAs: (p) => adoptSavedAs(p),
+        openSignature: () => setSignatureOpen(true),
+      },
+    });
+  }, [controller, platform, openPath, goToLibrary, changeTheme, changeNight, selectTool, save, adoptSavedAs, lastToast]);
+
+  const signatureHost = useMemo<SignatureHost | null>(
+    () => (controller ? { viewer: controller, isTest: platform.isTest, notify } : null),
+    [controller, platform, notify],
+  );
+
+  const activeTool: ToolName = signatureOpen ? "signature" : editor.tool;
+
+  return (
+    <div className={`app${night ? " night" : ""}${fullscreen ? " is-fullscreen" : ""}`}>
+      {!fullscreen && <TitleBar title={file?.name ?? (view === "loading" ? loadingName : null)} dirty={editor.dirty} />}
+      {chrome && params && (
+        <Toolbar enabled={docOpen} page={page} pageCount={pageCount} scale={scale} preset={preset} spread={spread}
+          sidebarOpen={sidebarOpen} searchOpen={searchOpen} tool={activeTool} params={params} canUndo={editor.canUndo}
+          canRedo={editor.canRedo} dirty={editor.dirty} night={night} theme={themePref} fullscreen={fullscreen}
+          printing={printing !== null} actions={actions} />
+      )}
+      <main className="workspace">
+        {chrome && sidebarOpen && !fullscreen && controller && (
+          <Sidebar controller={controller} docId={docId} pageCount={docOpen ? pageCount : 0} currentPage={page} rotation={rotation} onSelect={goToPage} />
+        )}
+        <section className="reading" aria-label="Document">
+          <div id="viewerContainer" ref={containerRef} className="viewer-container" tabIndex={0} aria-label="Pages" inert={!docOpen}>
+            <div ref={viewerRef} className="pdfViewer" />
+          </div>
+          {view === "loading" && (
+            <div className="state-overlay" role="status" aria-live="polite">
+              {!booting && (
+                <>
+                  <span className="spinner" aria-hidden="true" />
+                  <span>{loadingName ? `Opening ${loadingName}…` : "Opening…"}</span>
+                </>
+              )}
+            </div>
+          )}
+          {view === "error" && (
+            <div className="state-overlay">
+              <div className="error-card" role="alert">
+                <h2>This document could not be opened</h2>
+                <p className="muted">{openError}</p>
+                <div className="row">
+                  <button type="button" className="btn" onClick={() => void goToLibrary()}>Back to library</button>
+                  <button type="button" className="btn primary" onClick={openDialog}>Open another file…</button>
+                </div>
+              </div>
+            </div>
+          )}
+          {view === "library" && (
+            <Library recent={recent} isDesktop={platform.isDesktop} onOpen={openDialog}
+              onOpenRecent={(entry) => guard(() => void openPath(entry.path, viewFromEntry(entry)))}
+              onRemove={(entry) => void removeRecent(entry.path).then(refreshRecent)} />
+          )}
+        </section>
+        {docOpen && searchOpen && controller && (
+          <SearchPanel controller={controller} docId={docId} focusTick={searchFocus} onClose={() => setSearchOpen(false)} onInfo={onSearchInfo} />
+        )}
+      </main>
+      {dragging && (
+        <div className="drop-overlay" aria-hidden="true">
+          <div>Drop a PDF to open it</div>
+        </div>
+      )}
+      <Toasts toasts={toasts} onDismiss={dismiss} printing={printing} onCancelPrint={() => printAbort.current?.abort()} />
+      {passwordPrompt && (
+        <PasswordDialog key={passwordPrompt.attempt} name={passwordPrompt.name} reason={passwordPrompt.reason}
+          checking={passwordPrompt.checking} onSubmit={(pw) => answerPassword(pw)} onCancel={() => answerPassword(null)} />
+      )}
+      {dialog === "info" && controller && file && docOpen && <DocInfoDialog controller={controller} file={file} onClose={() => setDialog(null)} />}
+      {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
+      {dialog === "about" && <AboutDialog platform={platform} notify={notify} onClose={() => setDialog(null)} />}
+      {pending && (
+        <UnsavedDialog name={file?.name ?? "this document"} reason={pending.kind} busy={pendingBusy}
+          onSave={() => void resolvePending("save")} onDiscard={() => void resolvePending("discard")}
+          onCancel={() => void resolvePending("cancel")} />
+      )}
+      {docOpen && signatureHost && (
+        <Suspense fallback={null}>
+          <SignatureFlow host={signatureHost} open={signatureOpen} onClose={() => setSignatureOpen(false)} />
+        </Suspense>
+      )}
+    </div>
+  );
+}
