@@ -32,7 +32,7 @@ export interface TestAppActions {
   /** Explicit Save (as the toolbar button). */
   save(): Promise<boolean>;
   /** Make `path` the open document after a successful Save As. */
-  adoptSavedAs(path: string): void;
+  adoptSavedAs(path: string, mtimeMs?: number): void;
   /** Open the signature flow so it can register its test hooks. */
   openSignature(): void;
 }
@@ -76,7 +76,7 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
     const result = await platform.writeTo(path, bytes, mode);
     if (result.ok && mode === "saveAs") {
       c.markSaved(seq);
-      actions.adoptSavedAs(result.path);
+      actions.adoptSavedAs(result.path, result.mtimeMs);
     }
     return { result, outputProtected: c.encrypted ? await requiresPassword(bytes) : null };
   };

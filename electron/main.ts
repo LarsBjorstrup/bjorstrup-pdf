@@ -34,6 +34,8 @@ registerAppScheme();
 const isTest = process.env.FOLIO_TEST === "1";
 /** Stier, som brugeren har valgt i gem-dialogen (review-fund 7). Bruges én gang. */
 const dialogGrants = new Set<string>();
+/** Filer, Folio har åbnet eller gemt som; kun dem må Gem overskrive (review 2, fund 1). */
+const docPaths = new Set<string>();
 const grantKey = (p: string): string => (process.platform === "win32" ? p.toLowerCase() : p);
 const MIN_SIZE = { width: 640, height: 420 };
 const TITLE_BAR_HEIGHT = 36;
@@ -285,17 +287,23 @@ function registerIpc(up: UpdaterService): void {
   handle(IPC.readFile, async (raw): Promise<ReadFileResult> => {
     const filePath = validatePdfPath(raw);
     if (!filePath) return { ok: false, error: "invalid", message: "Only PDF files can be opened." };
-    return readPdf(filePath);
+    const result = await readPdf(filePath);
+    if (result.ok) docPaths.add(grantKey(result.path));
+    return result;
   });
 
   handle(IPC.saveFile, async (raw): Promise<SaveResult> => {
     const request = validateSaveRequest(raw);
     if (!request) return { ok: false, error: "invalid", message: "The document could not be saved because the data was invalid." };
     // Review-fund 7: Gem som/Eksport må kun skrive til en sti, brugeren har valgt i dialogen.
-    if (!isTest && request.mode !== "save" && !dialogGrants.delete(grantKey(request.path))) {
-      return { ok: false, error: "invalid", message: "Choose the destination in the save dialog." };
-    }
-    return savePdf(request.path, request.bytes, request.expectedMtimeMs);
+    // Review 2, fund 1: Gem (overskriv) kun til en fil, Folio selv har åbnet eller gemt som.
+    const key = grantKey(request.path);
+    const testBypass = isTest && !app.isPackaged;
+    const allowed = testBypass || (request.mode === "save" ? docPaths.has(key) : dialogGrants.delete(key));
+    if (!allowed) return { ok: false, error: "invalid", message: "Choose the destination in the save dialog." };
+    const result = await savePdf(request.path, request.bytes, request.expectedMtimeMs);
+    if (result.ok && request.mode !== "export") docPaths.add(key);
+    return result;
   });
 
   handle(IPC.saveDialog, async (raw): Promise<PathResult | null> => {

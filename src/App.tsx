@@ -227,12 +227,12 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     void refreshRecent();
     await delay(800); // let the visible pages render first
     // Review-fund 3: ingen miniature (klartekst) af adgangskodebeskyttede dokumenter.
-    if (signal.aborted || c.encrypted) return;
+    if (signal.aborted || c.encrypted || c.pdfDocument !== doc) return;
     try {
       const canvas = await c.renderThumbnail(1, 180, signal);
       const thumbnail = canvasToThumbnail(canvas);
       canvas.width = canvas.height = 0;
-      if (thumbnail && !signal.aborted) await updateRecent(meta.path, { thumbnail });
+      if (thumbnail && !signal.aborted && c.pdfDocument === doc) await updateRecent(meta.path, { thumbnail });
       void refreshRecent();
     } catch (err) {
       if (!isAbortError(err)) console.warn("Folio: recent thumbnail failed", err);
@@ -466,6 +466,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     const c = ctrlRef.current;
     const meta = fileRef.current;
     if (!c?.pdfDocument || !meta) return false;
+    const doc = c.pdfDocument;
     const snap = await getSnapshot();
     if (!snap) return false;
     const bytes = snap.bytes;
@@ -475,6 +476,8 @@ export default function App({ initialTheme, initialNight }: AppProps) {
       notify(saveErrorText(result), "error");
       return false;
     }
+    // Review 2, fund 3: et andet dokument kan være åbnet, mens der blev gemt.
+    if (c.pdfDocument !== doc || fileRef.current !== meta) return true;
     c.markSaved(snap.seq);
     if (platform.isDesktop) adoptSavedAs(result.path, result.mtimeMs);
     notify(platform.isDesktop ? `Saved as ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
@@ -490,6 +493,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
       if (meta.path) notify("This file is read-only. Choose where to save a copy.", "info");
       return saveAsInner();
     }
+    const doc = c.pdfDocument;
     const snap = await getSnapshot();
     if (!snap) return false;
     const bytes = snap.bytes;
@@ -498,8 +502,9 @@ export default function App({ initialTheme, initialNight }: AppProps) {
       notify(saveErrorText(result), "error");
       return false;
     }
+    if (c.pdfDocument !== doc || fileRef.current !== meta) return true; // review 2, fund 3
     c.markSaved(snap.seq);
-    if (result.mtimeMs !== undefined) setFileMeta({ ...meta, mtimeMs: result.mtimeMs });
+    setFileMeta({ ...meta, mtimeMs: result.mtimeMs }); // review 2, fund 7: undefined slår tjekket fra
     notify(`Saved ${meta.name}`, "success");
     reportProtection(bytes);
     return true;
@@ -521,19 +526,16 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   });
 
   // Review-fund 1: kun én gem/gem som/eksport ad gangen (ingen samtidige skrivninger til samme fil).
-  const busyWrite = useRef(false);
-  const singleFlight = <T,>(fn: () => Promise<T>, fallback: T) => async (): Promise<T> => {
-    if (busyWrite.current) return fallback;
-    busyWrite.current = true;
-    try {
-      return await fn();
-    } finally {
-      busyWrite.current = false;
-    }
-  };
-  const saveAs = useStableCallback(singleFlight(() => saveAsInner(), false));
-  const save = useStableCallback(singleFlight(() => saveInner(), false));
-  const exportCopy = useStableCallback(singleFlight(() => exportCopyInner(), undefined));
+  // Review 2, fund 4: en anmodning under en igangværende skrivning venter og køres bagefter (kø, ikke afvisning).
+  const writeQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueueWrite = useStableCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    const run = writeQueue.current.catch(() => undefined).then(fn);
+    writeQueue.current = run;
+    return run;
+  });
+  const saveAs = useStableCallback(() => enqueueWrite(() => saveAsInner()));
+  const save = useStableCallback(() => enqueueWrite(() => saveInner()));
+  const exportCopy = useStableCallback(() => enqueueWrite(() => exportCopyInner()));
 
   // ---- unsaved-changes dialog (close, restart-to-update, switching documents) ----
   const resolvePending = useStableCallback(async (choice: "save" | "discard" | "cancel") => {
@@ -729,7 +731,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
         setNightReading: (b) => changeNight(b),
         setTool: (n) => selectTool(n),
         save: () => save(),
-        adoptSavedAs: (p) => adoptSavedAs(p),
+        adoptSavedAs: (p, m) => adoptSavedAs(p, m),
         openSignature: () => setSignatureOpen(true),
       },
     });

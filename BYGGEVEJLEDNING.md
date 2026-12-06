@@ -30,18 +30,19 @@ cd app && npm install && npm run dist:win
 Bemærk:
 - Et Wine-præfiks, der er oprettet før wine32 blev installeret, virker ikke («could not load kernel32.dll»). Brug derfor et nyt præfiks.
 - `npm run dist:win:noedit` bygger uden at redigere exe-filens ressourcer, hvis Wine ikke er tilgængelig.
+- Under Wine kan Folio ikke startes (GPU-processen fejler), og en stille installation (`/S`) gav exit 2. Installation og start skal derfor afprøves på en rigtig Windows-maskine.
 
 ## Opdateringer (electron-updater)
 
 - Der er ingen opdateringskilde indbygget, og byggeopsætningen har `publish: null`. Intet bliver publiceret.
 - En opdateringskilde (https, generic) kan sættes i indstillingsfilen `%APPDATA%\Folio\folio-settings.json` (`updateFeedUrl`).
 - Automatiske opdateringer er slået fra som standard. Kun den installerede udgave kan opdatere sig selv.
-- Opretning af et opdateringsrepo kræver Lars' ja.
+- Oprettelse af et opdateringsrepo kræver Lars' ja.
 
 ## Kontrol før aflevering
 
 ```
 npm run typecheck && npm run lint && npm test
 npm run build && npm run fixtures && xvfb-run -a npx playwright test -c playwright.config.ts
-sha256sum release/*.exe release/*.zip
+sha256sum release/*.exe release/*.zip > release/sha256.txt
 ```

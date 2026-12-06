@@ -14,6 +14,8 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
   - Ctrl+S overskriver den åbne fil. Det sker kun, når man selv trykker Gem.
   - Ctrl+Skift+S (Gem som) gemmer en ny fil, som derefter er den åbne fil.
   - Ctrl+E (Eksportér kopi) gemmer en kopi og lader det åbne dokument være uændret.
+  - Er filen ændret af et andet program, efter Folio åbnede den, overskriver Gem den ikke. Brug Gem som.
+  - Der skrives altid først til en midlertidig fil, som derefter erstatter den gamle.
 - **Print:** Ctrl+P. Noter, markeringer og underskrifter kommer med.
 - **Natlæsning:** N. Indstillingen huskes også efter genstart og er uafhængig af lyst eller mørkt tema.
 - **Underskrift:**
@@ -22,6 +24,8 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
   - Underskriften lægges først i dokumentet, når man klikker «Approve and add signature».
   - Visuelle underskrifter er ikke kryptografiske digitale certifikater.
 - **Opdateringer:** I About Folio kan automatiske opdateringer slås til og fra. Standard er fra. Der er ingen opdateringskilde indbygget.
+- **Adgangskodebeskyttede PDF'er:** Folio spørger om adgangskoden og husker den kun, mens dokumentet er åbent. Gemte filer forbliver beskyttede. Der gemmes ingen miniature af beskyttede dokumenter.
+- **Indstillinger:** Vinduets placering, tema, natlæsning og opdateringer gemmes i `%APPDATA%\Folio\folio-settings.json`. Senest åbnede filer og en eventuel gemt underskrift ligger lokalt i appens IndexedDB.
 - **Alle genveje:** Tryk ?.
 
 Brugerfladen er på engelsk, som i byggeprompten.
