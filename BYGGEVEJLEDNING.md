@@ -46,3 +46,36 @@ npm run typecheck && npm run lint && npm test
 npm run build && npm run fixtures && xvfb-run -a npx playwright test -c playwright.config.ts
 sha256sum release/*.exe release/*.zip > release/sha256.txt
 ```
+
+
+## Testbygning (kun til e2e, ikke produktet)
+
+Der findes en særskilt testbygning, hvor testkrogene er slået til med et byggeflag ved kompilering (ikke med en miljøvariabel alene). Den hedder «Bjorstrup-PDF TEST», har appId `dk.bjorstrup.pdf.test` og bruger datamappen `%APPDATA%\Bjorstrup-PDF TEST`. Den deler aldrig profil med produktet. Der laves kun portable og zip — ingen NSIS-installer og ingen filtilknytning.
+
+Byg den uden at røre produktfilerne i `release/`:
+
+```
+npm run dist:test-win
+```
+
+Resultatet ligger i `../testbygning/release/` (ved siden af `app/`). Kontrollen af, at produktets `app.asar` er uændret, skrives til `../testbygning/asar-kontrol.txt`.
+
+### E2E på Windows mod den pakkede testbygning
+
+Kør ikke `npm run e2e`. Den kommando bygger og starter den upakkede udviklingsapp.
+
+1. Installér Node 24 (inkl. npm), hvis det ikke allerede er gjort.
+2. Udpak `Bjorstrup-PDF-TEST-1.0.1-win.zip`.
+3. Åbn en kommandoprompt i mappen `app` (fra kildekoden).
+4. Kør:
+
+```
+npm install
+npm run fixtures
+set BJPDF_E2E_EXEC=C:\fuld\sti\til\udpakkede-mappe\Bjorstrup-PDF-TEST.exe
+npx playwright test -c playwright.config.ts
+```
+
+Erstat stien med den faktiske sti til `Bjorstrup-PDF-TEST.exe` i den udpakkede zip-mappe. Tests bruger isolerede midlertidige profiler via `BJPDF_TEST_USER_DATA` og skriver ikke i produktets datamappe.
+
+Den portable fil kan startes manuelt, men e2e skal pege på exe-filen fra den udpakkede zip (ikke på den portable pakke, som først pakker sig ud ved start).

@@ -1,4 +1,5 @@
 import { Logo } from "./Icon";
+import { PRODUCT_NAME } from "../shared/api";
 
 interface TitleBarProps {
   title: string | null;
@@ -11,7 +12,7 @@ export function TitleBar({ title, dirty }: TitleBarProps) {
     <header className="titlebar">
       <div className="titlebar-brand">
         <Logo />
-        <span>Bjorstrup-PDF</span>
+        <span>{PRODUCT_NAME}</span>
       </div>
       {title && (
         <div className="titlebar-doc">

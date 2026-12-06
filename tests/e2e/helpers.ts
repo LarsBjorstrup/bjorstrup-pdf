@@ -20,10 +20,11 @@ export function tmpDir(prefix = "folio-e2e-"): string {
 export interface Launched { app: ElectronApplication; page: Page; requests: string[]; logs: string[] }
 
 export async function launch(userData: string, args: string[] = [], extraEnv: Record<string, string> = {}): Promise<Launched> {
+  const packagedExec = process.env.BJPDF_E2E_EXEC;
   const app = await _electron.launch({
-    executablePath: electronPath,
-    args: [APP_DIR, ...args],
-    cwd: APP_DIR,
+    executablePath: packagedExec || electronPath,
+    args: packagedExec ? [...args] : [APP_DIR, ...args],
+    cwd: packagedExec ? path.dirname(packagedExec) : APP_DIR,
     env: { ...process.env, BJPDF_TEST: "1", BJPDF_TEST_FORCE_PROTOCOL: "1", BJPDF_TEST_USER_DATA: userData, BJPDF_TEST_FAKE_CAMERA: "1", ...extraEnv },
   });
   const page = await app.firstWindow();

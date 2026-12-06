@@ -6,7 +6,8 @@
 /** Stable secure origin of packaged assets (keeps IndexedDB/localStorage across upgrades). */
 export const APP_ORIGIN = "app://folio";
 /** Visible product name. Changing this (and app.setName) moves the Windows userData folder. The app://folio origin is kept on purpose so IndexedDB keys stay the same inside a given profile. */
-export const PRODUCT_NAME = "Bjorstrup-PDF";
+declare const __BJPDF_PRODUCT_NAME__: string | undefined;
+export const PRODUCT_NAME = (typeof __BJPDF_PRODUCT_NAME__ !== "undefined" && __BJPDF_PRODUCT_NAME__) || "Bjorstrup-PDF";
 
 /** IPC channel names. Invoke channels return values; event channels flow main -> renderer. */
 export const IPC = {

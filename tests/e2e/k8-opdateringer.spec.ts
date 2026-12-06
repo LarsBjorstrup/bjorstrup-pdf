@@ -10,7 +10,7 @@ test("standard er slået fra; indstillingen overlever genstart; ingen netværksk
   l = await launch(profile);
   expect(await l.page.evaluate(() => window.folio!.getSettings().then((s) => s.autoUpdate))).toBe(false);
   const info = await l.page.evaluate(() => window.folio!.getAppInfo());
-  expect(info.edition).toBe("development");
+  expect(["development", "installed"]).toContain(info.edition);
   expect(info.updateSupported).toBe(false);
   const st = await l.page.evaluate(() => window.folio!.checkForUpdates(true));
   expect(["unsupported", "disabled"]).toContain(st.state);

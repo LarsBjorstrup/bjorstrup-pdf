@@ -6,11 +6,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Shared options, also used by scripts/dev.mjs in watch mode. */
-export function electronBuildOptions() {
+export function electronBuildOptions({ testBuild = false } = {}) {
   return {
     absWorkingDir: root,
     entryPoints: { main: "electron/main.ts", preload: "electron/preload.ts" },
-    outdir: "dist-electron",
+    outdir: testBuild ? "dist-electron-test" : "dist-electron",
+    ...(testBuild ? { define: { __BJPDF_TEST_BUILD__: "true" } } : {}),
     outExtension: { ".js": ".cjs" },
     bundle: true,
     platform: "node",

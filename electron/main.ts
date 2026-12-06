@@ -11,7 +11,7 @@ import { readPdf, savePdf } from "./files";
 import { handleAppProtocol, registerAppScheme } from "./protocol";
 import { SettingsStore } from "./settings";
 import { sanitizeSettingsPatch } from "./settingsCore";
-import { allowTestHooks, testSavePath } from "./testModeCore";
+import { allowTestHooks, isCompiledTestBuild, testSavePath } from "./testModeCore";
 import { UpdaterService } from "./updater";
 import {
   findPdfInArgv,
@@ -26,7 +26,8 @@ import {
   type TrustConfig,
 } from "./validate";
 
-app.setName("Bjorstrup-PDF");
+const APP_DISPLAY_NAME = isCompiledTestBuild() ? "Bjorstrup-PDF TEST" : "Bjorstrup-PDF";
+app.setName(APP_DISPLAY_NAME);
 const userDataOverride = allowTestHooks(app.isPackaged, process.env) ? process.env.BJPDF_TEST_USER_DATA : undefined;
 if (userDataOverride) app.setPath("userData", path.resolve(userDataOverride));
 if (allowTestHooks(app.isPackaged, process.env) && process.env.BJPDF_TEST_FAKE_CAMERA === "1") app.commandLine.appendSwitch("use-fake-device-for-media-stream");
@@ -207,7 +208,7 @@ function createWindow(): void {
     minWidth: MIN_SIZE.width,
     minHeight: MIN_SIZE.height,
     show: false,
-    title: "Bjorstrup-PDF",
+    title: APP_DISPLAY_NAME,
     backgroundColor: OVERLAY[theme].color,
     titleBarStyle: "hidden",
     titleBarOverlay: overlayFor(theme),
@@ -218,7 +219,7 @@ function createWindow(): void {
       sandbox: true,
       spellcheck: false,
       webSecurity: true,
-      devTools: !app.isPackaged,
+      devTools: !app.isPackaged || isTest,
       additionalArguments: isTest ? ["--bjpdf-test"] : [],
     },
   });
@@ -299,7 +300,7 @@ function registerIpc(up: UpdaterService): void {
     // Review-fund 7: Gem som/Eksport må kun skrive til en sti, brugeren har valgt i dialogen.
     // Review 2, fund 1: Gem (overskriv) kun til en fil, Bjorstrup-PDF selv har åbnet eller gemt som.
     const key = grantKey(request.path);
-    const testBypass = isTest && !app.isPackaged;
+    const testBypass = isTest && (!app.isPackaged || isCompiledTestBuild());
     const allowed = testBypass || (request.mode === "save" ? docPaths.has(key) : dialogGrants.delete(key));
     if (!allowed) return { ok: false, error: "invalid", message: "Choose the destination in the save dialog." };
     const result = await savePdf(request.path, request.bytes, request.expectedMtimeMs);

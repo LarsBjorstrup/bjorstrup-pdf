@@ -24,6 +24,9 @@ function devCsp(): Plugin {
 export default defineConfig({
   base: "./",
   plugins: [react(), devCsp()],
+  define: {
+    __BJPDF_PRODUCT_NAME__: JSON.stringify(process.env.VITE_BJPDF_PRODUCT_NAME || ""),
+  },
   build: {
     outDir: "dist",
     emptyOutDir: true,

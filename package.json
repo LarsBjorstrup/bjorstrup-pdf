@@ -2,8 +2,8 @@
   "name": "bjorstrup-pdf",
   "productName": "Bjorstrup-PDF",
   "version": "1.0.1",
-  "description": "Bjorstrup-PDF – lightweight local PDF reader and annotator",
-  "author": "Lars Bjørstrup",
+  "description": "Bjorstrup-PDF \u2013 lightweight local PDF reader and annotator",
+  "author": "Lars Bj\u00f8rstrup",
   "license": "UNLICENSED",
   "private": true,
   "type": "module",
@@ -21,7 +21,8 @@
     "e2e": "npm run build && npm run fixtures && playwright test -c playwright.config.ts",
     "dist:win": "npm run build && electron-builder --win --publish never",
     "dist:win:noedit": "npm run build && electron-builder --win --publish never -c.win.signAndEditExecutable=false",
-    "dist:dir": "npm run build && electron-builder --win --dir --publish never"
+    "dist:dir": "npm run build && electron-builder --win --dir --publish never",
+    "dist:test-win": "node scripts/dist-test-win.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
