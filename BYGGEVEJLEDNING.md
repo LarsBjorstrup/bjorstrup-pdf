@@ -21,7 +21,7 @@ Produktets exe har Electron-sikringerne (fuses) `RunAsNode`, `EnableNodeCliInspe
 
 ## På Linux (sådan er v1.00 bygget, på den fælles computer)
 
-NSIS-installeren kræver Wine, også 32-bit-delen:
+NSIS-installeren kræver Wine, også 32-bit-delen. `npm run fixtures` kræver qpdf (`/usr/bin/qpdf`):
 
 ```
 sudo apt-get install wine wine64 qpdf
@@ -77,10 +77,11 @@ E2E kræver Node 22.12 eller nyere (Electron 45 kræver det). Node 20.16 er ikke
 
 ```
 npm install
-npm run fixtures
 set BJPDF_E2E_EXEC=C:\fuld\sti\til\udpakkede-mappe\Bjorstrup-PDF-TEST.exe
 npx playwright test -c playwright.config.ts
 ```
+
+Kør ikke `npm run fixtures` på Windows. Den kræver qpdf i `/usr/bin/qpdf` (Linux) og fejler på Windows, også med qpdf installeret, fordi password.pdf så mangler i kontrolsummen. De færdige test-PDF'er ligger allerede i `tests/fixtures` (med `sha256.txt`).
 
 Erstat stien med den faktiske sti til `Bjorstrup-PDF-TEST.exe` i den udpakkede zip-mappe. Tests bruger isolerede midlertidige profiler via `BJPDF_TEST_USER_DATA` og skriver ikke i produktets datamappe.
 
