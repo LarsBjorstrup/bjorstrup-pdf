@@ -30,7 +30,7 @@ cd app && npm install && npm run dist:win
 Bemærk:
 - Et Wine-præfiks, der er oprettet før wine32 blev installeret, virker ikke («could not load kernel32.dll»). Brug derfor et nyt præfiks.
 - `npm run dist:win:noedit` bygger uden at redigere exe-filens ressourcer, hvis Wine ikke er tilgængelig.
-- Under Wine kan Folio ikke startes (GPU-processen fejler), og en stille installation (`/S`) gav exit 2. Installation og start skal derfor afprøves på en rigtig Windows-maskine.
+- Under Wine kan Folio ikke startes (Wine mangler grafikfunktioner, exit 3), og en stille installation (`/S`) gav exit 2. Installation og start skal derfor afprøves på en rigtig Windows-maskine.
 
 ## Opdateringer (electron-updater)
 
