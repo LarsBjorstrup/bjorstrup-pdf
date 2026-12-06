@@ -51,9 +51,8 @@ describe("decideStartup", () => {
     expect(d).toEqual({ kind: "open", path: "/home/u/x.pdf", source: "launch", view: null, viewSource: "none" });
   });
 
-  it("reopens the last document when it was open", () => {
-    const d = decideStartup({ launchFile: null, session });
-    expect(d.kind === "open" && d.source === "session" && d.path === session.path).toBe(true);
+  it("Å1: never reopens the last document automatically without a launch file", () => {
+    expect(decideStartup({ launchFile: null, session })).toEqual({ kind: "library" });
   });
 
   it("shows the library when the user had returned to it", () => {

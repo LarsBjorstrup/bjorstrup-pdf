@@ -68,15 +68,48 @@
   min-height: 120px;
 }
 
-.sig-pad {
-  display: block;
+/* Writing field: fixed size, paper-white in every theme. */
+.sig-pad-wrap {
+  position: relative;
+  flex: none;
   width: 100%;
   height: 180px;
-  border: 1px dashed var(--border, #d8d3c9);
+}
+
+.sig-pad {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border: 2px solid var(--accent, #2f6f5e);
   border-radius: 6px;
-  background: #fff;
+  /* CSS-only baseline behind the ink; never part of the exported image. */
+  background: #fff linear-gradient(#d6d0c4, #d6d0c4) no-repeat 24px 72% / calc(100% - 48px) 1px;
+  color-scheme: light;
   cursor: crosshair;
   touch-action: none;
+}
+
+.sig-pad:focus {
+  outline: none;
+}
+
+.sig-pad:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent, #2f6f5e) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.sig-pad-hint {
+  position: absolute;
+  top: 72%;
+  left: 50%;
+  transform: translate(-50%, calc(-100% - 6px));
+  color: #767067;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
 }
 
 .sig-row {
@@ -185,36 +218,48 @@
   color: var(--muted, #6b665e);
 }
 
+/* Preview: fixed box so its content (image, placeholder, error) never changes layout. */
 .sig-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.sig-checker {
+  position: relative;
+  box-sizing: border-box;
+  flex: none;
   display: grid;
   place-items: center;
-  min-height: 96px;
+  width: 100%;
+  height: 120px;
   padding: 8px;
-  border: 1px solid var(--border, #e4e0d8);
+  overflow: hidden;
+  border: 1px solid #dcd7cc;
   border-radius: 6px;
-  background-color: #fff;
-  background-image:
-    linear-gradient(45deg, #e8e8e8 25%, transparent 25%),
-    linear-gradient(-45deg, #e8e8e8 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #e8e8e8 75%),
-    linear-gradient(-45deg, transparent 75%, #e8e8e8 75%);
-  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
-  background-size: 16px 16px;
+  background: #f6f5f2;
+  color: #1f1d1a;
+  color-scheme: light;
+  text-align: center;
 }
 
-.sig-checker img {
+.sig-preview img {
+  position: absolute;
+  inset: 8px;
+  display: block;
+  width: calc(100% - 16px);
+  height: calc(100% - 16px);
   max-width: 100%;
-  max-height: 140px;
+  max-height: 100%;
+  object-fit: contain;
+  object-position: center;
 }
 
-.sig-checker .sig-muted {
+.sig-preview .sig-muted {
   color: #6b665e;
+}
+
+.sig-preview .sig-error {
+  max-height: 100%;
+  margin: 0;
+  overflow: auto;
+  color: #b3261e;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .sig-remember label {

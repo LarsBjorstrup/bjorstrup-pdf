@@ -15,7 +15,11 @@ files:
   - "!**/node_modules/react/**"
   - "!**/node_modules/react-dom/**"
   - "!**/node_modules/scheduler/**"
+  # v1.04: pdf.js' valgfri Node-canvas (Linux-binær, 35 MB) bruges aldrig i Electron-rendereren.
+  - "!**/node_modules/@napi-rs/**"
 asar: true
+linux:
+  icon: build/icon.png
 extraMetadata:
   main: dist-electron/main.cjs
   productName: Bjorstrup-PDF TEST
@@ -27,6 +31,7 @@ win:
       arch: [x64]
   signAndEditExecutable: true
   executableName: Bjorstrup-PDF-TEST
+  icon: build/icon.ico
   artifactName: Bjorstrup-PDF-TEST-${version}-win.${ext}
 portable:
   artifactName: Bjorstrup-PDF-TEST-${version}-portable.exe

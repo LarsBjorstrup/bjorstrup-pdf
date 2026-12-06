@@ -4,7 +4,7 @@ import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import type { Settings, SettingsPatch, WindowState } from "../src/shared/api";
-import { defaultSettings, mergeSettings, sanitizeSettings, sanitizeWindowState } from "./settingsCore";
+import { defaultSettings, mergeSettings, parseSettingsText, sanitizeSettings, sanitizeWindowState } from "./settingsCore";
 
 export class SettingsStore {
   private current: Settings;
@@ -57,7 +57,7 @@ export class SettingsStore {
 
   private load(): Settings {
     try {
-      return sanitizeSettings(JSON.parse(readFileSync(this.filePath, "utf8")));
+      return sanitizeSettings(parseSettingsText(readFileSync(this.filePath, "utf8")));
     } catch {
       return defaultSettings();
     }

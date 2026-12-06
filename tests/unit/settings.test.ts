@@ -77,3 +77,17 @@ describe("settingsCore", () => {
     expect(isThemePreference("sepia")).toBe(false);
   });
 });
+
+import { parseSettingsText } from "../../electron/settingsCore";
+
+describe("BOM-rettelse (v1.04)", () => {
+  it("læser en indstillingsfil med UTF-8-BOM som uden", () => {
+    const json = '{"theme":"dark","nightMode":true}';
+    expect(parseSettingsText(`\uFEFF${json}`)).toEqual(JSON.parse(json));
+    expect(parseSettingsText(json)).toEqual(JSON.parse(json));
+  });
+  it("fjerner kun ét BOM i starten og kaster stadig ved ugyldig JSON", () => {
+    expect(() => parseSettingsText("\uFEFF\uFEFF{}")).toThrow();
+    expect(() => parseSettingsText("\uFEFFikke json")).toThrow();
+  });
+});

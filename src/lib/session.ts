@@ -36,7 +36,7 @@ export type ViewSource = "session" | "recent" | "none";
 
 export type StartupDecision =
   | { kind: "library" }
-  | { kind: "open"; path: string; source: "launch" | "session"; view: ViewState | null; viewSource: ViewSource };
+  | { kind: "open"; path: string; source: "launch"; view: ViewState | null; viewSource: ViewSource };
 
 const PRESETS: readonly string[] = ["page-width", "page-fit", "auto"];
 
@@ -127,8 +127,6 @@ export function decideStartup(input: StartupInput): StartupDecision {
       ? { kind: "open", path: launchFile, source: "launch", view: viewFromRecent(entry), viewSource: "recent" }
       : { kind: "open", path: launchFile, source: "launch", view: null, viewSource: "none" };
   }
-  if (session && session.documentOpen && session.path) {
-    return { kind: "open", path: session.path, source: "session", view: viewOf(session), viewSource: "session" };
-  }
+  // Å1 (v1.04, Lars 6.12.2026): hver start uden en fil er ren – den sidste fil genåbnes aldrig automatisk.
   return { kind: "library" };
 }

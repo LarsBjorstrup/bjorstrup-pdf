@@ -103,3 +103,11 @@ export function sanitizeSettingsPatch(raw: unknown): SettingsPatch | null {
 export function mergeSettings(current: Settings, patch: SettingsPatch): Settings {
   return sanitizeSettings({ ...current, ...patch, window: current.window });
 }
+
+/**
+ * BOM-rettelse (v1.04): læser indholdet af indstillingsfilen. Et UTF-8-BOM (U+FEFF) i starten,
+ * fx fra Notesblok eller PowerShell, fjernes før JSON-parsning, så filen ikke ignoreres.
+ */
+export function parseSettingsText(text: string): unknown {
+  return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+}

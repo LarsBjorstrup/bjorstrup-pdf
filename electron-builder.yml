@@ -12,7 +12,11 @@ files:
   - "!**/node_modules/react/**"
   - "!**/node_modules/react-dom/**"
   - "!**/node_modules/scheduler/**"
+  # v1.04: pdf.js' valgfri Node-canvas (Linux-binær, 35 MB) bruges aldrig i Electron-rendereren.
+  - "!**/node_modules/@napi-rs/**"
 asar: true
+linux:
+  icon: build/icon.png
 win:
   target:
     - target: nsis
@@ -25,11 +29,16 @@ win:
   # (see npm script dist:win:noedit) when building without wine.
   signAndEditExecutable: true
   executableName: Bjorstrup-PDF
+  # v1.04: ikon fra Mettefix («2026-12-06_icon v1.01.ico»). Bruges også af .pdf-filtilknytningen
+  # (DefaultIcon = "$appExe,0" i build/installer.nsh) og genvejene.
+  icon: build/icon.ico
   artifactName: Bjorstrup-PDF-${version}-win.${ext}
 # F1: ikke electron-builders fileAssociations (de overskriver .pdf-standardværdien
 # med "name" som ProgID og fjerner den ikke ved afinstallation). Se build/installer.nsh.
 nsis:
   include: build/installer.nsh
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
   oneClick: true
   perMachine: false
   allowElevation: true

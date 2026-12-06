@@ -16,11 +16,13 @@ win:
       arch: [x64]
   signAndEditExecutable: true
   executableName: Bjorstrup-PDF-STYRBAR
+  icon: build/icon.ico
   artifactName: Bjorstrup-PDF-${version}-STYRBAR-win-ALDRIG-UDRUL.${ext}
 portable:
   artifactName: Bjorstrup-PDF-${version}-STYRBAR-portable-ALDRIG-UDRUL.exe
 linux:
   executableName: bjorstrup-pdf-styrbar
+  icon: build/icon.png
 electronFuses:
   runAsNode: false
   enableNodeCliInspectArguments: true

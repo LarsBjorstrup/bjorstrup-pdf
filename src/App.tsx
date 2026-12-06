@@ -358,7 +358,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     }),
   );
 
-  // ---- startup: explicit file > reopen session > library ----
+  // ---- startup: explicit file > library (Å1: no automatic reopen of the last file) ----
   const booted = useRef(false);
   useEffect(() => {
     if (!controller || booted.current) return;

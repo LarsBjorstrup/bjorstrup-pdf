@@ -47,6 +47,9 @@ interface PreviewState {
   error: string | null;
 }
 
+/** Last computed preview per tab; kept on screen while a newer one is processed. */
+type PreviewMap = Partial<Record<Tab, PreviewState>>;
+
 const BASE_TABS: readonly Tab[] = ["draw", "import", "camera"];
 const TAB_LABELS: Readonly<Record<Tab, string>> = { draw: "Draw", import: "Import", camera: "Camera", saved: "Saved" };
 const PAD_WIDTH = 600;
@@ -104,10 +107,15 @@ function strokesToImageData(strokes: readonly Stroke[]): ImageData {
 
 function toPoint(canvas: HTMLCanvasElement, e: PointerEvent): StrokePoint {
   const r = canvas.getBoundingClientRect();
+  // Map against the content box: the pad border is not part of the drawing surface.
+  const bx = canvas.clientLeft;
+  const by = canvas.clientTop;
+  const width = r.width - 2 * bx;
+  const height = r.height - 2 * by;
   const pressure = e.pointerType !== "mouse" && e.pressure > 0 ? e.pressure : 0.5;
   return {
-    x: ((e.clientX - r.left) * PAD_WIDTH) / Math.max(1, r.width),
-    y: ((e.clientY - r.top) * PAD_HEIGHT) / Math.max(1, r.height),
+    x: ((e.clientX - r.left - bx) * PAD_WIDTH) / Math.max(1, width),
+    y: ((e.clientY - r.top - by) * PAD_HEIGHT) / Math.max(1, height),
     w: 0.8 + pressure * 4.4,
   };
 }
@@ -120,6 +128,7 @@ interface DrawPadProps {
 function DrawPad({ strokes, onChange }: DrawPadProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const active = useRef<{ pointerId: number; points: StrokePoint[] } | null>(null);
+  const [inking, setInking] = useState(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -140,6 +149,7 @@ function DrawPad({ strokes, onChange }: DrawPadProps) {
     canvas.setPointerCapture(e.pointerId);
     const point = toPoint(canvas, e.nativeEvent);
     active.current = { pointerId: e.pointerId, points: [point] };
+    setInking(true);
     const ctx = canvas.getContext("2d");
     if (ctx) drawStroke(ctx, [point], 0);
   };
@@ -160,25 +170,34 @@ function DrawPad({ strokes, onChange }: DrawPadProps) {
     const stroke = active.current;
     if (!stroke || stroke.pointerId !== e.pointerId) return;
     active.current = null;
+    setInking(false);
     onChange([...strokes, stroke.points]);
   };
 
+  const showHint = !strokes.length && !inking;
+
   return (
     <>
-      <canvas
-        ref={canvasRef}
-        className="sig-pad"
-        width={PAD_WIDTH}
-        height={PAD_HEIGHT}
-        style={{ touchAction: "none" }}
-        role="img"
-        aria-label="Signature drawing area. Draw with a mouse, pen or finger."
-        data-testid="sig-pad"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={finish}
-        onPointerCancel={finish}
-      />
+      <div className="sig-pad-wrap">
+        <canvas
+          ref={canvasRef}
+          className="sig-pad"
+          width={PAD_WIDTH}
+          height={PAD_HEIGHT}
+          style={{ touchAction: "none" }}
+          tabIndex={0}
+          role="img"
+          aria-label="Signature drawing area. Draw with a mouse, pen or finger."
+          data-testid="sig-pad"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={finish}
+          onPointerCancel={finish}
+        />
+        <span className="sig-pad-hint" data-testid="sig-pad-hint" aria-hidden="true" style={{ visibility: showHint ? "visible" : "hidden" }}>
+          Sign here
+        </span>
+      </div>
       <div className="sig-row">
         <button type="button" className="sig-btn" data-testid="sig-undo" disabled={!strokes.length} onClick={() => onChange(strokes.slice(0, -1))}>
           Undo stroke
@@ -253,7 +272,7 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
   const [cameraSource, setCameraSource] = useState<ImageData | null>(null);
   const [cameraAdjust, setCameraAdjust] = useState<Adjust>(CAMERA_ADJUST);
   const [remember, setRemember] = useState(false);
-  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [previews, setPreviews] = useState<PreviewMap>({});
   const importToken = useRef(0);
 
   useEffect(() => {
@@ -287,25 +306,45 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
 
   useEffect(() => {
     if (!input) return;
+    const target = tab;
     const timer = window.setTimeout(
       () => {
+        let next: PreviewState;
         try {
           const result =
             input.kind === "strokes" ? processSignature(strokesToImageData(input.strokes), DRAW_OPTIONS) : processSignature(input.image, input.options);
-          setPreview({ input, result, error: result ? null : NO_INK });
+          next = { input, result, error: result ? null : NO_INK };
         } catch (err) {
-          setPreview({ input, result: null, error: errorMessage(err, "The signature could not be processed.") });
+          next = { input, result: null, error: errorMessage(err, "The signature could not be processed.") };
         }
+        setPreviews((prev) => ({ ...prev, [target]: next }));
       },
       input.kind === "strokes" ? 0 : PROCESS_DELAY_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [input]);
+  }, [tab, input]);
 
-  const current = preview && input && preview.input === input ? preview : null;
-  const processed: ProcessedSignature | null =
-    tab === "saved" ? (saved ? { dataUrl: saved.dataUrl, width: saved.width, height: saved.height } : null) : (current?.result ?? null);
-  const previewError = tab === "saved" ? null : (current?.error ?? null);
+  /** Forget a tab's last preview once its source is gone, so it never reappears as stale. */
+  const dropPreview = (t: Tab): void =>
+    setPreviews((prev) => {
+      if (!prev[t]) return prev;
+      const next = { ...prev };
+      delete next[t];
+      return next;
+    });
+
+  const changeStrokes = (next: readonly Stroke[]): void => {
+    setStrokes(next);
+    if (!next.length) dropPreview("draw");
+  };
+
+  const savedResult: ProcessedSignature | null = saved ? { dataUrl: saved.dataUrl, width: saved.width, height: saved.height } : null;
+  // May be stale while a newer preview is processed; only `current` may be used.
+  const entry = tab === "saved" || !input ? null : (previews[tab] ?? null);
+  const current = entry && entry.input === input ? entry : null;
+  const processed: ProcessedSignature | null = tab === "saved" ? savedResult : (current?.result ?? null);
+  const shownResult: ProcessedSignature | null = tab === "saved" ? savedResult : (entry?.result ?? null);
+  const previewError = tab === "saved" ? null : (entry?.error ?? null);
   const tabs: readonly Tab[] = saved ? [...BASE_TABS, "saved"] : BASE_TABS;
 
   const switchTab = (next: Tab): void => {
@@ -350,8 +389,14 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
     } catch (err) {
       if (token !== importToken.current) return;
       setImportSource(null);
+      dropPreview("import");
       setImportError(errorMessage(err, "The image could not be read."));
     }
+  };
+
+  const retakePhoto = (): void => {
+    setCameraSource(null);
+    dropPreview("camera");
   };
 
   const placeholder =
@@ -388,7 +433,7 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
         ))}
       </div>
       <div className="sig-tabpanel" role="tabpanel" id={`${baseId}-panel`} aria-labelledby={`${baseId}-tab-${tab}`}>
-        {tab === "draw" && <DrawPad strokes={strokes} onChange={setStrokes} />}
+        {tab === "draw" && <DrawPad strokes={strokes} onChange={changeStrokes} />}
         {tab === "import" && (
           <>
             <label className="sig-file">
@@ -406,7 +451,7 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
         )}
         {tab === "camera" && (
           <>
-            <CameraCapture onCapture={(image) => setCameraSource(image)} onRetake={() => setCameraSource(null)} />
+            <CameraCapture onCapture={(image) => setCameraSource(image)} onRetake={retakePhoto} />
             {cameraSource && <AdjustControls value={cameraAdjust} onChange={setCameraAdjust} />}
           </>
         )}
@@ -414,18 +459,17 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
           <p className="sig-muted">Saved signature{saved.savedAt ? ` from ${new Date(saved.savedAt).toLocaleString()}` : ""}.</p>
         )}
       </div>
-      <div className="sig-preview sig-checker" aria-live="polite">
-        {processed ? (
-          <img src={processed.dataUrl} alt="Signature preview" data-testid="sig-preview-img" />
+      <div className="sig-preview" data-testid="sig-preview" aria-live="polite">
+        {shownResult ? (
+          <img src={shownResult.dataUrl} alt="Signature preview" data-testid="sig-preview-img" />
+        ) : previewError ? (
+          <p className="sig-error" role="alert">
+            {previewError}
+          </p>
         ) : (
           <span className="sig-muted">{placeholder}</span>
         )}
       </div>
-      {previewError && (
-        <p className="sig-error" role="alert">
-          {previewError}
-        </p>
-      )}
       <label className="sig-remember">
         <input type="checkbox" data-testid="sig-remember" checked={remember} disabled={tab === "saved"} onChange={(e) => setRemember(e.target.checked)} /> Remember
         this signature
