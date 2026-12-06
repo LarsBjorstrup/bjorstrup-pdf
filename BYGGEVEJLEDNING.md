@@ -89,8 +89,8 @@ Den portable fil kan startes manuelt, men e2e skal pege på exe-filen fra den ud
 
 Formål: Esther og Åge kan gentest D1/D2 direkte mod produktkoden ved at styre exe'en udefra med Playwright over CDP og lægge langsom billedafkodning på udefra. Produktet selv ser bort fra fejlfindingsflag (N7).
 
-- Filnavne: `Bjorstrup-PDF-1.0.3-STYRBAR-portable-ALDRIG-UDRUL.exe` og `Bjorstrup-PDF-1.0.3-STYRBAR-win-ALDRIG-UDRUL.zip`. Ingen installer, ingen filtilknytning. Må aldrig gives til brugere, lægges i produktmappen eller udrulles.
-- Samme `app.asar` som produktet (bevis: identisk sha256 i `asar-kontrol.txt`). Eneste forskel: exe-navnet `Bjorstrup-PDF-STYRBAR.exe` og sikringen `EnableNodeCliInspectArguments` = til. Produktets kode læser denne sikring i sin egen exe, når der er givet et fejlfindingsflag. Fjernstyring kræver både exe-navnet med STYRBAR og sikringen. Ellers fjernes Chromiums fejlfindingsflag, før DevTools-serveren starter, programmet starter normalt, og startloggen får `event=debug-switch-ignored`. Node-flaget `--inspect` virker ikke, fordi sikringen er slået fra.
+- Placering: KUN på den fælles computer (boksen) i `/workspace/bjorstrup-pdf-kontrol/`: én zip (`Bjorstrup-PDF-1.0.3-STYRBAR-win-ALDRIG-UDRUL.zip`), `MANIFEST-sha256.txt` (sha256 for hver fil i zippen), `ZIP-sha256.txt` og `LAES-FOERST.txt`. Den ligger IKKE i Google Drev, fordi projektmappen synkroniseres til Lars' pc. Ingen installer, ingen filtilknytning. Må aldrig gives til brugere, lægges i produktmappen eller udrulles. Esther får den overført direkte til sin testmaskine efter aftale med Bossman.
+- Samme `app.asar` som produktet (bevis: identisk sha256 i `asar-kontrol.txt`). Eneste forskel: exe-navnet `Bjorstrup-PDF-STYRBAR.exe` og sikringen `EnableNodeCliInspectArguments` = til. Produktets kode læser denne sikring i sin egen exe, når der er givet et fejlfindingsflag. Fjernstyring kræver både exe-navnet med STYRBAR og sikringen. Ellers fjernes Chromiums fejlfindingsflag, før DevTools-serveren starter, programmet starter normalt, og startloggen får `event=debug-switch-ignored`. I produktet virker Node-flagene `--inspect`, `--inspect-brk` og `--inspect-port` ikke (sikringen EnableNodeCliInspectArguments er slået fra), `NODE_OPTIONS` ignoreres (EnableNodeOptionsEnvironmentVariable fra), og `ELECTRON_RUN_AS_NODE` ignoreres (RunAsNode fra). Startlogglinjen er fx `event=debug-switch-ignored switches=inspect-brk,remote-debugging-port env=ELECTRON_RUN_AS_NODE`; den indeholder kun navne fra en fast liste i koden, aldrig værdier, porte, filnavne eller stier. `NODE_OPTIONS` fjernes af Electron selv, før app-koden kører, og giver derfor ingen loglinje.
 - Datamappe: `%APPDATA%\Bjorstrup-PDF STYRBAR Portable` (portable) eller `%APPDATA%\Bjorstrup-PDF STYRBAR` (zip). Den rører aldrig Lars' data.
 
 Byg (efter `npm run build`, så `dist/` er produktets):
@@ -126,6 +126,16 @@ await page.evaluate((ms) => {
 
 Produktet har ingen testkroge (`window.__folioTest` findes ikke); styringen sker via brugerfladen.
 
+### Eksport uden dialog (D2) i STYRBAR
+
+Der er ingen ekstra funktion i app.asar (den er identisk med produktets). I stedet startes STYRBAR også med Node-inspektøren, og hovedprocessens gem-dialog erstattes udefra, så Ctrl+E skriver direkte til en valgt fil:
+
+```
+node tests/packaged/styrbar-eksport.mjs <sti>\Bjorstrup-PDF-STYRBAR.exe <ind.pdf> <ud.pdf>
+```
+
+Scriptet starter exe'en med `--remote-debugging-port=9371 --inspect=9372`, sætter via inspektøren `dialog.showSaveDialog` til at svare `<ud.pdf>`, trykker Ctrl+E i vinduet via `connectOverCDP` og kontrollerer, at `<ud.pdf>` starter med `%PDF-`. Esther kan indsætte sine D2-trin (underskrift m.m.) før Ctrl+E. Scriptet nægter at køre mod en exe uden STYRBAR i navnet og mod en ud-fil, der allerede findes. Mod produktet virker metoden ikke, fordi `--inspect` er spærret af sikringen.
+
 ### Negativ kontrol mod v1.01
 
 v1.01-produktet har ingen N7-spærre og kan derfor styres på samme måde:
@@ -149,7 +159,7 @@ Opskrift (kun brugerfladen, ingen testkroge): åbn en PDF med mindst 4 sider, g�
 node tests/packaged/n7-fjernfejlfinding.mjs <produkt-exe> [<styrbar-exe>]
 ```
 
-Kontrollerer, at produktet ved `--remote-debugging-port`, `--inspect`, `--inspect-brk` og `--remote-debugging-pipe` starter normalt, ikke åbner porten og skriver `event=debug-switch-ignored` i startloggen, at det starter normalt uden flag, og at STYRBAR svarer på CDP og kan styres med `connectOverCDP`. På den fælles computer køres det mod Linux-pakker af samme konfiguration (samme app.asar). På Windows kan Esther køre det mod `Bjorstrup-PDF.exe` fra produktets zip og `Bjorstrup-PDF-STYRBAR.exe`.
+Kontrollerer, at produktet ved `--remote-debugging-port`, `--inspect`, `--inspect-brk`, `--inspect-port`, `--remote-debugging-pipe`, `NODE_OPTIONS=--inspect` og `ELECTRON_RUN_AS_NODE=1` starter normalt, ikke åbner porten (og ikke kører som Node), og skriver `event=debug-switch-ignored` med kun flagnavne i startloggen (undtagen NODE_OPTIONS, se ovenfor), at det starter normalt uden flag, og at STYRBAR svarer på CDP og kan styres med `connectOverCDP`. På den fælles computer køres det mod Linux-pakker af samme konfiguration (samme app.asar). På Windows kan Esther køre det mod `Bjorstrup-PDF.exe` fra produktets zip og `Bjorstrup-PDF-STYRBAR.exe`.
 
 ### Testbygningen
 

@@ -30,7 +30,7 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
   - Portable udgave (fra v1.03): `%APPDATA%\Bjorstrup-PDF Portable`. De to udgaver deler ikke data og kan køre samtidig.
   - Ved afinstallation spørger programmet, om datamappen skal slettes (Nej er valgt på forhånd). Stille afinstallation og opdatering beholder data. Den portable mappe slettes i hånden.
 - **Startlog:** `logs\start.log` i datamappen (højst 256 KB, én gammel kopi `start.log.1`). Én linje pr. hændelse (start, vindue vist, afslutning med exit-kode, nægtet enkeltinstans-lås, fejl). Tider er i UTC. Ingen filnavne, stier eller dokumentindhold.
-- **Fjernfejlfinding:** Produktet ser bort fra `--remote-debugging-port`, `--remote-debugging-pipe` og `--inspect`: det starter normalt, åbner ingen port og skriver `event=debug-switch-ignored` i startloggen. Kun testbygningen og den særskilte kontrolvariant «STYRBAR» tillader fjernfejlfinding (se BYGGEVEJLEDNING.md).
+- **Fjernfejlfinding:** Produktet ser bort fra `--remote-debugging-port`, `--remote-debugging-pipe`, `--inspect`, `--inspect-brk`, `--inspect-port`, `NODE_OPTIONS` og `ELECTRON_RUN_AS_NODE`: det starter normalt, åbner ingen port og skriver `event=debug-switch-ignored` med kun flagnavne i startloggen. Kun testbygningen og den særskilte kontrolvariant «STYRBAR» tillader fjernfejlfinding (se BYGGEVEJLEDNING.md).
 - **Skift fra Folio v1.00:** et nyt `productName` og `app.setName("Bjorstrup-PDF")` giver en ny mappe under `%APPDATA%`. Indstillinger, session og IndexedDB fra Folio v1.00 følger derfor ikke automatisk med. Den interne oprindelse `app://folio` er uændret.
 - **Alle genveje:** Tryk ?.
 
@@ -76,5 +76,5 @@ Se BYGGEVEJLEDNING.md.
 | src/ | Brugerflade (React) og PDF-visning (src/viewer/ViewerController.ts) |
 | src/signature/ | Underskrift: tegn, importér, kamera, placering og feltgenkendelse |
 | tests/unit, tests/e2e | Tests |
-| tests/packaged | Kontrol af de pakkede udgaver (N7: fjernfejlfinding) |
+| tests/packaged | Kontrol af de pakkede udgaver (N7: fjernfejlfinding; STYRBAR-eksport uden dialog) |
 | scripts/ | Byg, udvikling og test-PDF'er |
