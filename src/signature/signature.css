@@ -1,0 +1,360 @@
+.sig-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 0.32);
+}
+
+.sig-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(560px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 16px 18px;
+  border: 1px solid var(--border, #e4e0d8);
+  border-radius: 10px;
+  background: var(--panel, #fff);
+  color: var(--text, #1f1d1a);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.18);
+  font-size: 13px;
+  outline: none;
+}
+
+.sig-dialog h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.sig-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border, #e4e0d8);
+}
+
+.sig-tab {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted, #6b665e);
+  font: inherit;
+  cursor: pointer;
+}
+
+.sig-tab[aria-selected="true"] {
+  border-bottom-color: var(--accent, #2f6f5e);
+  color: var(--text, #1f1d1a);
+}
+
+.sig-tab:focus-visible,
+.sig-btn:focus-visible,
+.sig-file:focus-within,
+.sig-suggestion:focus-visible {
+  outline: 2px solid var(--accent, #2f6f5e);
+  outline-offset: 1px;
+}
+
+.sig-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 120px;
+}
+
+.sig-pad {
+  display: block;
+  width: 100%;
+  height: 180px;
+  border: 1px dashed var(--border, #d8d3c9);
+  border-radius: 6px;
+  background: #fff;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.sig-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sig-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border, #d8d3c9);
+  border-radius: 6px;
+  background: var(--panel, #fff);
+  color: var(--text, #1f1d1a);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.sig-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text, #1f1d1a) 6%, var(--panel, #fff));
+}
+
+.sig-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.sig-btn[aria-pressed="true"] {
+  border-color: var(--accent, #2f6f5e);
+  color: var(--accent, #2f6f5e);
+}
+
+.sig-btn-primary {
+  border-color: var(--accent, #2f6f5e);
+  background: var(--accent, #2f6f5e);
+  color: var(--accent-contrast, #fff);
+}
+
+.sig-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent, #2f6f5e) 88%, #000);
+}
+
+.sig-btn-danger {
+  border-color: color-mix(in srgb, var(--danger, #b3261e) 50%, transparent);
+  color: var(--danger, #b3261e);
+}
+
+.sig-file {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+}
+
+.sig-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.sig-camera {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sig-video {
+  width: 100%;
+  max-height: 260px;
+  border-radius: 6px;
+  background: #000;
+  object-fit: contain;
+}
+
+.sig-controls {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #e4e0d8);
+  border-radius: 6px;
+}
+
+.sig-controls legend {
+  padding: 0 4px;
+  color: var(--muted, #6b665e);
+}
+
+.sig-controls input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent, #2f6f5e);
+}
+
+.sig-controls .sig-row {
+  grid-column: 1 / -1;
+}
+
+.sig-label {
+  color: var(--muted, #6b665e);
+}
+
+.sig-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sig-checker {
+  display: grid;
+  place-items: center;
+  min-height: 96px;
+  padding: 8px;
+  border: 1px solid var(--border, #e4e0d8);
+  border-radius: 6px;
+  background-color: #fff;
+  background-image:
+    linear-gradient(45deg, #e8e8e8 25%, transparent 25%),
+    linear-gradient(-45deg, #e8e8e8 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e8e8e8 75%),
+    linear-gradient(-45deg, transparent 75%, #e8e8e8 75%);
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  background-size: 16px 16px;
+}
+
+.sig-checker img {
+  max-width: 100%;
+  max-height: 140px;
+}
+
+.sig-checker .sig-muted {
+  color: #6b665e;
+}
+
+.sig-remember label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.sig-remember input {
+  accent-color: var(--accent, #2f6f5e);
+}
+
+.sig-note,
+.sig-muted {
+  margin: 0;
+  color: var(--muted, #6b665e);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.sig-error {
+  margin: 0;
+  color: var(--danger, #b3261e);
+}
+
+.sig-warning {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--danger, #b3261e) 40%, transparent);
+  border-radius: 6px;
+  color: var(--danger, #b3261e);
+  font-size: 12px;
+}
+
+.sig-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Placement overlay inside the pdf.js page div. */
+.sig-place-host {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.sig-place-box {
+  position: absolute;
+  box-sizing: border-box;
+  outline: 1.5px solid var(--accent, #2f6f5e);
+  background: color-mix(in srgb, var(--accent, #2f6f5e) 8%, transparent);
+  cursor: move;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.sig-place-box:focus-visible {
+  outline-width: 2.5px;
+  outline-offset: 2px;
+}
+
+.sig-place-box img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.sig-handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--accent, #2f6f5e);
+  border-radius: 2px;
+  background: var(--panel, #fff);
+}
+
+.sig-handle-nw { left: -6px; top: -6px; cursor: nwse-resize; }
+.sig-handle-ne { right: -6px; top: -6px; cursor: nesw-resize; }
+.sig-handle-sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.sig-handle-se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+
+.sig-suggestion {
+  position: absolute;
+  padding: 0;
+  border: 1.5px dashed var(--accent, #2f6f5e);
+  border-radius: 2px;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.sig-panel {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border: 1px solid var(--border, #e4e0d8);
+  border-radius: 10px;
+  background: var(--panel, #fff);
+  color: var(--text, #1f1d1a);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.14);
+  font-size: 13px;
+  outline: none;
+}
+
+.sig-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sig-panel-head img {
+  width: 64px;
+  height: 32px;
+  object-fit: contain;
+}
+
+.sig-panel-head strong {
+  display: block;
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .sig-dialog {
+    padding: 12px;
+  }
+
+  .sig-panel {
+    right: 8px;
+    bottom: 8px;
+    width: calc(100vw - 16px);
+  }
+}

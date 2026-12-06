@@ -170,6 +170,9 @@ export async function requiresPassword(bytes: Uint8Array): Promise<boolean> {
  * Part C (signatures) API: pdfDocument, pdfViewer, eventBus, uiManager, container, currentPageNumber,
  * pagesRotation, getPageView, ensurePageRendered, setEditorMode, addStampFromDataUrl, onDocumentChange, isDirty.
  */
+/** pdf.js-typningerne erklærer callbacks som null; de er reelt skrivbare. */
+interface ModifiedHooks { onSetModified: (() => void) | null; onResetModified: (() => void) | null }
+
 export class ViewerController {
   readonly events = new Emitter<ViewerEvents>();
   private readonly bus = new EventBus();
@@ -339,8 +342,9 @@ export class ViewerController {
     this.initialView = options.initialView ?? null;
     this.mode = ET.NONE;
     this.state = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
-    doc.annotationStorage.onSetModified = () => this.setState({ dirty: true });
-    doc.annotationStorage.onResetModified = () => this.setState({ dirty: false });
+    const storage = doc.annotationStorage as unknown as ModifiedHooks;
+    storage.onSetModified = () => this.setState({ dirty: true });
+    storage.onResetModified = () => this.setState({ dirty: false });
     const inited = this.waitForEvent<unknown>("pagesinit", () => true, 30_000);
     this.viewer.setDocument(doc);
     this.link.setDocument(doc, null);
@@ -361,8 +365,9 @@ export class ViewerController {
     this.docPassword = null;
     this.encryptedDoc = false;
     this.textCache.clear();
-    doc.annotationStorage.onSetModified = null;
-    doc.annotationStorage.onResetModified = null;
+    const storage = doc.annotationStorage as unknown as ModifiedHooks;
+    storage.onSetModified = null;
+    storage.onResetModified = null;
     detach(this.finder);
     detach(this.viewer);
     detach(this.link);
@@ -371,7 +376,7 @@ export class ViewerController {
     this.events.emit("documentchange", { doc: null });
     this.emitState();
     this.events.emit("findstate", { ...this.findStatus });
-    await doc.destroy();
+    await doc.loadingTask.destroy();
   }
 
   async destroy(): Promise<void> {
