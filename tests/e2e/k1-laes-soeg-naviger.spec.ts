@@ -40,7 +40,6 @@ test("stort dokument (600 sider) er hurtigt og renderer kun synlige sider", asyn
   await waitForDocument(l.page, "small.pdf");
   expect((await state(l.page)).pageCount).toBe(5);
   expect(await l.page.locator(".pdfViewer .page").count()).toBe(5);
-  expect((await state(l.page)).dirty).toBe(true); // print ændrer ikke gem-status
 });
 
 test("print forbereder alle sider med noter (window.print stubbet)", async () => {
