@@ -45,8 +45,9 @@ test("markering + tegning, gentagne eksporter, fortryd/gentag, Gem som", async (
   const saved = path.join(dir, "gemt-som.pdf");
   const o = await l.page.evaluate((p) => window.__folioTest!.saveAs(p), saved);
   expect(o.result.ok).toBe(true);
+  // Testtilstanden opdateres efter Reacts næste render; vent på den (v1.05: ustabil ved direkte læsning).
+  await expect.poll(async () => (await state(l!.page)).path).toBe(saved);
   const s = await state(l.page);
-  expect(s.path).toBe(saved);
   expect(s.dirty).toBe(false);
   expect(sha256File(src)).toBe(before);
   expect((await inspectPdf(saved)).annots.length).toBe(a1.annots.length);
