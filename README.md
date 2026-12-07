@@ -1,4 +1,4 @@
-# Bjorstrup-PDF v1.04
+# Bjorstrup-PDF v1.05
 
 Bjorstrup-PDF er en let PDF-læser og -skriver til Windows. Den kan åbne, læse, søge, markere, tegne, skrive tekstnoter, underskrive visuelt, printe og gemme. Alt sker lokalt på computeren: ingen upload og ingen telemetri.
 
@@ -7,13 +7,14 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
 ## Sådan bruges Bjorstrup-PDF
 
 - **Åbn en PDF:** Klik på Åbn (Ctrl+O), træk filen ind i vinduet eller brug «Åbn med» i Windows.
-- **Start (fra v1.04):** Programmet starter altid på ny uden at åbne den sidste fil. Listen over seneste filer er bevaret og åbner kun noget, når man klikker. En fil, man selv åbner (dobbeltklik, Åbn eller seneste filer), starter på den side, man sidst var på.
+- **Start (fra v1.05):** Programmet starter altid uden en åben fil. Startsiden viser de tidligere filer som ikoner i en liste til venstre. Klik åbner filen. Krydset i hjørnet fjerner kun filen fra listen, aldrig selve filen. Findes filen ikke længere, kommer en besked, og man kan fjerne den fra listen. En fil, man selv åbner, starter på den side, man sidst var på.
+- **Zoom:** Ctrl+musehjul zoomer ét trin pr. hjulhak omkring musemarkøren; små hjulbevægelser (frit musehjul, touchpad-rulning med Ctrl) samles, så ét trin svarer til et almindeligt hjulhak. Knib på touchpad zoomer glidende. Musehjul alene ruller.
 - **Søg:** Ctrl+F. Brug F3 og Skift+F3 til næste og forrige træf. Resultatlisten viser sidetal og tekststykke.
 - **Værktøjer:** V vælg, H markér (flere farver), D tegn (farve og tykkelse), T tekst (farve og størrelse) og G underskrift.
-- **Fortryd og gentag:** Ctrl+Z og Ctrl+Y eller knapperne på værktøjslinjen. Knapperne følger, om der er noget at fortryde eller gentage. Fortryder man tilbage til den sidst gemte tilstand, står dokumentet som gemt igen.
+- **Fortryd og gentag:** Ctrl+Z og Ctrl+Y eller knapperne på værktøjslinjen. Gentag efterlader ingen markeringsramme, og Esc fjerner altid en markering (Esc sletter intet). Knapperne følger, om der er noget at fortryde eller gentage. Fortryder man tilbage til den sidst gemte tilstand, står dokumentet som gemt igen.
 - **Gem:**
-  - Ctrl+S overskriver den åbne fil. Det sker kun, når man selv trykker Gem.
-  - Ctrl+Skift+S (Gem som) gemmer en ny fil, som derefter er den åbne fil.
+  - Ctrl+S (Gem) spørger først: «Overwrite», «Save as…» eller «Cancel». «Cancel» er valgt på forhånd. Det sker også, når man vælger «Save» i beskeden om ikke-gemte ændringer.
+  - Ctrl+Skift+S eller knappen «Save as…» gemmer en ny fil, som derefter er den åbne fil.
   - Ctrl+E (Eksportér kopi) gemmer en kopi og lader det åbne dokument være uændret.
   - Er filen ændret af et andet program, efter Bjorstrup-PDF åbnede den, overskriver Gem den ikke. Brug Gem som.
   - Der skrives altid først til en midlertidig fil, som derefter erstatter den gamle.
@@ -34,6 +35,7 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
 - **Startlog:** `logs\start.log` i datamappen (højst 256 KB, én gammel kopi `start.log.1`). Én linje pr. hændelse (start, vindue vist, afslutning med exit-kode, nægtet enkeltinstans-lås, fejl). Tider er i UTC. Ingen filnavne, stier eller dokumentindhold.
 - **Fjernfejlfinding:** Produktet ser bort fra `--remote-debugging-port`, `--remote-debugging-pipe`, `--inspect`, `--inspect-brk`, `--inspect-port`, `NODE_OPTIONS` og `ELECTRON_RUN_AS_NODE`: det starter normalt og åbner ingen port. For kommandolinjeflagene og `ELECTRON_RUN_AS_NODE` skriver det `event=debug-switch-ignored` med kun flagnavne i startloggen. `NODE_OPTIONS` fjernes af Electron selv, før app-koden kører, og giver derfor ingen loglinje. Kun testbygningen og den særskilte kontrolvariant «STYRBAR» tillader fjernfejlfinding (se BYGGEVEJLEDNING.md).
 - **Skift fra Folio v1.00:** et nyt `productName` og `app.setName("Bjorstrup-PDF")` giver en ny mappe under `%APPDATA%`. Indstillinger, session og IndexedDB fra Folio v1.00 følger derfor ikke automatisk med. Den interne oprindelse `app://folio` er uændret.
+- **Skrifttype:** Menuen «…» › «Font…» vælger skrifttypen for knapper og menuer: Lars 1 (standard, pakket med), Segoe UI, Arial eller Verdana. Valget huskes. PDF-siderne og underskriften påvirkes ikke.
 - **Alle genveje:** Tryk ?.
 
 Brugerfladen er på engelsk, som i byggeprompten.
