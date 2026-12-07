@@ -26,7 +26,7 @@ import { applyUiFont } from "./lib/uiFont";
 import { getPlatform } from "./platform";
 import type { LoadedFile } from "./platform";
 import { printDocument } from "./print/printDocument";
-import { PRODUCT_NAME, type CloseReason, type SaveResult, type ThemePreference, type ToolName, type UiFont } from "./shared/api";
+import { PRODUCT_NAME, type CloseReason, type SaveResult, type ThemePreference, type ToolName, type UiFont, type UiFontSize } from "./shared/api";
 import type { SignatureHost } from "./signature/types";
 import { installTestHooks } from "./testHooks";
 import { PasswordCancelledError, ViewerController, isAbortError, requiresPassword } from "./viewer/ViewerController";
@@ -40,7 +40,7 @@ interface FileMeta { path: string | null; name: string; size: number; readOnly: 
 type Pending = { kind: CloseReason } | { kind: "action"; run: () => void };
 interface PasswordPrompt { reason: PasswordReason; name: string; checking: boolean; attempt: number }
 type OverwriteChoice = "overwrite" | "saveAs" | "cancel";
-interface AppProps { initialTheme: ThemePreference; initialNight: boolean; initialUiFont: UiFont }
+interface AppProps { initialTheme: ThemePreference; initialNight: boolean; initialUiFont: UiFont; initialUiFontSize: UiFontSize }
 
 const THEME_ORDER: ThemePreference[] = ["light", "dark", "system"];
 const EMPTY_EDITOR: EditorState = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
@@ -58,7 +58,7 @@ function isPdfFile(f: File): boolean {
 }
 const delay = (ms: number): Promise<void> => new Promise((r) => window.setTimeout(r, ms));
 
-export default function App({ initialTheme, initialNight, initialUiFont }: AppProps) {
+export default function App({ initialTheme, initialNight, initialUiFont, initialUiFontSize }: AppProps) {
   const platform = useMemo(() => getPlatform(), []);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -88,6 +88,7 @@ export default function App({ initialTheme, initialNight, initialUiFont }: AppPr
   const theme = resolveTheme(themePref, systemDark);
   const [night, setNight] = useState(initialNight);
   const [uiFont, setUiFont] = useState(initialUiFont);
+  const [uiFontSize, setUiFontSize] = useState(initialUiFontSize);
   const [fullscreen, setFullscreen] = useState(false);
   const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | "font" | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -184,7 +185,7 @@ export default function App({ initialTheme, initialNight, initialUiFont }: AppPr
 
   useEffect(() => platform.setDirty(editor.dirty), [platform, editor.dirty]);
   useEffect(() => controller?.setNightReading(night), [controller, night]);
-  useEffect(() => applyUiFont(uiFont), [uiFont]);
+  useEffect(() => applyUiFont(uiFont, uiFontSize), [uiFont, uiFontSize]);
   useEffect(() => {
     applyTheme(theme);
     platform.setTitleBarTheme(theme);
@@ -675,6 +676,15 @@ export default function App({ initialTheme, initialNight, initialUiFont }: AppPr
       notify("The interface font preference could not be saved.", "error");
     }
   });
+  const changeUiFontSize = useStableCallback(async (next: UiFontSize) => {
+    setUiFontSize(next);
+    void setPref("uiFontSize", next);
+    try {
+      await platform.setSettings({ uiFontSize: next });
+    } catch {
+      notify("The interface font size preference could not be saved.", "error");
+    }
+  });
   const toggleFullscreen = useStableCallback(async () => setFullscreen(await platform.toggleFullscreen()));
 
   const selectTool = useStableCallback((name: ToolName) => {
@@ -784,9 +794,9 @@ export default function App({ initialTheme, initialNight, initialUiFont }: AppPr
   );
 
   // ---- test hooks (BJPDF_TEST only) ----
-  const uiState = useRef({ view, file, sidebarOpen, tool: editor.tool as ToolName, themePref, night, uiFont });
+  const uiState = useRef({ view, file, sidebarOpen, tool: editor.tool as ToolName, themePref, night, uiFont, uiFontSize });
   useEffect(() => {
-    uiState.current = { view, file, sidebarOpen, tool: signatureOpen ? "signature" : editor.tool, themePref, night, uiFont };
+    uiState.current = { view, file, sidebarOpen, tool: signatureOpen ? "signature" : editor.tool, themePref, night, uiFont, uiFontSize };
   });
   useEffect(() => {
     if (!controller) return undefined;
@@ -799,7 +809,7 @@ export default function App({ initialTheme, initialNight, initialUiFont }: AppPr
           const s = uiState.current;
           return {
             view: s.view, path: s.file?.path ?? null, name: s.file?.name ?? null, sidebarOpen: s.sidebarOpen, tool: s.tool,
-            theme: s.themePref, nightReading: s.night, uiFont: s.uiFont, searchQuery: searchInfo.current.query,
+            theme: s.themePref, nightReading: s.night, uiFont: s.uiFont, uiFontSize: s.uiFontSize, searchQuery: searchInfo.current.query,
             searchResults: searchInfo.current.results, lastToast: lastToast.current,
           };
         },
@@ -808,13 +818,14 @@ export default function App({ initialTheme, initialNight, initialUiFont }: AppPr
         setTheme: (t) => changeTheme(t),
         setNightReading: (b) => changeNight(b),
         setUiFont: (f) => changeUiFont(f),
+        setUiFontSize: (sz) => changeUiFontSize(sz),
         setTool: (n) => selectTool(n),
         save: () => save(),
         adoptSavedAs: (p, m) => adoptSavedAs(p, m),
         openSignature: () => setSignatureOpen(true),
       },
     });
-  }, [controller, platform, openPath, goToLibrary, changeTheme, changeNight, changeUiFont, selectTool, save, adoptSavedAs, lastToast]);
+  }, [controller, platform, openPath, goToLibrary, changeTheme, changeNight, changeUiFont, changeUiFontSize, selectTool, save, adoptSavedAs, lastToast]);
 
   const signatureHost = useMemo<SignatureHost | null>(
     () => (controller ? { viewer: controller, isTest: platform.isTest, notify } : null),
@@ -884,7 +895,7 @@ export default function App({ initialTheme, initialNight, initialUiFont }: AppPr
       {dialog === "info" && controller && file && docOpen && <DocInfoDialog controller={controller} file={file} onClose={() => setDialog(null)} />}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
       {dialog === "about" && <AboutDialog platform={platform} notify={notify} onClose={() => setDialog(null)} />}
-      {dialog === "font" && <FontDialog value={uiFont} onChange={(f) => void changeUiFont(f)} onClose={() => setDialog(null)} />}
+      {dialog === "font" && <FontDialog value={uiFont} size={uiFontSize} onChange={(f) => void changeUiFont(f)} onChangeSize={(sz) => void changeUiFontSize(sz)} onClose={() => setDialog(null)} />}
       {missing && (
         <MissingFileDialog name={missing.name} onKeep={() => setMissing(null)}
           onRemove={() => {

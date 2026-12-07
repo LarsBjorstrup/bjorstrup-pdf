@@ -21,13 +21,13 @@
   background: var(--panel, #fff);
   color: var(--text, #1f1d1a);
   box-shadow: 0 8px 28px rgb(0 0 0 / 0.18);
-  font-size: 13px;
+  font-size: calc(13 / 13 * 1rem);
   outline: none;
 }
 
 .sig-dialog h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: calc(15 / 13 * 1rem);
   font-weight: 600;
 }
 
@@ -38,7 +38,7 @@
 }
 
 .sig-tab {
-  height: 30px;
+  height: calc(30 / 13 * 1rem);
   padding: 0 12px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -105,7 +105,7 @@
   left: 50%;
   transform: translate(-50%, calc(-100% - 6px));
   color: #767067;
-  font-size: 15px;
+  font-size: calc(15 / 13 * 1rem);
   letter-spacing: 0.02em;
   white-space: nowrap;
   pointer-events: none;
@@ -120,7 +120,7 @@
 }
 
 .sig-btn {
-  height: 28px;
+  height: calc(28 / 13 * 1rem);
   padding: 0 12px;
   border: 1px solid var(--border, #d8d3c9);
   border-radius: 6px;
@@ -258,7 +258,7 @@
   margin: 0;
   overflow: auto;
   color: #b3261e;
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   line-height: 1.4;
 }
 
@@ -277,7 +277,7 @@
 .sig-muted {
   margin: 0;
   color: var(--muted, #6b665e);
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   line-height: 1.4;
 }
 
@@ -292,7 +292,7 @@
   border: 1px solid color-mix(in srgb, var(--danger, #b3261e) 40%, transparent);
   border-radius: 6px;
   color: var(--danger, #b3261e);
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
 }
 
 .sig-actions {
@@ -371,7 +371,7 @@
   background: var(--panel, #fff);
   color: var(--text, #1f1d1a);
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.14);
-  font-size: 13px;
+  font-size: calc(13 / 13 * 1rem);
   outline: none;
 }
 

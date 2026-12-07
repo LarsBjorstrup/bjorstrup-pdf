@@ -1,4 +1,4 @@
-import type { UiFont } from "../shared/api";
+import type { UiFont, UiFontSize } from "../shared/api";
 
 export const DEFAULT_UI_FONT: UiFont = "lars1";
 
@@ -12,6 +12,40 @@ export const LARS1_UI_FONT_SCALE = 1.2;
 export function uiFontScale(font: UiFont): number {
   return font === "lars1" ? LARS1_UI_FONT_SCALE : 1;
 }
+
+
+/** Brugervalgt størrelse for normalskriften (v1.07). Normal er standard. */
+export const DEFAULT_UI_FONT_SIZE: UiFontSize = "normal";
+
+export const UI_FONT_SIZE_LABELS: Readonly<Record<UiFontSize, string>> = {
+  small: "Small",
+  normal: "Normal",
+  large: "Large",
+  xlarge: "Extra large",
+};
+
+/** Faktor ift. Normal. Lille 15 % mindre, stor 20 % større, ekstra stor 40 % større. */
+export const UI_FONT_SIZE_SCALE: Readonly<Record<UiFontSize, number>> = {
+  small: 0.85,
+  normal: 1,
+  large: 1.2,
+  xlarge: 1.4,
+};
+
+export const UI_FONT_SIZE_IDS = Object.keys(UI_FONT_SIZE_LABELS) as UiFontSize[];
+
+export function isUiFontSize(value: unknown): value is UiFontSize {
+  return typeof value === "string" && (UI_FONT_SIZE_IDS as readonly string[]).includes(value);
+}
+
+export function sanitizeUiFontSize(value: unknown): UiFontSize {
+  return isUiFontSize(value) ? value : DEFAULT_UI_FONT_SIZE;
+}
+
+export function uiFontSizeScale(size: UiFontSize): number {
+  return UI_FONT_SIZE_SCALE[size];
+}
+
 
 /** Etiketter i dialogen "Interface font" (rækkefølgen her er rækkefølgen i dialogen). */
 export const UI_FONT_LABELS: Readonly<Record<UiFont, string>> = {
@@ -43,10 +77,12 @@ export function sanitizeUiFont(value: unknown): UiFont {
   return isUiFont(value) ? value : DEFAULT_UI_FONT;
 }
 
-/** Sætter data-ui-font og --ui-font på <html>; :root bruger font-family: var(--ui-font). */
-export function applyUiFont(font: UiFont): void {
+/** Sætter skrift og størrelse på <html> før første render og ved ændring. */
+export function applyUiFont(font: UiFont, size: UiFontSize = DEFAULT_UI_FONT_SIZE): void {
   const root = document.documentElement;
   root.dataset.uiFont = font;
+  root.dataset.uiFontSize = size;
   root.style.setProperty("--ui-font", UI_FONT_STACKS[font]);
   root.style.setProperty("--ui-font-scale", String(uiFontScale(font)));
+  root.style.setProperty("--ui-font-size-scale", String(uiFontSizeScale(size)));
 }

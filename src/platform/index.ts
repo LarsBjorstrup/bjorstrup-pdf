@@ -13,7 +13,7 @@ import type {
   Unsubscribe,
   UpdateStatus,
 } from "../shared/api";
-import { sanitizeUiFont } from "../lib/uiFont";
+import { sanitizeUiFont, sanitizeUiFontSize } from "../lib/uiFont";
 
 /** A PDF loaded into memory. `path` is null for browser files. */
 export interface LoadedFile {
@@ -150,6 +150,7 @@ const DEFAULT_SETTINGS: Settings = {
   theme: "light",
   nightReading: false,
   uiFont: "lars1",
+  uiFontSize: "normal",
 };
 
 function readBrowserSettings(): Settings {
@@ -162,6 +163,7 @@ function readBrowserSettings(): Settings {
       theme: theme === "dark" || theme === "light" || theme === "system" ? (theme as ThemePreference) : "light",
       nightReading: obj.nightReading === true,
       uiFont: sanitizeUiFont(obj.uiFont),
+      uiFontSize: sanitizeUiFontSize(obj.uiFontSize),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -234,7 +236,7 @@ function createBrowserPlatform(): Platform {
     setSettings: async (patch) => {
       const next: Settings = { ...readBrowserSettings(), ...patch };
       try {
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify({ theme: next.theme, nightReading: next.nightReading, uiFont: sanitizeUiFont(next.uiFont) }));
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify({ theme: next.theme, nightReading: next.nightReading, uiFont: sanitizeUiFont(next.uiFont), uiFontSize: sanitizeUiFontSize(next.uiFontSize) }));
       } catch {
         // Storage unavailable (private mode): keep the in-memory value only.
       }

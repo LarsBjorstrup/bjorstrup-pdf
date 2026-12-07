@@ -1,4 +1,4 @@
-import type { FolioTestHooks, FolioTestState, TestWriteOutcome, ThemePreference, ToolName, UiFont } from "./shared/api";
+import type { FolioTestHooks, FolioTestState, TestWriteOutcome, ThemePreference, ToolName, UiFont, UiFontSize } from "./shared/api";
 import type { Platform } from "./platform";
 import { getRecent } from "./lib/db";
 import type { RecentEntry } from "./lib/db";
@@ -17,6 +17,7 @@ export interface TestUiState {
   theme: ThemePreference;
   nightReading: boolean;
   uiFont: UiFont;
+  uiFontSize: UiFontSize;
   searchQuery: string;
   searchResults: number;
   lastToast: string | null;
@@ -30,6 +31,7 @@ export interface TestAppActions {
   setTheme(theme: ThemePreference): Promise<void>;
   setNightReading(enabled: boolean): Promise<void>;
   setUiFont(font: UiFont): Promise<void>;
+  setUiFontSize(size: UiFontSize): Promise<void>;
   setTool(name: ToolName): void;
   /** Explicit Save (as the toolbar button). */
   save(): Promise<boolean>;
@@ -95,7 +97,7 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
         rotation: view?.rotation ?? 0, spread: view?.spread ?? false, sidebarOpen: ui.sidebarOpen,
         dirty: s.dirty, tool: ui.tool, canUndo: s.canUndo, canRedo: s.canRedo,
         search: { query: ui.searchQuery || find.query, current: find.current, total: find.total, results: ui.searchResults },
-        theme: ui.theme, nightReading: ui.nightReading, uiFont: ui.uiFont, encrypted: c.encrypted, lastToast: ui.lastToast,
+        theme: ui.theme, nightReading: ui.nightReading, uiFont: ui.uiFont, uiFontSize: ui.uiFontSize, encrypted: c.encrypted, lastToast: ui.lastToast,
       };
     },
     openPath: (path) => actions.openPath(path),
@@ -194,6 +196,8 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
     setTheme: (theme) => actions.setTheme(theme),
     getUiFont: () => actions.getUiState().uiFont,
     setUiFont: (font) => actions.setUiFont(font),
+    getUiFontSize: () => actions.getUiState().uiFontSize,
+    setUiFontSize: (size) => actions.setUiFontSize(size),
     renderedPageCount: () => c.renderedPageCount(),
   };
 

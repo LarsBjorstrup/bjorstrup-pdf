@@ -16,7 +16,7 @@ import { decodeSettingsBytes, parseSettingsText } from "../../electron/settingsC
 describe("settingsCore", () => {
   it("defaults: auto-update off, no feed, light theme", () => {
     expect(defaultSettings()).toEqual({
-      version: 1, window: { ...DEFAULT_WINDOW }, autoUpdate: false, updateFeedUrl: null, theme: "light", nightReading: false, uiFont: "lars1",
+      version: 1, window: { ...DEFAULT_WINDOW }, autoUpdate: false, updateFeedUrl: null, theme: "light", nightReading: false, uiFont: "lars1", uiFontSize: "normal",
     });
   });
 
@@ -31,6 +31,7 @@ describe("settingsCore", () => {
       theme: "dark",
       nightReading: true,
       uiFont: "verdana",
+      uiFontSize: "large",
     });
     expect(valid).toEqual({
       version: 1,
@@ -40,6 +41,7 @@ describe("settingsCore", () => {
       theme: "dark",
       nightReading: true,
       uiFont: "verdana",
+      uiFontSize: "large",
     });
   });
 
@@ -141,5 +143,31 @@ describe("uiFont (v1.05)", () => {
     expect(isUiFont("lars1")).toBe(true);
     expect(isUiFont("helvetica")).toBe(false);
     expect(isUiFont(undefined)).toBe(false);
+  });
+});
+
+describe("uiFontSize (v1.07)", () => {
+  it("standard er Normal, og ukendte værdier falder tilbage", () => {
+    expect(defaultSettings().uiFontSize).toBe("normal");
+    for (const size of ["small", "normal", "large", "xlarge"] as const) expect(sanitizeSettings({ uiFontSize: size }).uiFontSize).toBe(size);
+    expect(sanitizeSettings({ uiFontSize: "huge" }).uiFontSize).toBe("normal");
+    expect(sanitizeSettings({ uiFontSize: "Normal" }).uiFontSize).toBe("normal");
+    expect(sanitizeSettings({ uiFontSize: 2 }).uiFontSize).toBe("normal");
+    expect(sanitizeSettings({ uiFontSize: null }).uiFontSize).toBe("normal");
+    expect(sanitizeSettings({ theme: "dark" }).uiFontSize).toBe("normal");
+  });
+
+  it("sanitizeSettingsPatch tager gyldige størrelser og afviser ugyldige", () => {
+    expect(sanitizeSettingsPatch({ uiFontSize: "xlarge" })).toEqual({ uiFontSize: "xlarge" });
+    expect(sanitizeSettingsPatch({ uiFontSize: "small", uiFont: "arial" })).toEqual({ uiFontSize: "small", uiFont: "arial" });
+    expect(sanitizeSettingsPatch({ uiFontSize: "huge" })).toBeNull();
+    expect(sanitizeSettingsPatch({ uiFontSize: "" })).toBeNull();
+    expect(sanitizeSettingsPatch({ uiFontSize: null })).toBeNull();
+  });
+
+  it("mergeSettings bevarer skrifttypen, når kun størrelsen ændres", () => {
+    const next = mergeSettings(defaultSettings(), { uiFontSize: "large" });
+    expect(next.uiFont).toBe("lars1");
+    expect(next.uiFontSize).toBe("large");
   });
 });

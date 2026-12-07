@@ -1,7 +1,7 @@
 // v1.07: Lars 1 vises 20 % større end de øvrige brugerfladeskrifter, uden at layoutet klippes.
 import { test, expect } from "playwright/test";
 import path from "node:path";
-import { FIX, launch, waitForView, waitForDocument, closeApp, tmpDir, type Launched } from "./helpers";
+import { FIX, launch, waitForView, waitForDocument, state, closeApp, tmpDir, type Launched } from "./helpers";
 
 let l: Launched | null = null;
 test.afterEach(async () => { await closeApp(l); l = null; });
@@ -82,4 +82,99 @@ test("værktøjslinjen klipper ikke ved Lars 1, når et dokument er åbent", asy
   });
   expect(overflowed).toEqual([]);
   await page.screenshot({ path: path.join(shotDir, "efter-vaerktoejslinje.png") });
+});
+
+
+const sizeVar = (page: import("playwright/test").Page) =>
+  page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ui-font-size-scale").trim());
+
+test("tekststørrelse: Normal er standard, valgene slår igennem straks, og Extra large klipper ikke", async () => {
+  const profile = tmpDir();
+  l = await launch(profile);
+  const page = l.page;
+  await waitForView(page, "library");
+  await page.evaluate(async () => { await document.fonts.ready; });
+
+  expect(await sizeVar(page)).toBe("1");
+  expect((await state(page)).uiFontSize).toBe("normal");
+  // Lars 1 + Normal = 13 × 1,2
+  expect(await bodySize(page)).toBeCloseTo(15.6, 1);
+
+  await page.getByTestId("library-font").click();
+  const dialog = page.getByTestId("font-dialog");
+  await expect(dialog).toBeVisible();
+  await expect(page.getByTestId("font-size-normal")).toBeChecked();
+
+  await page.getByTestId("font-size-small").check();
+  await expect.poll(() => sizeVar(page)).toBe("0.85");
+  expect(await bodySize(page)).toBeCloseTo(13.26, 1); // 13 × 1,2 × 0,85
+  await expect.poll(async () => (await state(page)).uiFontSize).toBe("small");
+
+  await page.getByTestId("font-size-large").check();
+  await expect.poll(() => sizeVar(page)).toBe("1.2");
+  expect(await bodySize(page)).toBeCloseTo(18.72, 1); // 13 × 1,2 × 1,2
+
+  await page.getByTestId("font-size-xlarge").check();
+  await expect.poll(() => sizeVar(page)).toBe("1.4");
+  expect(await bodySize(page)).toBeCloseTo(21.84, 1); // 13 × 1,2 × 1,4
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 2 && el.scrollHeight <= el.clientHeight + 2)).toBe(true);
+  const hero = page.locator(".library-hero h1");
+  expect(await hero.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  const openBtn = page.getByRole("button", { name: /Open a PDF file/i });
+  expect(await openBtn.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+  await page.screenshot({ path: path.join(shotDir, "efter-ekstra-stor-startside.png"), fullPage: true });
+  await page.getByTestId("font-close").click();
+
+  // Uden Lars 1-korrektion: Arial + Extra large = 13 × 1,4
+  await page.evaluate(() => window.__folioTest!.setUiFont("arial"));
+  await expect.poll(() => bodySize(page)).toBeCloseTo(18.2, 1);
+
+  await closeApp(l);
+  l = await launch(profile);
+  await waitForView(l.page, "library");
+  expect((await state(l.page)).uiFontSize).toBe("xlarge");
+  expect((await state(l.page)).uiFont).toBe("arial");
+  expect(await sizeVar(l.page)).toBe("1.4");
+  expect(await bodySize(l.page)).toBeCloseTo(18.2, 1);
+});
+
+test("Extra large klipper ikke værktøjslinje eller underskriftsdialog", async () => {
+  l = await launch(tmpDir(), [FIX("small.pdf")]);
+  const page = l.page;
+  await waitForDocument(page, "small.pdf");
+  await page.evaluate(() => window.__folioTest!.setUiFontSize("xlarge"));
+  await expect.poll(() => sizeVar(page)).toBe("1.4");
+  const toolbar = page.locator(".toolbar");
+  expect(await toolbar.evaluate((el) => el.scrollHeight <= el.clientHeight + 2)).toBe(true);
+  const overflowed = await toolbar.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return Array.from(el.querySelectorAll("button, .icon-btn, .btn")).filter((b) => {
+      const br = (b as HTMLElement).getBoundingClientRect();
+      return br.bottom > r.bottom + 2 || br.top < r.top - 2;
+    }).map((b) => (b as HTMLElement).getAttribute("aria-label") || "?");
+  });
+  expect(overflowed).toEqual([]);
+  await page.screenshot({ path: path.join(shotDir, "efter-ekstra-stor-vaerktoejslinje.png") });
+
+  await page.keyboard.press("g");
+  const pad = page.getByTestId("sig-pad");
+  await expect(pad).toBeVisible();
+  const sig = page.locator(".sig-dialog");
+  await expect(sig).toBeVisible();
+  const sigSize = await sig.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  // 13 × 1,2 × 1,4
+  expect(sigSize).toBeCloseTo(21.84, 1);
+  expect(await sig.evaluate((el) => el.scrollWidth <= el.clientWidth + 2 && el.scrollHeight <= el.clientHeight + 2)).toBe(true);
+  const hint = page.locator(".sig-pad-hint");
+  if (await hint.count()) {
+    const padBox = await pad.boundingBox();
+    const hintBox = await hint.boundingBox();
+    expect(padBox && hintBox).toBeTruthy();
+    if (padBox && hintBox) {
+      expect(hintBox.x + 1).toBeGreaterThanOrEqual(padBox.x);
+      expect(hintBox.x + hintBox.width).toBeLessThanOrEqual(padBox.x + padBox.width + 2);
+    }
+  }
+  await page.screenshot({ path: path.join(shotDir, "efter-ekstra-stor-underskrift.png") });
 });
