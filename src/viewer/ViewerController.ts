@@ -278,6 +278,8 @@ export class ViewerController {
   private textCache = new Map<number, string>();
   private state: EditorState = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
   private findStatus: FindStatus = { query: "", phase: "idle", current: 0, total: 0 };
+  /** Højst én genstart af en igangværende søgning efter skalaskift (E10). */
+  private findRestartedFor: string | null = null;
   private params: ToolParams = { highlightColor: "#FFFF98", inkColor: "#1F1D1A", inkThickness: 2, textColor: "#1F1D1A", textSize: 14 };
 
   /** `container` must be position:absolute with an inner `div.pdfViewer` (`viewerElement`). */
@@ -478,12 +480,32 @@ export class ViewerController {
     this.cleanups.push(() => window.removeEventListener("keydown", onEscape));
 
     let raf = 0;
-    const observer = new ResizeObserver(() => {
+    let lastBoxW = -1;
+    let lastBoxH = -1;
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentRect;
+      if (!box) return;
+      // Windows kan sende ResizeObserver uden reel størrelsesændring; et unødigt skalaskift
+      // midt i en søgning kan efterlade pdf.js' FindController i «pending» uden resultat (E10).
+      const w = Math.round(box.width);
+      const h = Math.round(box.height);
+      if (w === lastBoxW && h === lastBoxH) return;
+      lastBoxW = w;
+      lastBoxH = h;
       if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
+        if (!this.doc) return;
         const v = this.viewer.currentScaleValue;
-        if (this.doc && PRESETS.has(v)) this.viewer.currentScaleValue = v;
+        if (!PRESETS.has(v)) return;
+        const before = this.viewer.currentScale;
+        this.viewer.currentScaleValue = v;
+        const q = this.findStatus.query;
+        const scaleChanged = Math.abs(this.viewer.currentScale - before) > 1e-4;
+        if (q && this.findStatus.phase === "pending" && scaleChanged && this.findRestartedFor !== q) {
+          this.findRestartedFor = q;
+          this.find(q, { resume: true });
+        }
       });
     });
     observer.observe(container);
@@ -890,9 +912,10 @@ export class ViewerController {
 
   // ---- search ----
   getFindStatus(): FindStatus { return { ...this.findStatus }; }
-  find(query: string, opts: { previous?: boolean; again?: boolean } = {}): void {
+  find(query: string, opts: { previous?: boolean; again?: boolean; resume?: boolean } = {}): void {
     if (!this.doc) return;
     if (!query) return this.clearFind();
+    if (!opts.resume) this.findRestartedFor = null;
     if (!opts.again || query !== this.findStatus.query) this.setFind({ query, phase: "pending", current: 0, total: 0 });
     this.bus.dispatch("find", {
       source: null, type: opts.again ? "again" : "", query, caseSensitive: false, entireWord: false,
@@ -902,6 +925,7 @@ export class ViewerController {
   findNext(): void { this.find(this.findStatus.query, { again: true }); }
   findPrevious(): void { this.find(this.findStatus.query, { again: true, previous: true }); }
   clearFind(): void {
+    this.findRestartedFor = null;
     this.bus.dispatch("findbarclose", { source: null });
     this.setFind({ query: "", phase: "idle", current: 0, total: 0 });
   }

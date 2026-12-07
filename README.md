@@ -13,7 +13,7 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
 - **Værktøjer:** V vælg, H markér (flere farver), D tegn (farve og tykkelse), T tekst (farve og størrelse) og G underskrift.
 - **Fortryd og gentag:** Ctrl+Z og Ctrl+Y eller knapperne på værktøjslinjen. Gentag efterlader ingen markeringsramme, og Esc fjerner altid en markering (Esc sletter intet). Knapperne følger, om der er noget at fortryde eller gentage. Fortryder man tilbage til den sidst gemte tilstand, står dokumentet som gemt igen.
 - **Gem:**
-  - Ctrl+S (Gem) spørger først: «Overwrite», «Save as…» eller «Cancel». «Cancel» er valgt på forhånd og er den fremhævede (grønne) knap. Det sker også, når man vælger «Save» i beskeden om ikke-gemte ændringer.
+  - Ctrl+S (Gem) spørger først: «Overwrite», «Save as…» eller «Cancel». «Cancel» er valgt på forhånd og er den fremhævede (grønne) knap. I beskeden «Save changes to …?» er «Cancel» ligeledes fremhævet og forvalgt (Enter og Esc vælger Cancel). Vælger man «Save» der, kommer overskrivningsspørgsmålet som ovenfor.
   - Ctrl+Skift+S eller knappen «Save as…» gemmer en ny fil, som derefter er den åbne fil.
   - Ctrl+E (Eksportér kopi) gemmer en kopi og lader det åbne dokument være uændret.
   - Er filen ændret af et andet program, efter Bjorstrup-PDF åbnede den, overskriver Gem den ikke. Brug Gem som.

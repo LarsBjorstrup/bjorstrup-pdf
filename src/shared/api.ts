@@ -221,7 +221,7 @@ export interface FolioTestHooks {
   getState(): FolioTestState;
   openPath(path: string): Promise<boolean>;
   goToLibrary(): Promise<void>;
-  search(query: string): Promise<{ current: number; total: number }>;
+  search(query: string): Promise<{ current: number; total: number; timedOut: boolean }>;
   goToPage(page: number): Promise<void>;
   setTool(name: ToolName): void;
   addTestHighlight(pageIndex: number): Promise<boolean>;

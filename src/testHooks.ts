@@ -107,7 +107,7 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
       c.find(query);
       let last = -1;
       let stable = 0;
-      await waitFor(() => {
+      const done = await waitFor(() => {
         const f = c.getFindStatus();
         if (f.phase === "notfound") return true;
         stable = f.phase !== "pending" && f.total === last ? stable + 1 : 0;
@@ -115,7 +115,7 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
         return stable >= 4;
       }, 15_000);
       const f = c.getFindStatus();
-      return { current: f.current, total: f.total };
+      return { current: f.current, total: f.total, timedOut: done === null };
     },
     goToPage: async (page) => {
       c.goToPage(page);
