@@ -1,4 +1,4 @@
-# Byggevejledning for Bjorstrup-PDF v1.05
+# Byggevejledning for Bjorstrup-PDF v1.06
 
 ## På Windows (anbefalet til den endelige installer)
 
@@ -9,9 +9,9 @@
    npm run dist:win
    ```
 3. Resultatet ligger i `release/`:
-   - `Bjorstrup-PDF-Setup-1.0.5.exe`: NSIS-installer til den aktuelle bruger, med genveje og tilknytning til PDF-filer.
-   - `Bjorstrup-PDF-1.0.5-portable.exe`: kan køres uden installation og opdaterer sig ikke selv.
-   - `Bjorstrup-PDF-1.0.5-win.zip`: den udpakkede app.
+   - `Bjorstrup-PDF-Setup-1.0.6.exe`: NSIS-installer til den aktuelle bruger, med genveje og tilknytning til PDF-filer.
+   - `Bjorstrup-PDF-1.0.6-portable.exe`: kan køres uden installation og opdaterer sig ikke selv.
+   - `Bjorstrup-PDF-1.0.6-win.zip`: den udpakkede app.
 
 Installeren er ikke kodesigneret, så Windows SmartScreen kan advare ved første start.
 
@@ -71,7 +71,7 @@ Kør ikke `npm run e2e`. Den kommando bygger og starter den upakkede udviklingsa
 E2E kræver Node 22.12 eller nyere (Electron 45 kræver det). Node 20.16 er ikke nok.
 
 1. Installér Node 22.12 eller nyere (inkl. npm), gerne Node 24, hvis det ikke allerede er gjort.
-2. Udpak `Bjorstrup-PDF-TEST-1.0.5-win.zip`.
+2. Udpak `Bjorstrup-PDF-TEST-1.0.6-win.zip`.
 3. Åbn en kommandoprompt i mappen `app` (fra kildekoden).
 4. Kør:
 
@@ -92,7 +92,7 @@ Den portable fil kan startes manuelt, men e2e skal pege på exe-filen fra den ud
 
 Formål: Esther og Åge kan gentest D1/D2 direkte mod produktkoden ved at styre exe'en udefra med Playwright over CDP og lægge langsom billedafkodning på udefra. Produktet selv ser bort fra fejlfindingsflag (N7).
 
-- Placering: KUN på den fælles computer (boksen) i `/workspace/bjorstrup-pdf-kontrol/`: én zip (`Bjorstrup-PDF-1.0.5-STYRBAR-win-ALDRIG-UDRUL.zip`), `MANIFEST-sha256.txt` (sha256 for hver fil i zippen), `ZIP-sha256.txt` og `LAES-FOERST.txt`. Den ligger IKKE i Google Drev, fordi projektmappen synkroniseres til Lars' pc. Ingen installer, ingen filtilknytning. Må aldrig gives til brugere, lægges i produktmappen eller udrulles. Esther får den overført direkte til sin testmaskine efter aftale med Bossman.
+- Placering: KUN på den fælles computer (boksen) i `/workspace/bjorstrup-pdf-kontrol/`: én zip (`Bjorstrup-PDF-1.0.6-STYRBAR-win-ALDRIG-UDRUL.zip`), `MANIFEST-sha256.txt` (sha256 for hver fil i zippen), `ZIP-sha256.txt` og `LAES-FOERST.txt`. Den ligger IKKE i Google Drev, fordi projektmappen synkroniseres til Lars' pc. Ingen installer, ingen filtilknytning. Må aldrig gives til brugere, lægges i produktmappen eller udrulles. Esther får den overført direkte til sin testmaskine efter aftale med Bossman.
 - Samme `app.asar` som produktet (bevis: identisk sha256 i `asar-kontrol.txt`). Eneste forskel: exe-navnet `Bjorstrup-PDF-STYRBAR.exe` og sikringen `EnableNodeCliInspectArguments` = til. Produktets kode læser denne sikring i sin egen exe, når der er givet et fejlfindingsflag. Fjernstyring kræver både exe-navnet med STYRBAR og sikringen. Ellers fjernes Chromiums fejlfindingsflag, før DevTools-serveren starter, programmet starter normalt, og startloggen får `event=debug-switch-ignored`. I produktet virker Node-flagene `--inspect`, `--inspect-brk` og `--inspect-port` ikke (sikringen EnableNodeCliInspectArguments er slået fra), `NODE_OPTIONS` ignoreres (EnableNodeOptionsEnvironmentVariable fra), og `ELECTRON_RUN_AS_NODE` ignoreres (RunAsNode fra). Startlogglinjen er fx `event=debug-switch-ignored switches=inspect-brk,remote-debugging-port env=ELECTRON_RUN_AS_NODE`; den indeholder kun navne fra en fast liste i koden, aldrig værdier, porte, filnavne eller stier. `NODE_OPTIONS` fjernes af Electron selv, før app-koden kører, og giver derfor ingen loglinje.
 - Datamappe: `%APPDATA%\Bjorstrup-PDF STYRBAR Portable` (portable) eller `%APPDATA%\Bjorstrup-PDF STYRBAR` (zip). Den rører aldrig Lars' data.
 
@@ -154,7 +154,7 @@ const cdp = await page.context().newCDPSession(page);
 await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
 ```
 
-Opskrift (kun brugerfladen, ingen testkroge): åbn en PDF med mindst 4 sider, gå til side 2, tryk G, tegn en underskrift, klik «Approve and add signature» og blad straks (inden for et sekund) videre til side 4 med PageDown eller rullehjulet. I v1.01 og v1.02 springer visningen tilbage til side 2, når underskriften er tegnet (N8). Start derefter en ny underskrift og godkend: i v1.01/v1.02 lander den på side 2 (D1). I v1.03 bliver visningen på side 4, og den nye underskrift lander på side 4. Forventet: D1 (underskriften lander på side 1 i stedet for den aktuelle side) og/eller D2 (gem/eksport af formularen afbrydes) kan udløses i v1.01. Mod STYRBAR 1.0.5 skal de ikke kunne udløses. Brug en isoleret Windows-profil eller testmappe, så v1.01 ikke rører Lars' data (v1.01 bruger `%APPDATA%\Bjorstrup-PDF`).
+Opskrift (kun brugerfladen, ingen testkroge): åbn en PDF med mindst 4 sider, gå til side 2, tryk G, tegn en underskrift, klik «Approve and add signature» og blad straks (inden for et sekund) videre til side 4 med PageDown eller rullehjulet. I v1.01 og v1.02 springer visningen tilbage til side 2, når underskriften er tegnet (N8). Start derefter en ny underskrift og godkend: i v1.01/v1.02 lander den på side 2 (D1). I v1.03 bliver visningen på side 4, og den nye underskrift lander på side 4. Forventet: D1 (underskriften lander på side 1 i stedet for den aktuelle side) og/eller D2 (gem/eksport af formularen afbrydes) kan udløses i v1.01. Mod STYRBAR 1.0.6 skal de ikke kunne udløses. Brug en isoleret Windows-profil eller testmappe, så v1.01 ikke rører Lars' data (v1.01 bruger `%APPDATA%\Bjorstrup-PDF`).
 
 ### Bevis for at produktet afviser fjernfejlfinding
 
