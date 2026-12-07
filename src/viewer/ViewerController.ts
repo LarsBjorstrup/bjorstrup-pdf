@@ -111,6 +111,8 @@ export interface EditorUIManagerLike {
   highlightSelection?(methodOfCreation?: string): void;
   /** D6: fjerner markeringen af alle editorer (sletter intet). */
   unselectAll?(): void;
+  /** pdf.js' aktuelle redigeringstilstand. */
+  getMode?(): number;
   imageManager?: ImageManagerLike;
 }
 export interface PageViewLike { div: HTMLDivElement; renderingState: number; pdfPage: PDFPageProxy | null; viewport: ReturnType<PDFPageProxy["getViewport"]> }
@@ -348,6 +350,21 @@ export class ViewerController {
     // Ø1: Ctrl+hjul zoomer om markøren. Musehjul (linje/side-delta eller stor pixel-delta): ét trin pr.
     // hændelse. Touchpad-knib (små pixel-deltaer): glidende zoom, samlet pr. animationsramme.
     // Hjul uden Ctrl ruller som før.
+    let ctrlHeld = false;
+    const trackCtrl = (e: KeyboardEvent): void => {
+      ctrlHeld = e.ctrlKey;
+    };
+    const releaseCtrl = (): void => {
+      ctrlHeld = false;
+    };
+    window.addEventListener("keydown", trackCtrl, true);
+    window.addEventListener("keyup", trackCtrl, true);
+    window.addEventListener("blur", releaseCtrl);
+    this.cleanups.push(() => {
+      window.removeEventListener("keydown", trackCtrl, true);
+      window.removeEventListener("keyup", trackCtrl, true);
+      window.removeEventListener("blur", releaseCtrl);
+    });
     let pinchFactor = 1;
     let pinchOrigin: [number, number] = [0, 0];
     let pinchGen = -1;
@@ -370,7 +387,9 @@ export class ViewerController {
       e.preventDefault();
       if (e.deltaY === 0) return;
       const origin: [number, number] = [e.clientX, e.clientY];
-      if (e.deltaMode === WheelEvent.DOM_DELTA_PIXEL && Math.abs(e.deltaY) < 50) {
+      // Review M2: knib på touchpad kommer som ctrlKey-hjul UDEN fysisk nedtrykket Ctrl (som i pdf.js' app.js).
+      // Med fysisk Ctrl er det et musehjul: altid ét trin, uanset Windows' rullehastighed.
+      if (!ctrlHeld && e.deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
         if (pinchGen !== this.generation) pinchFactor = 1;
         pinchGen = this.generation;
         pinchFactor *= Math.exp(-e.deltaY / 100);
@@ -397,7 +416,9 @@ export class ViewerController {
       if (shortcut || key === "delete" || key === "backspace") {
         const gen = this.generation;
         setTimeout(() => {
-          if (gen === this.generation) this.scheduleDirtyCheck();
+          if (gen !== this.generation) return;
+          this.scheduleDirtyCheck();
+          this.scheduleStaleSelectionCheck(); // review L2: pdf.js' egne genveje sender ikke altid en hændelse
         }, 0);
       }
     };
@@ -1027,7 +1048,9 @@ export class ViewerController {
     }, 0);
   }
   private clearStaleSelection(): void {
-    if (!this.doc || this.mode !== ET.NONE) return;
+    // Review M4: pdf.js' egen tilstand (this.mode opdateres først efter et tilstandsskifte).
+    const mode = this.ui?.getMode?.() ?? this.mode;
+    if (!this.doc || mode !== ET.NONE || this.mode !== ET.NONE) return;
     if (this.containerEl.querySelector(".selectedEditor")) this.unselectEditors();
   }
   private async pageText(doc: PDFDocumentProxy, n: number): Promise<string> {

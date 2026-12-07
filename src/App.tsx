@@ -888,7 +888,7 @@ export default function App({ initialTheme, initialNight, initialUiFont }: AppPr
             void removeFromRecent(entry);
           }} />
       )}
-      {pending && (
+      {pending && overwriteName === null && (
         <UnsavedDialog name={file?.name ?? "this document"} reason={pending.kind} busy={pendingBusy}
           onSave={() => void resolvePending("save")} onDiscard={() => void resolvePending("discard")}
           onCancel={() => void resolvePending("cancel")} />

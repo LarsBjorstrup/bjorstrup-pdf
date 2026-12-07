@@ -137,8 +137,8 @@ test("Ø1: Ctrl+hjul zoomer om markøren, hjul alene ruller", async () => {
   const viewer = page.locator("#viewerContainer");
   const box = await viewer.boundingBox();
   if (!box) throw new Error("#viewerContainer has no bounding box");
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
+  const x = box.x + box.width * 0.4;
+  const y = box.y + box.height * 0.35;
   const scale = async () => (await state(page)).scale;
   const scrollTop = () => viewer.evaluate((el) => el.scrollTop);
   /** Siden under (x, y) og punktets lodrette placering som brøkdel af sidens højde. */
@@ -160,10 +160,11 @@ test("Ø1: Ctrl+hjul zoomer om markøren, hjul alene ruller", async () => {
   await page.waitForTimeout(300);
   const a1 = await anchor();
   console.log("Ø1 anker:", JSON.stringify({ s0, s1: await scale(), a0, a1 }));
-  if (a0 && a1) {
-    expect(a1.page).toBe(a0.page);
-    expect(Math.abs(a1.fy - a0.fy)).toBeLessThan(0.05);
-  }
+  // Review M3: tjekket er obligatorisk og strammere end et top-venstre-anker kan klare.
+  expect(a0).not.toBeNull();
+  expect(a1).not.toBeNull();
+  expect(a1!.page).toBe(a0!.page);
+  expect(Math.abs(a1!.fy - a0!.fy)).toBeLessThan(0.015);
 
   // Hjul uden Ctrl: ruller, zoomer ikke.
   const s1 = await scale();
@@ -192,4 +193,28 @@ test("Ø1: Ctrl+hjul zoomer om markøren, hjul alene ruller", async () => {
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => window.devicePixelRatio)).toBe(dpr);
   expect(await scale()).toBe(s3);
+});
+
+test("D7 (review M6): ikke-gemte ændringer → Save → Cancel i overskriv-dialogen ændrer intet; Overwrite gemmer", async () => {
+  const dir = tmpDir("folio-k11-m6-");
+  const { page, file } = await openCopyWithHighlight(dir, "m6.pdf");
+  const before = sha256File(file);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  const unsaved = page.getByRole("dialog").filter({ hasText: "Save changes to" });
+  await expect(unsaved).toBeVisible();
+  await unsaved.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByTestId("overwrite-dialog")).toBeVisible();
+  // Kun én dialog ad gangen.
+  await expect(unsaved).toBeHidden();
+  await page.keyboard.press("Enter"); // Cancel er forvalgt
+  await expect(page.getByTestId("overwrite-dialog")).toBeHidden();
+  await expect(unsaved).toBeVisible();
+  expect(sha256File(file)).toBe(before);
+  expect((await state(page)).view).toBe("document");
+
+  await unsaved.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByTestId("overwrite-confirm").click();
+  await expect.poll(async () => (await state(page)).view, { timeout: 10_000 }).toBe("library");
+  expect(sha256File(file)).not.toBe(before);
+  expect(count((await inspectPdf(file)).annots, "Highlight")).toBe(1);
 });
