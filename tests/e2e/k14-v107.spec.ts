@@ -178,3 +178,38 @@ test("Extra large klipper ikke værktøjslinje eller underskriftsdialog", async 
   }
   await page.screenshot({ path: path.join(shotDir, "efter-ekstra-stor-underskrift.png") });
 });
+
+
+test("sidetalsfelt og zoomfelt klipper ikke ved Extra large, og PDF-siden skifter ikke størrelse", async () => {
+  l = await launch(tmpDir(), [FIX("large-600.pdf")]);
+  const page = l.page;
+  await waitForDocument(page, "large-600.pdf");
+  const canvas = page.locator(".page canvas").first();
+  await expect(canvas).toBeVisible();
+  const before = await canvas.evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    return { w: b.width, h: b.height, cw: (el as HTMLCanvasElement).width, ch: (el as HTMLCanvasElement).height };
+  });
+
+  await page.evaluate(() => window.__folioTest!.setUiFontSize("xlarge"));
+  await expect.poll(() => sizeVar(page)).toBe("1.4");
+  await page.evaluate(() => window.__folioTest!.goToPage(600));
+  const input = page.getByLabel("Page number");
+  await expect(input).toHaveValue("600");
+  expect(await input.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  const count = page.getByLabel("of 600 pages");
+  await expect(count).toBeVisible();
+  expect(await count.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  const zoom = page.locator(".zoom-select");
+  await expect(zoom).toBeVisible();
+  expect(await zoom.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+
+  const after = await canvas.evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    return { w: b.width, h: b.height, cw: (el as HTMLCanvasElement).width, ch: (el as HTMLCanvasElement).height };
+  });
+  expect(after.w).toBeCloseTo(before.w, 0);
+  expect(after.h).toBeCloseTo(before.h, 0);
+  expect(after.cw).toBe(before.cw);
+  expect(after.ch).toBe(before.ch);
+});

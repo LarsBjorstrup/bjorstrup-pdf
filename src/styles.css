@@ -109,12 +109,12 @@ kbd { font-family: inherit; font-size: calc(11 / 13 * 1rem); padding: 1px 6px; b
 .btn.small { height: calc(24 / 13 * 1rem); padding: 0 10px; font-size: calc(12 / 13 * 1rem); }
 
 .page-input { display: flex; align-items: center; gap: 6px; margin: 0 2px; }
-.page-input input { width: 44px; height: var(--control); text-align: center; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
+.page-input input { width: calc(44 / 13 * 1rem); height: var(--control); text-align: center; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
 .page-count { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .zoom-select, .tool-options select, .field input {
   height: var(--control); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); padding: 0 6px;
 }
-.zoom-select { width: 124px; }
+.zoom-select { width: calc(124 / 13 * 1rem); }
 
 /* ---- popovers & menus ---- */
 .popover-wrap { position: relative; display: flex; }
