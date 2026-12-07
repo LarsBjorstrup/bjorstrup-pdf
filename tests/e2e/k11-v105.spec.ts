@@ -181,6 +181,23 @@ test("Ø1: Ctrl+hjul zoomer om markøren, hjul alene ruller", async () => {
   await expect.poll(scale).toBeGreaterThan(s2);
   expect(await scale()).toBeLessThan(s2 * 1.2);
 
+  // Review 3: fysisk Ctrl + 10 små pixel-deltaer (touchpad-rulning/frit hjul) giver højst ét trin.
+  await page.waitForTimeout(400);
+  const s2b = await scale();
+  await page.mouse.move(x, y);
+  await page.keyboard.down("Control");
+  await viewer.evaluate((el, [px, py]) => {
+    for (let i = 0; i < 10; i++) {
+      el.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -10, deltaMode: 0, clientX: px, clientY: py, bubbles: true, cancelable: true }));
+    }
+  }, [x, y] as [number, number]);
+  await page.keyboard.up("Control");
+  await expect.poll(scale).toBeGreaterThan(s2b);
+  await page.waitForTimeout(300);
+  const s2c = await scale();
+  console.log("Ø1 akkumulering:", JSON.stringify({ s2b, s2c }));
+  expect(s2c).toBeLessThan(s2b * 1.3);
+
   // Ctrl+hjul over værktøjslinjen zoomer hverken Electron-siden eller dokumentet.
   const dpr = await page.evaluate(() => window.devicePixelRatio);
   const s3 = await scale();

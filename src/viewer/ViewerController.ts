@@ -369,6 +369,9 @@ export class ViewerController {
     let pinchOrigin: [number, number] = [0, 0];
     let pinchGen = -1;
     let pinchRaf = 0;
+    let tickAcc = 0;
+    let tickTime = 0;
+    let tickGen = -1;
     const flushPinch = (): void => {
       pinchRaf = 0;
       if (!this.doc || pinchGen !== this.generation) {
@@ -398,7 +401,22 @@ export class ViewerController {
         return;
       }
       const ext = this.viewer as unknown as ViewerExt;
-      if (e.deltaY < 0) ext.increaseScale({ drawingDelay: 180, origin });
+      // Review 3 (middel): fysisk Ctrl + små pixel-deltaer (touchpad-rulning, frit musehjul) samles op,
+      // så ét trin kræver ca. 100 px (som pdf.js' _accumulateTicks). Store deltaer og linje/side-delta: ét trin.
+      let dir = Math.sign(e.deltaY);
+      if (e.deltaMode === WheelEvent.DOM_DELTA_PIXEL && Math.abs(e.deltaY) < 50) {
+        const now = performance.now();
+        if (now - tickTime > 300 || Math.sign(tickAcc) === -dir || tickGen !== this.generation) tickAcc = 0;
+        tickTime = now;
+        tickGen = this.generation;
+        tickAcc += e.deltaY;
+        if (Math.abs(tickAcc) < 100) return;
+        dir = Math.sign(tickAcc);
+        tickAcc -= dir * 100;
+      } else {
+        tickAcc = 0;
+      }
+      if (dir < 0) ext.increaseScale({ drawingDelay: 180, origin });
       else ext.decreaseScale({ drawingDelay: 180, origin });
     };
     container.addEventListener("wheel", onWheel, { passive: false });
