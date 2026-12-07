@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { UI_FONT_IDS, UI_FONT_LABELS, UI_FONT_STACKS } from "../../lib/uiFont";
+import { UI_FONT_IDS, UI_FONT_LABELS, UI_FONT_STACKS, uiFontScale } from "../../lib/uiFont";
 import type { UiFont } from "../../shared/api";
 import { Modal } from "../Modal";
 
@@ -28,7 +28,7 @@ export function FontDialog({ value, onChange, onClose }: FontDialogProps) {
             <label key={id} className="font-option">
               <input ref={id === value ? checkedRef : undefined} type="radio" name="ui-font" value={id} checked={id === value}
                 onChange={() => onChange(id)} />
-              <span data-font-label={id} style={{ fontFamily: UI_FONT_STACKS[id] }}>{UI_FONT_LABELS[id]}</span>
+              <span data-font-label={id} style={{ fontFamily: UI_FONT_STACKS[id], fontSize: `calc(15px * ${uiFontScale(id)})` }}>{UI_FONT_LABELS[id]}</span>
             </label>
           ))}
         </div>
