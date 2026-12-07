@@ -202,7 +202,20 @@ test("sidetalsfelt og zoomfelt klipper ikke ved Extra large, og PDF-siden skifte
   expect(await count.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   const zoom = page.locator(".zoom-select");
   await expect(zoom).toBeVisible();
-  expect(await zoom.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  // scrollWidth på <select> viser ikke option-teksten; mål den valgte tekst i forhold til feltet minus pil.
+  expect(await zoom.evaluate((el) => {
+    const sel = el as HTMLSelectElement;
+    const cs = getComputedStyle(sel);
+    const text = sel.options[sel.selectedIndex]?.text ?? "";
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) throw new Error("ingen canvas");
+    ctx.font = cs.font;
+    const tw = ctx.measureText(text).width;
+    const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    const border = parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth);
+    const arrow = 22;
+    return tw <= sel.clientWidth - pad - border - arrow + 1;
+  })).toBe(true);
 
   const after = await canvas.evaluate((el) => {
     const b = el.getBoundingClientRect();
