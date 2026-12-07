@@ -389,7 +389,7 @@ export class ViewerController {
       const origin: [number, number] = [e.clientX, e.clientY];
       // Review M2: knib på touchpad kommer som ctrlKey-hjul UDEN fysisk nedtrykket Ctrl (som i pdf.js' app.js).
       // Med fysisk Ctrl er det et musehjul: altid ét trin, uanset Windows' rullehastighed.
-      if (!ctrlHeld && e.deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
+      if (!ctrlHeld && e.deltaMode === WheelEvent.DOM_DELTA_PIXEL && Math.abs(e.deltaY) < 50) {
         if (pinchGen !== this.generation) pinchFactor = 1;
         pinchGen = this.generation;
         pinchFactor *= Math.exp(-e.deltaY / 100);
