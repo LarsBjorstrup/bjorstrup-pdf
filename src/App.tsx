@@ -45,8 +45,13 @@ interface AppProps { initialTheme: ThemePreference; initialNight: boolean; initi
 const THEME_ORDER: ThemePreference[] = ["light", "dark", "system"];
 const EMPTY_EDITOR: EditorState = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
 
+/** v1.06 (Lars, punkt 3): en genåbnet fil starter altid på side 1; zoom, drejning og sidevisning huskes. */
 function viewFromEntry(e: RecentEntry): InitialView {
-  return { page: e.page, scale: sanitizeScale(e.scale), rotation: e.rotation, spread: e.spread };
+  return { page: 1, scale: sanitizeScale(e.scale), rotation: e.rotation, spread: e.spread };
+}
+/** Alle åbninger går hertil: side 1 og øverst, uanset hvad der er gemt. */
+function fromFirstPage(v: InitialView | null): InitialView | undefined {
+  return v ? { ...v, page: 1, scrollTop: 0, scrollLeft: 0 } : undefined;
 }
 function isPdfFile(f: File): boolean {
   return f.type === "application/pdf" || /\.pdf$/i.test(f.name);
@@ -262,7 +267,7 @@ export default function App({ initialTheme, initialNight, initialUiFont }: AppPr
     setSignatureOpen(false);
     setSearchOpen(false);
     try {
-      await c.open(loaded.bytes, { signal: ac.signal, initialView: initial ?? undefined, requestPassword: (r) => askPassword(r, loaded.name, seq) });
+      await c.open(loaded.bytes, { signal: ac.signal, initialView: fromFirstPage(initial), requestPassword: (r) => askPassword(r, loaded.name, seq) });
     } catch (err) {
       dropPasswordPrompt(seq);
       if (seq !== openSeq.current || isAbortError(err)) return false;
