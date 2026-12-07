@@ -6,6 +6,7 @@ import path from "node:path";
 import { APP_ORIGIN, IPC } from "../src/shared/api";
 import type { AppInfo, CloseReason, PathResult, ReadFileResult, SaveResult, Settings, ThemePreference, TitleBarTheme } from "../src/shared/api";
 import { constrainBounds } from "./boundsCore";
+import { CLOSE_ANSWER_TIMEOUT_MS, CloseGuard } from "./closeGuardCore";
 import { detectEdition, installDirFor, userDataDirFor } from "./editionCore";
 import { readPdf, savePdf } from "./files";
 import { handleAppProtocol, registerAppScheme } from "./protocol";
@@ -119,9 +120,11 @@ let mainWindow: BrowserWindow | null = null;
 let updater: UpdaterService | null = null;
 let pendingLaunchPath: string | null = findPdfInArgv(process.argv.slice(1), process.cwd(), existsSync);
 let rendererReady = false;
-let dirty = false;
 let forceClose = false;
-let pendingClose: CloseReason | null = null;
+/** v1.09 (E9): siden lytter på lukkeanmodninger. Før det (og efter genindlæsning/nedbrud) kan intet være ugemt. */
+let closeGuardReady = false;
+/** v1.09: kun testbygningen. Testens oprydning (closeApp) melder setDirty(false): luk uden at spørge. */
+let testDiscardOnClose = false;
 let boundsTimer: ReturnType<typeof setTimeout> | null = null;
 /** A4: IPC er registreret, så createWindow() kan kaldes (også fra "second-instance"). */
 let ipcReady = false;
@@ -216,11 +219,54 @@ function scheduleBoundsSave(): void {
   }, BOUNDS_DEBOUNCE_MS);
 }
 
-function requestClose(reason: CloseReason): void {
-  pendingClose = reason;
-  focusWindow();
-  send(IPC.closeRequested, reason);
+/** v1.09: kun testbygningen kan forkorte sikkerhedsnettets ventetid (test af en side, der ikke svarer). */
+function closeAnswerTimeoutMs(): number {
+  const raw = isTest ? Number(process.env.BJPDF_TEST_CLOSE_TIMEOUT_MS) : NaN;
+  return Number.isFinite(raw) && raw > 0 ? raw : CLOSE_ANSWER_TIMEOUT_MS;
 }
+
+/**
+ * v1.09 (E9): hovedprocessen spørger siden ved hver lukning og «Restart and update» (entydigt id pr. anmodning,
+ * en åben anmodning overskrives ikke). Svarer siden ikke i tide, spørges brugeren her; standard er at beholde vinduet.
+ */
+const closeGuard = new CloseGuard(
+  {
+    send: (request) => send(IPC.closeRequested, request),
+    focus: () => focusWindow(),
+    interrupted: () => {
+      quitting = false;
+    },
+    proceed: (reason: CloseReason) => {
+      if (reason === "update") {
+        installNow();
+        return;
+      }
+      forceClose = true;
+      liveWindow()?.close();
+    },
+    askUser: async (signal, reason) => {
+      const win = liveWindow();
+      if (!win) return true;
+      focusWindow();
+      startLog("close-answer-timeout", { reason });
+      const { response } = await dialog.showMessageBox(win, {
+        type: "warning",
+        buttons: ["Keep open", reason === "update" ? "Restart anyway" : "Close anyway"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        title: APP_DISPLAY_NAME,
+        message: `${APP_DISPLAY_NAME} is not responding.`,
+        detail: `It could not be checked whether the document has unsaved changes. If you ${reason === "update" ? "restart" : "close"} anyway, unsaved changes may be lost.`,
+        signal,
+      });
+      return response === 1;
+    },
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  },
+  closeAnswerTimeoutMs(),
+);
 
 function installNow(): boolean {
   forceClose = true;
@@ -312,9 +358,12 @@ function createWindow(): void {
   win.on("leave-full-screen", () => send(IPC.fullscreenChanged, false));
 
   win.on("close", (event) => {
-    if (dirty && !forceClose) {
+    // v1.09 (E9): spørg altid siden; hovedprocessen har ingen egen kopi af «ugemt», der kan halte efter.
+    if (!forceClose && closeGuardReady && !testDiscardOnClose && !win.webContents.isCrashed()) {
       event.preventDefault();
-      requestClose("close");
+      // En forhindret lukning afbryder en igangværende app.quit(); «quitting» nulstilles, når siden viser sin
+      // dialog eller lukningen opgives (closeGuard -> interrupted), ikke før, så en ren lukning stadig går igennem.
+      closeGuard.request("close");
       return;
     }
     if (boundsTimer) clearTimeout(boundsTimer);
@@ -327,13 +376,16 @@ function createWindow(): void {
   });
 
   // A reload or crash discards renderer state, so no unsaved changes remain to guard.
-  win.webContents.on("did-start-loading", () => {
-    dirty = false;
-    pendingClose = null;
+  // v1.09 (Opus-fund 2 og A): først når hovedrammen har skiftet til et nyt dokument (did-navigate: kun hovedrammen,
+  // ikke underrammer, ikke navigation i samme dokument), nulstilles vagten. En blokeret eller mislykket
+  // navigation lader det gamle dokument og vagten være.
+  win.webContents.on("did-navigate", () => {
+    closeGuardReady = false;
+    closeGuard.reset();
   });
   win.webContents.on("render-process-gone", (_event, details) => {
-    dirty = false;
-    pendingClose = null;
+    closeGuardReady = false;
+    closeGuard.reset();
     startLog("render-process-gone", { reason: details.reason, exitCode: details.exitCode });
   });
 
@@ -427,25 +479,29 @@ function registerIpc(up: UpdaterService): void {
     return next;
   });
 
-  listen(IPC.setDirty, (raw) => {
-    if (typeof raw === "boolean") dirty = raw;
+  // v1.09 (E9): appen sender ikke længere «ugemt» hertil. Kun testbygningen: testens oprydning lukker uden dialog.
+  if (isTest) {
+    listen(IPC.setDirty, (raw) => {
+      if (raw === false) testDiscardOnClose = true;
+    });
+  }
+
+  listen(IPC.closeGuardReady, () => {
+    closeGuardReady = true;
   });
 
-  handle(IPC.confirmClose, () => {
-    const reason = pendingClose;
-    pendingClose = null;
-    if (!reason) return;
-    dirty = false;
-    if (reason === "update") {
-      installNow();
-      return;
-    }
-    forceClose = true;
-    liveWindow()?.close();
+  handle(IPC.answerClose, (raw) => {
+    const r = raw as { id?: unknown; dirty?: unknown } | null;
+    if (!r || !Number.isSafeInteger(r.id) || typeof r.dirty !== "boolean") return false;
+    return closeGuard.answer(r.id as number, r.dirty);
   });
 
-  listen(IPC.cancelClose, () => {
-    pendingClose = null;
+  handle(IPC.confirmClose, (raw) => {
+    if (Number.isSafeInteger(raw)) closeGuard.confirm(raw as number);
+  });
+
+  listen(IPC.cancelClose, (raw) => {
+    if (Number.isSafeInteger(raw)) closeGuard.cancel(raw as number);
   });
 
   listen(IPC.setTitleBarTheme, (raw) => {
@@ -492,11 +548,9 @@ function registerIpc(up: UpdaterService): void {
 
   handle(IPC.quitAndInstall, () => {
     if (up.getStatus().state !== "downloaded") return false;
-    if (dirty) {
-      requestClose("update");
-      return true;
-    }
-    return installNow();
+    // v1.09 (E9): samme vej som lukning: siden svarer, om der er ugemte ændringer.
+    closeGuard.request("update");
+    return true;
   });
 
   handle(IPC.openExternal, async (raw) => {

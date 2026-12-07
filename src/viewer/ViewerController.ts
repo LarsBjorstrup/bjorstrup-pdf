@@ -538,6 +538,15 @@ export class ViewerController {
   get password(): string | null { return this.docPassword; }
   get editorMode(): number { return this.mode; }
   isDirty(): boolean { return this.state.dirty; }
+  /**
+   * v1.09 (E9): svaret, når hovedprocessen spørger ved lukning. Beregnes synkront nu og her (ikke via React
+   * eller en ventende microtask), så en ændring lige før lukningen altid tæller; ikke-committet fritekst tæller med.
+   */
+  hasUnsavedChanges(): boolean {
+    if (!this.doc) return false;
+    this.recomputeDirty(this.dirtyCheckModified);
+    return this.state.dirty || this.hasUncommittedText();
+  }
   onDocumentChange(cb: (doc: PDFDocumentProxy | null) => void): () => void {
     return this.events.on("documentchange", (e) => cb(e.doc));
   }

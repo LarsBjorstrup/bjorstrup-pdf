@@ -59,7 +59,9 @@ export const state = (page: Page) => page.evaluate(() => window.__folioTest!.get
 export async function closeApp(l: Launched | null | undefined): Promise<void> {
   if (!l) return;
   try {
-    await l.page.evaluate(() => window.folio?.setDirty(false)).catch(() => undefined);
+    // v1.09: setDirty(false) = testbygningens «luk uden at spørge». Et efterfølgende invoke sikrer, at
+    // hovedprocessen har behandlet beskeden, før app.close() (IPC fra siden behandles i rækkefølge).
+    await l.page.evaluate(async () => { window.folio?.setDirty(false); await window.folio?.isFullscreen(); }).catch(() => undefined);
     await l.app.close();
   } catch {
     /* allerede lukket */

@@ -21,6 +21,8 @@ export const IPC = {
   setDirty: "folio:set-dirty",
   confirmClose: "folio:confirm-close",
   cancelClose: "folio:cancel-close",
+  answerClose: "folio:answer-close",
+  closeGuardReady: "folio:close-guard-ready",
   setTitleBarTheme: "folio:set-title-bar-theme",
   toggleFullscreen: "folio:toggle-fullscreen",
   isFullscreen: "folio:is-fullscreen",
@@ -142,6 +144,11 @@ export interface AppInfo {
 }
 
 export type CloseReason = "close" | "update";
+/** v1.09 (E9): lukkeanmodning fra hovedprocessen. Svaret (answerClose/confirmClose/cancelClose) bærer samme id. */
+export interface CloseRequest {
+  id: number;
+  reason: CloseReason;
+}
 export type Unsubscribe = () => void;
 
 /** Exposed as window.folio by the preload script (desktop edition only). */
@@ -158,11 +165,17 @@ export interface FolioApi {
   getSettings(): Promise<Settings>;
   /** Written to disk before the promise resolves. Rejects on invalid input. */
   setSettings(patch: SettingsPatch): Promise<Settings>;
+  /** v1.09: bruges ikke længere af appen. Kun testbygningen: setDirty(false) = testens oprydning lukker uden dialog. */
   setDirty(dirty: boolean): void;
+  /**
+   * v1.09 (E9): sidens svar på en lukkeanmodning. dirty=false: hovedprocessen lukker/opdaterer straks.
+   * Resolves true, hvis anmodningen stadig er åben (så viser siden «Save changes to …»).
+   */
+  answerClose(id: number, dirty: boolean): Promise<boolean>;
   /** Call after the user resolved the unsaved-changes dialog; proceeds with the pending close/update. */
-  confirmClose(): Promise<void>;
+  confirmClose(id: number): Promise<void>;
   /** Call when the user cancelled the unsaved-changes dialog. */
-  cancelClose(): void;
+  cancelClose(id: number): void;
   setTitleBarTheme(theme: TitleBarTheme): void;
   toggleFullscreen(): Promise<boolean>;
   isFullscreen(): Promise<boolean>;
@@ -171,7 +184,7 @@ export interface FolioApi {
   /** manual=true for an explicit user check; it never downloads automatically when auto-updates are off. */
   checkForUpdates(manual: boolean): Promise<UpdateStatus>;
   downloadUpdate(): Promise<UpdateStatus>;
-  /** Restart and update. If the document is dirty, main emits onCloseRequested("update") first. */
+  /** Restart and update. Main always asks the renderer first via onCloseRequested("update") (v1.09). */
   quitAndInstall(): Promise<boolean>;
   getUpdateStatus(): Promise<UpdateStatus>;
   /** Opens an http(s) URL in the default browser. Returns false if rejected. */
@@ -179,7 +192,8 @@ export interface FolioApi {
   /** Absolute path of a dropped File ("" if it is not a local file). */
   getPathForFile(file: File): string;
   onOpenPath(callback: (path: string) => void): Unsubscribe;
-  onCloseRequested(callback: (reason: CloseReason) => void): Unsubscribe;
+  /** v1.09: hver lukning (og «Restart and update») kommer hertil; siden skal svare med answerClose. */
+  onCloseRequested(callback: (request: CloseRequest) => void): Unsubscribe;
   onUpdateStatus(callback: (status: UpdateStatus) => void): Unsubscribe;
   onFullscreenChanged(callback: (fullscreen: boolean) => void): Unsubscribe;
 }

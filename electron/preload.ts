@@ -2,7 +2,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { IpcRendererEvent } from "electron";
 import { IPC } from "../src/shared/api";
-import type { CloseReason, FolioApi, SaveDialogRequest, SaveRequest, SettingsPatch, TitleBarTheme, Unsubscribe, UpdateStatus } from "../src/shared/api";
+import type { CloseRequest, FolioApi, SaveDialogRequest, SaveRequest, SettingsPatch, TitleBarTheme, Unsubscribe, UpdateStatus } from "../src/shared/api";
 
 function subscribe<T>(channel: string, callback: (value: T) => void): Unsubscribe {
   const listener = (_event: IpcRendererEvent, value: T): void => callback(value);
@@ -23,8 +23,9 @@ const api: FolioApi = {
   getSettings: () => ipcRenderer.invoke(IPC.getSettings),
   setSettings: (patch: SettingsPatch) => ipcRenderer.invoke(IPC.setSettings, patch),
   setDirty: (dirty: boolean) => ipcRenderer.send(IPC.setDirty, dirty),
-  confirmClose: () => ipcRenderer.invoke(IPC.confirmClose),
-  cancelClose: () => ipcRenderer.send(IPC.cancelClose),
+  answerClose: (id: number, dirty: boolean) => ipcRenderer.invoke(IPC.answerClose, { id, dirty }),
+  confirmClose: (id: number) => ipcRenderer.invoke(IPC.confirmClose, id),
+  cancelClose: (id: number) => ipcRenderer.send(IPC.cancelClose, id),
   setTitleBarTheme: (theme: TitleBarTheme) => ipcRenderer.send(IPC.setTitleBarTheme, theme),
   toggleFullscreen: () => ipcRenderer.invoke(IPC.toggleFullscreen),
   isFullscreen: () => ipcRenderer.invoke(IPC.isFullscreen),
@@ -43,7 +44,12 @@ const api: FolioApi = {
     }
   },
   onOpenPath: (callback) => subscribe<string>(IPC.openPath, callback),
-  onCloseRequested: (callback) => subscribe<CloseReason>(IPC.closeRequested, callback),
+  onCloseRequested: (callback) => {
+    const off = subscribe<CloseRequest>(IPC.closeRequested, callback);
+    // v1.09 (E9): først når siden lytter, spørger hovedprocessen ved lukning (før det kan intet være ugemt).
+    ipcRenderer.send(IPC.closeGuardReady);
+    return off;
+  },
   onUpdateStatus: (callback) => subscribe<UpdateStatus>(IPC.updateStatus, callback),
   onFullscreenChanged: (callback) => subscribe<boolean>(IPC.fullscreenChanged, callback),
 };

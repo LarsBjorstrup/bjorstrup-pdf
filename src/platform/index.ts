@@ -1,6 +1,6 @@
 import type {
   AppInfo,
-  CloseReason,
+  CloseRequest,
   Edition,
   FolioApi,
   ReadErrorCode,
@@ -58,9 +58,11 @@ export interface Platform {
   writeTo(path: string, bytes: Uint8Array, mode: SaveMode): Promise<SaveResult>;
   getSettings(): Promise<Settings>;
   setSettings(patch: SettingsPatch): Promise<Settings>;
+  /** Kun browserudgaven bruger den (beforeunload). I Electron spørger hovedprocessen siden ved lukning (v1.09, E9). */
   setDirty(dirty: boolean): void;
-  confirmClose(): Promise<void>;
-  cancelClose(): void;
+  answerClose(id: number, dirty: boolean): Promise<boolean>;
+  confirmClose(id: number): Promise<void>;
+  cancelClose(id: number): void;
   setTitleBarTheme(theme: TitleBarTheme): void;
   toggleFullscreen(): Promise<boolean>;
   isFullscreen(): Promise<boolean>;
@@ -71,7 +73,7 @@ export interface Platform {
   openInstallFolder(): Promise<boolean>;
   openExternal(url: string): Promise<boolean>;
   onOpenPath(cb: (path: string) => void): Unsubscribe;
-  onCloseRequested(cb: (reason: CloseReason) => void): Unsubscribe;
+  onCloseRequested(cb: (request: CloseRequest) => void): Unsubscribe;
   onUpdateStatus(cb: (status: UpdateStatus) => void): Unsubscribe;
   onFullscreenChanged(cb: (fullscreen: boolean) => void): Unsubscribe;
 }
@@ -123,9 +125,11 @@ function createElectronPlatform(api: FolioApi): Platform {
     writeTo,
     getSettings: () => api.getSettings(),
     setSettings: (patch) => api.setSettings(patch),
-    setDirty: (dirty) => api.setDirty(dirty),
-    confirmClose: () => api.confirmClose(),
-    cancelClose: () => api.cancelClose(),
+    // v1.09 (E9): hovedprocessen holder ingen kopi af «ugemt» længere; den spørger siden ved hver lukning.
+    setDirty: () => undefined,
+    answerClose: (id, dirty) => api.answerClose(id, dirty),
+    confirmClose: (id) => api.confirmClose(id),
+    cancelClose: (id) => api.cancelClose(id),
     setTitleBarTheme: (theme) => api.setTitleBarTheme(theme),
     toggleFullscreen: () => api.toggleFullscreen(),
     isFullscreen: () => api.isFullscreen(),
@@ -245,6 +249,7 @@ function createBrowserPlatform(): Platform {
     setDirty: (value) => {
       dirty = value;
     },
+    answerClose: async () => false,
     confirmClose: async () => undefined,
     cancelClose: () => undefined,
     setTitleBarTheme: () => undefined,

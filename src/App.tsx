@@ -37,7 +37,7 @@ const SignatureFlow = lazy(() => import("./signature/SignatureFlow"));
 type View = "library" | "loading" | "document" | "error";
 type InitialView = Partial<ViewState>;
 interface FileMeta { path: string | null; name: string; size: number; readOnly: boolean; mtimeMs?: number }
-type Pending = { kind: CloseReason } | { kind: "action"; run: () => void };
+type Pending = { kind: CloseReason; id: number } | { kind: "action"; run: () => void };
 interface PasswordPrompt { reason: PasswordReason; name: string; checking: boolean; attempt: number }
 type OverwriteChoice = "overwrite" | "saveAs" | "cancel";
 interface AppProps { initialTheme: ThemePreference; initialNight: boolean; initialUiFont: UiFont; initialUiFontSize: UiFontSize }
@@ -430,7 +430,23 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
   }, [controller, platform, openPath]);
 
   useEffect(() => platform.onOpenPath((path) => guard(() => void openPath(path))), [platform, guard, openPath]);
-  useEffect(() => platform.onCloseRequested((reason) => setPending((p) => (p && p.kind !== "action" ? p : { kind: reason }))), [platform]);
+  // v1.09 (E9): hovedprocessen spørger ved hver lukning. Svaret kommer fra controlleren (synkront), ikke fra
+  // React-tilstanden, som kan halte efter. Kun ved ugemte ændringer, og kun hvis anmodningen stadig er åben, vises dialogen.
+  useEffect(
+    () =>
+      platform.onCloseRequested(({ id, reason }) => {
+        let dirty = true; // fejler beregningen, spørges brugeren hellere end at tabe data (Opus-fund 4)
+        try {
+          dirty = ctrlRef.current?.hasUnsavedChanges() ?? false;
+        } catch {
+          dirty = true;
+        }
+        void platform.answerClose(id, dirty).then((open) => {
+          if (dirty && open) setPending({ kind: reason, id });
+        }, () => undefined);
+      }),
+    [platform],
+  );
 
   // ---- drag and drop anywhere in the window ----
   useEffect(() => {
@@ -612,7 +628,7 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
     if (!p) return;
     if (choice === "cancel") {
       setPending(null);
-      if (p.kind !== "action") platform.cancelClose();
+      if (p.kind !== "action") platform.cancelClose(p.id);
       return;
     }
     if (choice === "save") {
@@ -627,7 +643,7 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
       return;
     }
     await flushSession(true);
-    await platform.confirmClose();
+    await platform.confirmClose(p.id);
   });
 
   // ---- print ----
