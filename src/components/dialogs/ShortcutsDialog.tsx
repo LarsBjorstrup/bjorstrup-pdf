@@ -3,7 +3,7 @@ import { Modal } from "../Modal";
 const GROUPS: Array<[string, Array<[string, string]>]> = [
   ["File", [["Ctrl+O", "Open"], ["Ctrl+S", "Save"], ["Ctrl+Shift+S", "Save as"], ["Ctrl+E", "Export a copy"], ["Ctrl+P", "Print"]]],
   ["Navigate", [["PageDown / PageUp", "Next / previous page"], ["Home / End", "First / last page"], ["Ctrl+F", "Search"],
-    ["F3 / Shift+F3", "Next / previous match"], ["Enter / Shift+Enter", "Next / previous match (in search)"], ["Ctrl+B", "Thumbnails"]]],
+    ["F3 / Shift+F3", "Next / previous match"], ["Enter / Shift+Enter", "Next / previous match (in search)"], ["Ctrl+B", "Thumbnails"], ["Hold Space + drag", "Move the document (pan)"]]],
   ["View", [["Ctrl+= / Ctrl+-", "Zoom in / out"], ["Ctrl+Wheel", "Zoom"], ["Ctrl+0", "Fit width"], ["R", "Rotate"], ["N", "Night reading"], ["F11", "Fullscreen"]]],
   ["Annotate", [["V", "Select"], ["H", "Highlight"], ["D", "Draw"], ["T", "Text"], ["G", "Sign"], ["Ctrl+Z", "Undo"],
     ["Ctrl+Y / Ctrl+Shift+Z", "Redo"], ["Delete", "Delete selected annotation"]]],

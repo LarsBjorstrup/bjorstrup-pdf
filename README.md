@@ -1,4 +1,4 @@
-# Bjorstrup-PDF v1.07
+# Bjorstrup-PDF v1.08
 
 Bjorstrup-PDF er en let PDF-læser og -skriver til Windows. Den kan åbne, læse, søge, markere, tegne, skrive tekstnoter, underskrive visuelt, printe og gemme. Alt sker lokalt på computeren: ingen upload og ingen telemetri.
 
@@ -11,6 +11,8 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
 - **Zoom:** Ctrl+musehjul zoomer ét trin pr. hjulhak omkring musemarkøren; små hjulbevægelser (frit musehjul, touchpad-rulning med Ctrl) samles, så ét trin svarer til et almindeligt hjulhak. Knib på touchpad zoomer glidende. Musehjul alene ruller.
 - **Søg:** Ctrl+F. Brug F3 og Skift+F3 til næste og forrige træf. Resultatlisten viser sidetal og tekststykke.
 - **Værktøjer:** V vælg, H markér (flere farver), D tegn (farve og tykkelse), T tekst (farve og størrelse) og G underskrift.
+- **Flyt med mellemrum (v1.08, Ø7):** Hold mellemrum nede i dokumentvisningen: markøren bliver til flyttesymbolet, og træk med musen flytter dokumentet vandret og lodret på alle zoomniveauer. Slip mellemrum, så kommer normal markør og værktøj tilbage. Gælder ikke i tekstfelter, søgefeltet, dialoger, på knapper eller under tekstredigering i dokumentet.
+- **Søgning lige efter åbning (v1.08, D-K1):** En søgning, der startes, før PDF-motoren er klar, venter nu og giver det rigtige antal træf.
 - **Fortryd og gentag:** Ctrl+Z og Ctrl+Y eller knapperne på værktøjslinjen. Gentag efterlader ingen markeringsramme, og Esc fjerner altid en markering (Esc sletter intet). Knapperne følger, om der er noget at fortryde eller gentage. Fortryder man tilbage til den sidst gemte tilstand, står dokumentet som gemt igen.
 - **Gem:**
   - Ctrl+S (Gem) spørger først: «Overwrite», «Save as…» eller «Cancel». «Cancel» er valgt på forhånd og er den fremhævede (grønne) knap. I beskeden «Save changes to …?» er «Cancel» ligeledes fremhævet og forvalgt (Enter og Esc vælger Cancel). Vælger man «Save» der, kommer overskrivningsspørgsmålet som ovenfor.

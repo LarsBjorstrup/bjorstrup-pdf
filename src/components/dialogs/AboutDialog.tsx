@@ -4,6 +4,7 @@ import type { Platform } from "../../platform";
 import type { AppInfo, Edition, Settings, UpdateStatus } from "../../shared/api";
 import { Logo } from "../Icon";
 import { Modal } from "../Modal";
+import { displayVersion } from "../../lib/version";
 
 interface AboutDialogProps {
   platform: Platform;
@@ -112,7 +113,7 @@ export function AboutDialog({ platform, onClose, notify }: AboutDialogProps) {
       <div className="about-head">
         <Logo size={32} />
         <div>
-          <div className="about-name">Bjorstrup-PDF {info ? info.version : ""}</div>
+          <div className="about-name">Bjorstrup-PDF {info ? displayVersion(info.version) : ""}</div>
           <div className="muted">{edition ? `${edition.label} edition` : "Loading…"}{info?.electronVersion ? ` · Electron ${info.electronVersion}` : ""}</div>
         </div>
       </div>

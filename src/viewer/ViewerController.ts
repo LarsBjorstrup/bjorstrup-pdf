@@ -4,6 +4,7 @@ import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } fro
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { ToolName } from "../shared/api";
 import { stampDeserializeRect } from "./stampRect";
+import { attachSpacePan } from "./spacePan";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -280,6 +281,8 @@ export class ViewerController {
   private findStatus: FindStatus = { query: "", phase: "idle", current: 0, total: 0 };
   /** Højst én genstart af en igangværende søgning efter skalaskift (E10). */
   private findRestartedFor: string | null = null;
+  private findWatchTimer = 0;
+  private findWatchTries = 0;
   private params: ToolParams = { highlightColor: "#FFFF98", inkColor: "#1F1D1A", inkThickness: 2, textColor: "#1F1D1A", textSize: 14 };
 
   /** `container` must be position:absolute with an inner `div.pdfViewer` (`viewerElement`). */
@@ -478,6 +481,8 @@ export class ViewerController {
     };
     window.addEventListener("keydown", onEscape);
     this.cleanups.push(() => window.removeEventListener("keydown", onEscape));
+    // Ø7 (v1.08): hold mellemrum nede = flyt dokumentet med musen.
+    this.cleanups.push(attachSpacePan(container, () => Boolean(this.doc)));
 
     let raf = 0;
     let lastBoxW = -1;
@@ -599,7 +604,10 @@ export class ViewerController {
     const inited = this.waitForEvent<unknown>("pagesinit", () => true, 30_000);
     this.viewer.setDocument(doc);
     this.link.setDocument(doc, null);
-    this.finder.setDocument(doc);
+    // D-K1: FindController får dokumentet af PDFViewer selv, når første side er tegnet. Et ekstra, tidligt
+    // finder.setDocument(doc) her gjorde, at PDFViewers eget kald bagefter nulstillede FindController
+    // (#reset) og smed en søgning væk, der var startet i mellemtiden; status blev hængende i «pending».
+    // En søgning før det tidspunkt venter i FindController selv, til dokumentet er klar.
     this.events.emit("documentchange", { doc });
     await inited.catch(() => undefined);
     if (this.doc === doc && gen === this.generation) {
@@ -917,15 +925,39 @@ export class ViewerController {
     if (!query) return this.clearFind();
     if (!opts.resume) this.findRestartedFor = null;
     if (!opts.again || query !== this.findStatus.query) this.setFind({ query, phase: "pending", current: 0, total: 0 });
+    if (!opts.resume) this.findWatchTries = 0;
     this.bus.dispatch("find", {
       source: null, type: opts.again ? "again" : "", query, caseSensitive: false, entireWord: false,
       highlightAll: true, findPrevious: Boolean(opts.previous), matchDiacritics: false,
     });
+    this.watchFind(query);
+  }
+  /**
+   * D-K1 sikkerhedsnet: nulstilles FindController efter en søgning (fx når pdf.js selv sætter dokumentet),
+   * er dens tilstand tom (state === null), mens vores status stadig er «pending». Så genudsendes samme
+   * søgning, højst få gange. Idempotent: en ny søgning, en lukket søgning eller et nyt dokument stopper tjekket.
+   */
+  private watchFind(query: string): void {
+    window.clearTimeout(this.findWatchTimer);
+    const gen = this.generation;
+    const check = (): void => {
+      if (gen !== this.generation || !this.doc || this.findStatus.query !== query || this.findStatus.phase !== "pending") return;
+      if (this.finder.state === null) {
+        if (this.findWatchTries >= 5) return;
+        this.findWatchTries++;
+        console.warn(`D-K1: FindController var nulstillet under en søgning; søgningen genudsendes (${this.findWatchTries}/5).`);
+        this.find(query, { resume: true });
+        return;
+      }
+      this.findWatchTimer = window.setTimeout(check, 100);
+    };
+    this.findWatchTimer = window.setTimeout(check, 100);
   }
   findNext(): void { this.find(this.findStatus.query, { again: true }); }
   findPrevious(): void { this.find(this.findStatus.query, { again: true, previous: true }); }
   clearFind(): void {
     this.findRestartedFor = null;
+    window.clearTimeout(this.findWatchTimer);
     this.bus.dispatch("findbarclose", { source: null });
     this.setFind({ query: "", phase: "idle", current: 0, total: 0 });
   }
