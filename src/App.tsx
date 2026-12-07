@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { AboutDialog } from "./components/dialogs/AboutDialog";
 import { DocInfoDialog } from "./components/dialogs/DocInfoDialog";
+import { FontDialog } from "./components/dialogs/FontDialog";
+import { MissingFileDialog } from "./components/dialogs/MissingFileDialog";
 import { OverwriteDialog } from "./components/dialogs/OverwriteDialog";
 import { PasswordDialog } from "./components/dialogs/PasswordDialog";
 import { ShortcutsDialog } from "./components/dialogs/ShortcutsDialog";
@@ -17,13 +19,14 @@ import { useStableCallback } from "./hooks/useStableCallback";
 import { useToasts } from "./hooks/useToasts";
 import { getRecent, getRecentEntry, getSession, patchSession, putRecent, removeRecent, saveSession, setPref, updateRecent } from "./lib/db";
 import type { RecentEntry } from "./lib/db";
-import { basename, canvasToThumbnail, openErrorText, saveErrorText, stem } from "./lib/format";
+import { basename, canvasToThumbnail, isNotFoundError, openErrorText, saveErrorText, stem } from "./lib/format";
 import { decideStartup, samePath, sanitizeScale, sanitizeSession } from "./lib/session";
 import { applyTheme, resolveTheme, useSystemDark } from "./lib/theme";
+import { applyUiFont } from "./lib/uiFont";
 import { getPlatform } from "./platform";
 import type { LoadedFile } from "./platform";
 import { printDocument } from "./print/printDocument";
-import { PRODUCT_NAME, type CloseReason, type SaveResult, type ThemePreference, type ToolName } from "./shared/api";
+import { PRODUCT_NAME, type CloseReason, type SaveResult, type ThemePreference, type ToolName, type UiFont } from "./shared/api";
 import type { SignatureHost } from "./signature/types";
 import { installTestHooks } from "./testHooks";
 import { PasswordCancelledError, ViewerController, isAbortError, requiresPassword } from "./viewer/ViewerController";
@@ -37,7 +40,7 @@ interface FileMeta { path: string | null; name: string; size: number; readOnly: 
 type Pending = { kind: CloseReason } | { kind: "action"; run: () => void };
 interface PasswordPrompt { reason: PasswordReason; name: string; checking: boolean; attempt: number }
 type OverwriteChoice = "overwrite" | "saveAs" | "cancel";
-interface AppProps { initialTheme: ThemePreference; initialNight: boolean }
+interface AppProps { initialTheme: ThemePreference; initialNight: boolean; initialUiFont: UiFont }
 
 const THEME_ORDER: ThemePreference[] = ["light", "dark", "system"];
 const EMPTY_EDITOR: EditorState = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
@@ -50,7 +53,7 @@ function isPdfFile(f: File): boolean {
 }
 const delay = (ms: number): Promise<void> => new Promise((r) => window.setTimeout(r, ms));
 
-export default function App({ initialTheme, initialNight }: AppProps) {
+export default function App({ initialTheme, initialNight, initialUiFont }: AppProps) {
   const platform = useMemo(() => getPlatform(), []);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -79,8 +82,9 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   const systemDark = useSystemDark();
   const theme = resolveTheme(themePref, systemDark);
   const [night, setNight] = useState(initialNight);
+  const [uiFont, setUiFont] = useState(initialUiFont);
   const [fullscreen, setFullscreen] = useState(false);
-  const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | null>(null);
+  const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | "font" | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [pendingBusy, setPendingBusy] = useState(false);
   const [passwordPrompt, setPasswordPrompt] = useState<PasswordPrompt | null>(null);
@@ -90,6 +94,8 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   const overwriteResolver = useRef<((choice: OverwriteChoice) => void) | null>(null);
   const [signatureOpen, setSignatureOpen] = useState(false);
   const [recent, setRecent] = useState<RecentEntry[]>([]);
+  /** L-341: element fra listen over seneste filer, hvis fil ikke findes længere. */
+  const [missing, setMissing] = useState<RecentEntry | null>(null);
   const [printing, setPrinting] = useState<{ done: number; total: number } | null>(null);
   const printAbort = useRef<AbortController | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -173,6 +179,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
 
   useEffect(() => platform.setDirty(editor.dirty), [platform, editor.dirty]);
   useEffect(() => controller?.setNightReading(night), [controller, night]);
+  useEffect(() => applyUiFont(uiFont), [uiFont]);
   useEffect(() => {
     applyTheme(theme);
     platform.setTitleBarTheme(theme);
@@ -292,7 +299,13 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   });
 
   const openFrom = useStableCallback(
-    async (load: () => Promise<LoadedFile>, displayName: string, initial?: InitialView | null, explicit = true): Promise<boolean> => {
+    async (
+      load: () => Promise<LoadedFile>,
+      displayName: string,
+      initial?: InitialView | null,
+      explicit = true,
+      onLoadError?: (err: unknown) => boolean,
+    ): Promise<boolean> => {
       if (explicit) explicitOpen.current = true;
       const seq = ++openSeq.current;
       openAbort.current?.abort();
@@ -304,7 +317,8 @@ export default function App({ initialTheme, initialNight }: AppProps) {
         loaded = await load();
       } catch (err) {
         if (seq !== openSeq.current) return false;
-        notify(openErrorText(err, displayName), "error");
+        // L-341: kalderen kan selv håndtere fejlen (fx "File not found"-dialogen); ellers toast som hidtil.
+        if (!onLoadError?.(err)) notify(openErrorText(err, displayName), "error");
         if (!ctrlRef.current?.pdfDocument) void flushSession(false);
         setView(previous);
         return false;
@@ -342,6 +356,23 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   const guard = useStableCallback((run: () => void) => {
     if (ctrlRef.current?.isDirty()) setPending((p) => p ?? { kind: "action", run });
     else run();
+  });
+
+  /** L-341: åbn fra listen over seneste filer. Findes filen ikke længere, vises en dialog i stedet for en toast. */
+  const openRecent = useStableCallback((entry: RecentEntry) =>
+    guard(() => {
+      setMissing(null);
+      void openFrom(() => platform.readPath(entry.path), entry.name, viewFromEntry(entry), true, (err) => {
+        if (!isNotFoundError(err)) return false;
+        setMissing(entry);
+        return true;
+      });
+    }),
+  );
+  /** Fjerner kun elementet fra listen (IndexedDB); selve filen røres aldrig. */
+  const removeFromRecent = useStableCallback(async (entry: RecentEntry) => {
+    await removeRecent(entry.path);
+    await refreshRecent();
   });
 
   const openDialog = useStableCallback(() =>
@@ -630,6 +661,15 @@ export default function App({ initialTheme, initialNight }: AppProps) {
       notify("The night reading preference could not be saved.", "error");
     }
   });
+  const changeUiFont = useStableCallback(async (next: UiFont) => {
+    setUiFont(next);
+    void setPref("uiFont", next);
+    try {
+      await platform.setSettings({ uiFont: next });
+    } catch {
+      notify("The interface font preference could not be saved.", "error");
+    }
+  });
   const toggleFullscreen = useStableCallback(async () => setFullscreen(await platform.toggleFullscreen()));
 
   const selectTool = useStableCallback((name: ToolName) => {
@@ -694,6 +734,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
     info: () => setDialog("info"),
     shortcuts: () => setDialog("shortcuts"),
     about: () => setDialog("about"),
+    font: () => setDialog("font"),
   };
 
   useShortcuts(
@@ -738,9 +779,9 @@ export default function App({ initialTheme, initialNight }: AppProps) {
   );
 
   // ---- test hooks (BJPDF_TEST only) ----
-  const uiState = useRef({ view, file, sidebarOpen, tool: editor.tool as ToolName, themePref, night });
+  const uiState = useRef({ view, file, sidebarOpen, tool: editor.tool as ToolName, themePref, night, uiFont });
   useEffect(() => {
-    uiState.current = { view, file, sidebarOpen, tool: signatureOpen ? "signature" : editor.tool, themePref, night };
+    uiState.current = { view, file, sidebarOpen, tool: signatureOpen ? "signature" : editor.tool, themePref, night, uiFont };
   });
   useEffect(() => {
     if (!controller) return undefined;
@@ -753,7 +794,7 @@ export default function App({ initialTheme, initialNight }: AppProps) {
           const s = uiState.current;
           return {
             view: s.view, path: s.file?.path ?? null, name: s.file?.name ?? null, sidebarOpen: s.sidebarOpen, tool: s.tool,
-            theme: s.themePref, nightReading: s.night, searchQuery: searchInfo.current.query,
+            theme: s.themePref, nightReading: s.night, uiFont: s.uiFont, searchQuery: searchInfo.current.query,
             searchResults: searchInfo.current.results, lastToast: lastToast.current,
           };
         },
@@ -761,13 +802,14 @@ export default function App({ initialTheme, initialNight }: AppProps) {
         goToLibrary: () => goToLibrary(),
         setTheme: (t) => changeTheme(t),
         setNightReading: (b) => changeNight(b),
+        setUiFont: (f) => changeUiFont(f),
         setTool: (n) => selectTool(n),
         save: () => save(),
         adoptSavedAs: (p, m) => adoptSavedAs(p, m),
         openSignature: () => setSignatureOpen(true),
       },
     });
-  }, [controller, platform, openPath, goToLibrary, changeTheme, changeNight, selectTool, save, adoptSavedAs, lastToast]);
+  }, [controller, platform, openPath, goToLibrary, changeTheme, changeNight, changeUiFont, selectTool, save, adoptSavedAs, lastToast]);
 
   const signatureHost = useMemo<SignatureHost | null>(
     () => (controller ? { viewer: controller, isTest: platform.isTest, notify } : null),
@@ -816,9 +858,8 @@ export default function App({ initialTheme, initialNight }: AppProps) {
             </div>
           )}
           {view === "library" && (
-            <Library recent={recent} isDesktop={platform.isDesktop} onOpen={openDialog}
-              onOpenRecent={(entry) => guard(() => void openPath(entry.path, viewFromEntry(entry)))}
-              onRemove={(entry) => void removeRecent(entry.path).then(refreshRecent)} />
+            <Library recent={recent} isDesktop={platform.isDesktop} onOpen={openDialog} onOpenRecent={openRecent}
+              onRemove={(entry) => void removeFromRecent(entry)} onFont={() => setDialog("font")} />
           )}
         </section>
         {docOpen && searchOpen && controller && (
@@ -838,6 +879,15 @@ export default function App({ initialTheme, initialNight }: AppProps) {
       {dialog === "info" && controller && file && docOpen && <DocInfoDialog controller={controller} file={file} onClose={() => setDialog(null)} />}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
       {dialog === "about" && <AboutDialog platform={platform} notify={notify} onClose={() => setDialog(null)} />}
+      {dialog === "font" && <FontDialog value={uiFont} onChange={(f) => void changeUiFont(f)} onClose={() => setDialog(null)} />}
+      {missing && (
+        <MissingFileDialog name={missing.name} onKeep={() => setMissing(null)}
+          onRemove={() => {
+            const entry = missing;
+            setMissing(null);
+            void removeFromRecent(entry);
+          }} />
+      )}
       {pending && (
         <UnsavedDialog name={file?.name ?? "this document"} reason={pending.kind} busy={pendingBusy}
           onSave={() => void resolvePending("save")} onDiscard={() => void resolvePending("discard")}

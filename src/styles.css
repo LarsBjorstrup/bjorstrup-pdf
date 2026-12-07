@@ -1,3 +1,10 @@
+/* v1.05: ejerens egen font "Lars 1" pakkes med appen (Vite bundler filen; CSP: font-src 'self' data:). */
+@font-face {
+  font-family: "Lars 1";
+  src: url("./assets/fonts/Lars1-Regular.ttf") format("truetype");
+  font-display: swap;
+}
+
 :root {
   --bg: #faf8f3;
   --panel: #ffffff;
@@ -18,7 +25,9 @@
   --control: 28px;
   --fast: 120ms;
   color-scheme: light;
-  font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  /* Brugerfladens skrift: sættes af lib/uiFont.ts (data-ui-font + --ui-font). Standard = Lars 1 med systemfont som reserve. */
+  --ui-font: "Lars 1", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: var(--ui-font);
   font-size: 13px;
   line-height: 1.4;
 }
@@ -44,7 +53,7 @@
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; }
 body { background: var(--bg); color: var(--text); overflow: hidden; -webkit-font-smoothing: antialiased; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 h1, h2, h3 { margin: 0; font-weight: 600; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .muted { color: var(--muted); }
@@ -133,6 +142,8 @@ kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid
 .reading { position: relative; flex: 1; min-width: 0; background: var(--reading); }
 .viewer-container { position: absolute; inset: 0; overflow: auto; outline: none; }
 .viewer-container.folio-night { background: #1a1a1a; }
+/* Dokumentvisningen følger ikke brugerfladens skriftvalg (samme arvede skrift som før v1.05). */
+.pdfViewer { font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif; }
 .pdfViewer .page { border-image: none; }
 .pdfViewer .page .canvasWrapper { box-shadow: 0 0 0 1px var(--page-edge), 0 2px 8px rgba(0, 0, 0, 0.06); }
 .folio-night .pdfViewer .page .canvasWrapper { filter: invert(0.92) hue-rotate(180deg); }
@@ -179,9 +190,14 @@ kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid
 .drop-overlay div { padding: 22px 34px; border: 2px dashed var(--accent); border-radius: 12px; background: var(--panel); color: var(--accent); font-size: 15px; font-weight: 600; }
 
 /* ---- library ---- */
-.library { position: absolute; inset: 0; overflow-y: auto; background: var(--bg); z-index: 5; }
-.library-inner { max-width: 980px; margin: 0 auto; padding: 48px 32px; display: flex; flex-direction: column; gap: 40px; }
-.library-hero { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+/* L-341: seneste filer i en rulbar venstre kolonne; åbn-feltet til højre. Under 700 px står listen over. */
+.library { position: absolute; inset: 0; overflow: hidden; background: var(--bg); z-index: 5; }
+.library-inner { height: 100%; display: grid; grid-template-columns: 264px minmax(0, 1fr); }
+.library-recent { min-height: 0; overflow-y: auto; padding: 16px 10px; background: var(--panel); border-right: 1px solid var(--border); }
+.library-hero {
+  min-height: 0; overflow-y: auto; padding: 48px 32px; display: flex; flex-direction: column; align-items: center;
+  justify-content: safe center; gap: 10px; text-align: center;
+}
 .library-hero h1 { font-size: 22px; letter-spacing: -0.01em; }
 .drop-zone {
   margin-top: 12px; width: min(460px, 100%); padding: 28px; display: flex; flex-direction: column; align-items: center; gap: 6px;
@@ -189,22 +205,34 @@ kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid
 }
 .drop-zone:hover { border-color: var(--accent); }
 .drop-title { font-weight: 600; color: var(--accent); }
-.library-recent h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 12px; }
-.empty-recent { padding: 16px 0; }
-.recent-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 14px; }
-.recent-card { position: relative; }
+.library-font { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; }
+.library-recent h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 6px 10px; }
+.empty-recent { padding: 8px 6px; margin: 0; }
+.recent-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.recent-item { position: relative; }
 .recent-open {
-  width: 100%; display: flex; flex-direction: column; gap: 3px; padding: 10px; text-align: left; background: var(--panel);
-  border: 1px solid var(--border); border-radius: 8px; cursor: pointer; transition: border-color var(--fast);
+  width: 100%; display: flex; align-items: center; gap: 10px; padding: 6px 32px 6px 6px; text-align: left; background: transparent;
+  border: 1px solid transparent; border-radius: var(--radius); cursor: pointer; transition: background var(--fast);
 }
-.recent-open:hover { border-color: var(--border-strong); }
-.recent-thumb { height: 150px; display: flex; align-items: center; justify-content: center; background: var(--panel-2); border-radius: 4px; margin-bottom: 6px; overflow: hidden; color: var(--muted); }
+.recent-open:hover { background: var(--hover); }
+.recent-thumb {
+  flex: none; width: 38px; height: 50px; display: flex; align-items: center; justify-content: center; background: var(--panel-2);
+  border-radius: 3px; outline: 1px solid var(--border); overflow: hidden; color: var(--muted);
+}
 .recent-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .app.night .recent-thumb img { filter: invert(0.92) hue-rotate(180deg); }
+.recent-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .recent-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent-meta { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recent-remove { position: absolute; top: 14px; right: 14px; background: var(--panel); opacity: 0; }
-.recent-card:hover .recent-remove, .recent-remove:focus-visible { opacity: 1; }
+/* X er altid synligt (ikke kun ved hover) og fjerner kun elementet fra listen – aldrig filen. */
+.recent-remove { position: absolute; top: 4px; right: 4px; color: var(--muted); }
+.recent-remove:hover:not(:disabled) { color: var(--text); }
+@media (max-width: 699px) {
+  .library { overflow-y: auto; }
+  .library-inner { height: auto; min-height: 100%; display: flex; flex-direction: column; }
+  .library-recent { flex: none; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--border); }
+  .library-hero { flex: 1; overflow: visible; padding: 28px 16px; }
+}
 
 /* ---- toasts ---- */
 .toasts { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 70; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
@@ -253,6 +281,11 @@ kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid
 .update-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .update-status { margin: 4px 0 0; }
 .progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.font-options { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 6px; }
+.font-option { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: var(--radius); cursor: pointer; font-size: 15px; }
+.font-option:hover { background: var(--hover); }
+.font-option input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
+.missing-dialog .modal-body p { overflow-wrap: anywhere; }
 
 /* ---- fullscreen / focus reading ---- */
 .app.is-fullscreen .toolbar { border-bottom-color: transparent; }
@@ -271,7 +304,6 @@ kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid
   .toolbar { gap: 2px; padding: 0 4px; }
   .tb-divider { margin: 0 2px; }
   .page-count { display: none; }
-  .library-inner { padding: 28px 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

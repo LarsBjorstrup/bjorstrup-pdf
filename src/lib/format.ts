@@ -42,6 +42,18 @@ export function saveErrorText(result: Extract<SaveResult, { ok: false }>): strin
   }
 }
 
+/**
+ * L-341: genkender "filen findes ikke" fra platform.readPath. Ud over FileOpenError("notfound")
+ * (ENOENT/ENOTDIR i electron/files.ts) tjekkes også `code` direkte, hvis instanceof svigter
+ * (fx dobbelt indlæst modul), samt pdf.js' MissingPDFException.
+ */
+export function isNotFoundError(err: unknown): boolean {
+  if (err instanceof FileOpenError) return err.code === "notfound";
+  if (typeof err !== "object" || err === null) return false;
+  const { code, name } = err as { code?: unknown; name?: unknown };
+  return code === "notfound" || code === "ENOENT" || code === "ENOTDIR" || name === "MissingPDFException";
+}
+
 export function openErrorText(err: unknown, name: string): string {
   if (err instanceof FileOpenError) {
     switch (err.code) {

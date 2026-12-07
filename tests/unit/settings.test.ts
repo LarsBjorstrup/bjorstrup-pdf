@@ -3,6 +3,7 @@ import {
   DEFAULT_WINDOW,
   defaultSettings,
   isThemePreference,
+  isUiFont,
   mergeSettings,
   sanitizeFeedUrl,
   sanitizeSettings,
@@ -14,7 +15,9 @@ import { decodeSettingsBytes, parseSettingsText } from "../../electron/settingsC
 
 describe("settingsCore", () => {
   it("defaults: auto-update off, no feed, light theme", () => {
-    expect(defaultSettings()).toEqual({ version: 1, window: { ...DEFAULT_WINDOW }, autoUpdate: false, updateFeedUrl: null, theme: "light", nightReading: false });
+    expect(defaultSettings()).toEqual({
+      version: 1, window: { ...DEFAULT_WINDOW }, autoUpdate: false, updateFeedUrl: null, theme: "light", nightReading: false, uiFont: "lars1",
+    });
   });
 
   it("sanitizeSettings repairs garbage and keeps valid values", () => {
@@ -27,6 +30,7 @@ describe("settingsCore", () => {
       updateFeedUrl: "https://updates.example.com/folio/",
       theme: "dark",
       nightReading: true,
+      uiFont: "verdana",
     });
     expect(valid).toEqual({
       version: 1,
@@ -35,6 +39,7 @@ describe("settingsCore", () => {
       updateFeedUrl: "https://updates.example.com/folio/",
       theme: "dark",
       nightReading: true,
+      uiFont: "verdana",
     });
   });
 
@@ -105,5 +110,36 @@ describe("BOM-rettelse: afkodning af indstillingsfilens bytes", () => {
     expect(parse(Uint8Array.from([0xff, 0xfe, ...le]))).toEqual(JSON.parse(json));
     const be = Buffer.from(le).swap16();
     expect(parse(Uint8Array.from([0xfe, 0xff, ...be]))).toEqual(JSON.parse(json));
+  });
+});
+
+describe("uiFont (v1.05)", () => {
+  it("standard er lars1", () => {
+    expect(defaultSettings().uiFont).toBe("lars1");
+  });
+  it("sanitizeSettings: gyldig beholdes, ugyldig eller manglende giver lars1", () => {
+    for (const font of ["lars1", "segoe", "arial", "verdana"] as const) expect(sanitizeSettings({ uiFont: font }).uiFont).toBe(font);
+    expect(sanitizeSettings({ uiFont: "comic-sans" }).uiFont).toBe("lars1");
+    expect(sanitizeSettings({ uiFont: "Arial" }).uiFont).toBe("lars1");
+    expect(sanitizeSettings({ uiFont: 3 }).uiFont).toBe("lars1");
+    expect(sanitizeSettings({ uiFont: null }).uiFont).toBe("lars1");
+    expect(sanitizeSettings({ theme: "dark" }).uiFont).toBe("lars1");
+    expect(sanitizeSettings(null).uiFont).toBe("lars1");
+  });
+  it("sanitizeSettingsPatch accepterer gyldig og afviser ugyldig (som theme)", () => {
+    expect(sanitizeSettingsPatch({ uiFont: "arial" })).toEqual({ uiFont: "arial" });
+    expect(sanitizeSettingsPatch({ uiFont: "segoe", theme: "dark" })).toEqual({ uiFont: "segoe", theme: "dark" });
+    expect(sanitizeSettingsPatch({ uiFont: "comic-sans" })).toBeNull();
+    expect(sanitizeSettingsPatch({ uiFont: "" })).toBeNull();
+    expect(sanitizeSettingsPatch({ uiFont: null })).toBeNull();
+    expect(sanitizeSettingsPatch({ theme: "dark", uiFont: "Verdana" })).toBeNull();
+  });
+  it("mergeSettings anvender uiFont", () => {
+    expect(mergeSettings(defaultSettings(), { uiFont: "verdana" }).uiFont).toBe("verdana");
+  });
+  it("isUiFont", () => {
+    expect(isUiFont("lars1")).toBe(true);
+    expect(isUiFont("helvetica")).toBe(false);
+    expect(isUiFont(undefined)).toBe(false);
   });
 });

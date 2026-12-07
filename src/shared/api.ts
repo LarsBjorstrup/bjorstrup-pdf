@@ -40,6 +40,8 @@ export const IPC = {
 
 export type Edition = "installed" | "portable" | "development" | "browser";
 export type ThemePreference = "light" | "dark" | "system";
+/** v1.05: brugerfladens skrifttype (dokumentvisningen påvirkes ikke). Standard "lars1". */
+export type UiFont = "lars1" | "segoe" | "arial" | "verdana";
 export type TitleBarTheme = "light" | "dark";
 
 export interface WindowState {
@@ -61,10 +63,11 @@ export interface Settings {
   updateFeedUrl: string | null;
   theme: ThemePreference;
   nightReading: boolean;
+  uiFont: UiFont;
 }
 
 /** The subset of settings the renderer may change. */
-export type SettingsPatch = Partial<Pick<Settings, "autoUpdate" | "updateFeedUrl" | "theme" | "nightReading">>;
+export type SettingsPatch = Partial<Pick<Settings, "autoUpdate" | "updateFeedUrl" | "theme" | "nightReading" | "uiFont">>;
 
 export interface OpenedFile {
   path: string;
@@ -197,6 +200,7 @@ export interface FolioTestState {
   search: { query: string; current: number; total: number; results: number };
   theme: ThemePreference;
   nightReading: boolean;
+  uiFont: UiFont;
   encrypted: boolean;
   /** Seneste besked (toast), som brugeren har fået vist. */
   lastToast: string | null;
@@ -232,6 +236,8 @@ export interface FolioTestHooks {
   setNightReading(enabled: boolean): Promise<void>;
   getTheme(): ThemePreference;
   setTheme(theme: ThemePreference): Promise<void>;
+  getUiFont(): UiFont;
+  setUiFont(font: UiFont): Promise<void>;
   renderedPageCount(): number;
   /** Antal ikke-tomme redigeringsobjekter (alle typer). */
   getEditorCount(): number;

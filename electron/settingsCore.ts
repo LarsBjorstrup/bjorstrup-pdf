@@ -1,9 +1,11 @@
 // Pure settings schema logic (no electron imports; unit-tested).
-import type { Settings, SettingsPatch, ThemePreference, WindowState } from "../src/shared/api";
+import type { Settings, SettingsPatch, ThemePreference, UiFont, WindowState } from "../src/shared/api";
 
 export const DEFAULT_WINDOW: Readonly<WindowState> = { x: null, y: null, width: 1200, height: 800, maximized: false };
 
 const THEMES: readonly ThemePreference[] = ["light", "dark", "system"];
+const UI_FONTS: readonly UiFont[] = ["lars1", "segoe", "arial", "verdana"];
+export const DEFAULT_UI_FONT: UiFont = "lars1";
 
 export function defaultSettings(): Settings {
   return {
@@ -13,6 +15,7 @@ export function defaultSettings(): Settings {
     updateFeedUrl: null,
     theme: "light",
     nightReading: false,
+    uiFont: DEFAULT_UI_FONT,
   };
 }
 
@@ -22,6 +25,10 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function isThemePreference(value: unknown): value is ThemePreference {
   return typeof value === "string" && (THEMES as readonly string[]).includes(value);
+}
+
+export function isUiFont(value: unknown): value is UiFont {
+  return typeof value === "string" && (UI_FONTS as readonly string[]).includes(value);
 }
 
 /** Only https feeds without embedded credentials are accepted. */
@@ -66,6 +73,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     updateFeedUrl: sanitizeFeedUrl(raw.updateFeedUrl),
     theme: isThemePreference(raw.theme) ? raw.theme : base.theme,
     nightReading: typeof raw.nightReading === "boolean" ? raw.nightReading : base.nightReading,
+    uiFont: isUiFont(raw.uiFont) ? raw.uiFont : base.uiFont,
   };
 }
 
@@ -87,6 +95,10 @@ export function sanitizeSettingsPatch(raw: unknown): SettingsPatch | null {
   if ("theme" in raw) {
     if (!isThemePreference(raw.theme)) return null;
     patch.theme = raw.theme;
+  }
+  if ("uiFont" in raw) {
+    if (!isUiFont(raw.uiFont)) return null;
+    patch.uiFont = raw.uiFont;
   }
   if ("updateFeedUrl" in raw) {
     if (raw.updateFeedUrl === null || raw.updateFeedUrl === "") {

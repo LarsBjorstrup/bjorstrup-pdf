@@ -13,6 +13,7 @@ import type {
   Unsubscribe,
   UpdateStatus,
 } from "../shared/api";
+import { sanitizeUiFont } from "../lib/uiFont";
 
 /** A PDF loaded into memory. `path` is null for browser files. */
 export interface LoadedFile {
@@ -148,6 +149,7 @@ const DEFAULT_SETTINGS: Settings = {
   updateFeedUrl: null,
   theme: "light",
   nightReading: false,
+  uiFont: "lars1",
 };
 
 function readBrowserSettings(): Settings {
@@ -159,6 +161,7 @@ function readBrowserSettings(): Settings {
       ...DEFAULT_SETTINGS,
       theme: theme === "dark" || theme === "light" || theme === "system" ? (theme as ThemePreference) : "light",
       nightReading: obj.nightReading === true,
+      uiFont: sanitizeUiFont(obj.uiFont),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -231,7 +234,7 @@ function createBrowserPlatform(): Platform {
     setSettings: async (patch) => {
       const next: Settings = { ...readBrowserSettings(), ...patch };
       try {
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify({ theme: next.theme, nightReading: next.nightReading }));
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify({ theme: next.theme, nightReading: next.nightReading, uiFont: sanitizeUiFont(next.uiFont) }));
       } catch {
         // Storage unavailable (private mode): keep the in-memory value only.
       }

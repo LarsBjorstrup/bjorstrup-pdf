@@ -33,6 +33,8 @@ export interface ToolbarActions {
   info(): void;
   shortcuts(): void;
   about(): void;
+  /** v1.05: dialogen "Interface font" (aktiv også uden åbent dokument). */
+  font(): void;
 }
 
 export interface ToolbarProps {
@@ -230,6 +232,7 @@ export function Toolbar(p: ToolbarProps) {
               {item(`Theme: ${theme.label}`, theme.icon, a.cycleTheme, { narrow: true })}
               {item(p.fullscreen ? "Exit fullscreen" : "Fullscreen", "expand", a.toggleFullscreen, { shortcut: "F11", narrow: true })}
               <div className="menu-sep" role="separator" />
+              {item("Font…", "text", a.font)}
               {item("Document information", "info", a.info, { disabled: !on })}
               {item("Keyboard shortcuts", "keyboard", a.shortcuts, { shortcut: "?" })}
               {item("About Bjorstrup-PDF", "file", a.about)}
