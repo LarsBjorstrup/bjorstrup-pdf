@@ -5,6 +5,10 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { ToolName } from "../shared/api";
 import { stampDeserializeRect } from "./stampRect";
 import { attachSpacePan } from "./spacePan";
+import { EarlyTextClick, installScaleGuard, type UiLike } from "./r10Fix";
+
+// v1.10 (Ø7 R10, årsag B): «scalechanging» uden skalaskift må ikke fjerne et tomt tekstfelt.
+installScaleGuard();
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -262,6 +266,7 @@ export class ViewerController {
   private doc: PDFDocumentProxy | null = null;
   private ui: EditorUIManagerLike | null = null;
   private generation = 0;
+  private earlyTextClick: EarlyTextClick | null = null;
   private modSeq = 0;
   /** A2: fingeraftryk (pdf.js' annotationStorage-hash) for den senest gemte/åbnede tilstand. */
   private savedHash: string | null = null;
@@ -314,6 +319,8 @@ export class ViewerController {
     this.listen<unknown>("updateviewarea", () => {
       if (this.doc) this.events.emit("viewarea", this.getViewState());
     });
+    this.listen("annotationeditorlayerrendered", () => this.earlyTextClick?.tryCreate());
+    this.listen<{ mode: number }>("annotationeditormodechanged", (e) => { this.earlyTextClick?.onModeChanged(e.mode); this.earlyTextClick?.tryCreate(); });
     this.listen<{ uiManager: EditorUIManagerLike }>("annotationeditoruimanager", (e) => {
       this.ui = e.uiManager;
       this.watchCommands(e.uiManager);
@@ -484,6 +491,14 @@ export class ViewerController {
     // Ø7 (v1.08): hold mellemrum nede = flyt dokumentet med musen.
     this.cleanups.push(attachSpacePan(container, () => Boolean(this.doc)));
 
+    // v1.10 (Ø7 R10, årsag A): klik med tekstværktøjet, før sidens redigeringslag er klar, gemmes og udføres, når laget er klar.
+    this.earlyTextClick = new EarlyTextClick(
+      container,
+      () => this.ui as unknown as UiLike | null,
+      () => Boolean(this.doc) && (this.ui?.getMode?.() ?? this.mode) === ET.FREETEXT,
+    );
+    this.cleanups.push(this.earlyTextClick.attach());
+
     let raf = 0;
     let lastBoxW = -1;
     let lastBoxH = -1;
@@ -631,6 +646,7 @@ export class ViewerController {
   /** Closes the document; cancels in-flight opens and async work of the previous generation. */
   async close(): Promise<void> {
     this.generation++;
+    this.earlyTextClick?.clear();
     // Review D1/D2 fund 5: et hængende stempeljob fra det gamle dokument må ikke blokere det nye.
     this.stampQueue = Promise.resolve();
     this.stampJobs.clear();
