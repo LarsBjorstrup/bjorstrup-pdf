@@ -111,7 +111,7 @@ export function AboutDialog({ platform, onClose, notify }: AboutDialogProps) {
     <Modal title="About Bjorstrup-PDF" onCancel={onClose} className="wide"
       footer={<button type="button" className="btn primary" onClick={onClose}>Close</button>}>
       <div className="about-head">
-        <Logo size={32} />
+        <Logo size={56} />
         <div>
           <div className="about-name">Bjorstrup-PDF {info ? displayVersion(info.version) : ""}</div>
           <div className="muted">{edition ? `${edition.label} edition` : "Loading…"}{info?.electronVersion ? ` · Electron ${info.electronVersion}` : ""}</div>

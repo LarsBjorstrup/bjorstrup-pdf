@@ -26,13 +26,14 @@ export const PDF_ASSET_OPTIONS = {
 } as const;
 
 export const HIGHLIGHT_COLORS = [
-  { name: "Yellow", value: "#FFFF98" },
-  { name: "Green", value: "#53FFBC" },
-  { name: "Blue", value: "#80EBFF" },
-  { name: "Pink", value: "#FFCBE6" },
-  { name: "Red", value: "#FF4F5F" },
+  // v1.11: støvede overstregningsfarver (varm gul, salvie, blå, rosa, terracotta) i stedet for neon.
+  { name: "Yellow", value: "#F2D57E" },
+  { name: "Green", value: "#B7D3A8" },
+  { name: "Blue", value: "#A9C8DE" },
+  { name: "Pink", value: "#E9BFC6" },
+  { name: "Red", value: "#E0A08A" },
 ] as const;
-const HIGHLIGHT_OPTION = "yellow=#FFFF98,green=#53FFBC,blue=#80EBFF,pink=#FFCBE6,red=#FF4F5F";
+const HIGHLIGHT_OPTION = "yellow=#F2D57E,green=#B7D3A8,blue=#A9C8DE,pink=#E9BFC6,red=#E0A08A";
 const RENDERING_FINISHED = 3;
 const TEXT_CACHE_PAGES = 300;
 const MAX_SEARCH_RESULTS = 500;
@@ -288,7 +289,7 @@ export class ViewerController {
   private findRestartedFor: string | null = null;
   private findWatchTimer = 0;
   private findWatchTries = 0;
-  private params: ToolParams = { highlightColor: "#FFFF98", inkColor: "#1F1D1A", inkThickness: 2, textColor: "#1F1D1A", textSize: 14 };
+  private params: ToolParams = { highlightColor: "#F2D57E", inkColor: "#1F1D1A", inkThickness: 2, textColor: "#1F1D1A", textSize: 14 };
 
   /** `container` must be position:absolute with an inner `div.pdfViewer` (`viewerElement`). */
   constructor(container: HTMLDivElement, viewerElement: HTMLDivElement) {

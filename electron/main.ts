@@ -103,11 +103,12 @@ const dialogGrants = new Set<string>();
 const docPaths = new Set<string>();
 const grantKey = (p: string): string => (process.platform === "win32" ? p.toLowerCase() : p);
 const MIN_SIZE = { width: 640, height: 420 };
-const TITLE_BAR_HEIGHT = 36;
+// v1.11: titellinjen er 44 px (fast, også ved Extra large), så Windows' knapper flugter med den.
+const TITLE_BAR_HEIGHT = 44;
 const BOUNDS_DEBOUNCE_MS = 400;
 const OVERLAY = {
-  light: { color: "#FAF8F3", symbolColor: "#1F1D1A" },
-  dark: { color: "#121212", symbolColor: "#E9E6E0" },
+  light: { color: "#F8F7F4", symbolColor: "#1A1A19" },
+  dark: { color: "#141413", symbolColor: "#ECEAE4" },
 } as const;
 
 const devUrlEnv = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;

@@ -1,4 +1,4 @@
-// v1.07: Lars 1 vises 20 % større end de øvrige brugerfladeskrifter, uden at layoutet klippes.
+// v1.07 (v1.11: grundstørrelsen er hævet fra 13 px til 16 px efter Lars' ønske om meget stor standardfont): Lars 1 vises 20 % større end de øvrige brugerfladeskrifter, uden at layoutet klippes.
 import { test, expect } from "playwright/test";
 import path from "node:path";
 import { FIX, launch, waitForView, waitForDocument, state, closeApp, tmpDir, type Launched } from "./helpers";
@@ -21,7 +21,7 @@ test("Lars 1 er 20 % større end Arial, og de øvrige skrifttyper er uændrede",
 
   expect(await scaleVar(page)).toBe("1.2");
   const lars = await bodySize(page);
-  expect(lars).toBeCloseTo(15.6, 1);
+  expect(lars).toBeCloseTo(19.2, 1);
 
   const hero = page.locator(".library-hero h1");
   const recent = page.locator(".library-recent");
@@ -52,17 +52,17 @@ test("Lars 1 er 20 % større end Arial, og de øvrige skrifttyper er uændrede",
 
   await page.evaluate(() => window.__folioTest!.setUiFont("arial"));
   await expect.poll(() => scaleVar(page)).toBe("1");
-  expect(await bodySize(page)).toBeCloseTo(13, 1);
+  expect(await bodySize(page)).toBeCloseTo(16, 1);
   await page.evaluate(() => window.__folioTest!.setUiFont("segoe"));
   await expect.poll(() => scaleVar(page)).toBe("1");
-  expect(await bodySize(page)).toBeCloseTo(13, 1);
+  expect(await bodySize(page)).toBeCloseTo(16, 1);
   await page.evaluate(() => window.__folioTest!.setUiFont("verdana"));
   await expect.poll(() => scaleVar(page)).toBe("1");
-  expect(await bodySize(page)).toBeCloseTo(13, 1);
+  expect(await bodySize(page)).toBeCloseTo(16, 1);
 
   await page.evaluate(() => window.__folioTest!.setUiFont("lars1"));
   await expect.poll(() => scaleVar(page)).toBe("1.2");
-  expect(await bodySize(page)).toBeCloseTo(15.6, 1);
+  expect(await bodySize(page)).toBeCloseTo(19.2, 1);
 });
 
 test("værktøjslinjen klipper ikke ved Lars 1, når et dokument er åbent", async () => {
@@ -77,7 +77,9 @@ test("værktøjslinjen klipper ikke ved Lars 1, når et dokument er åbent", asy
     const r = el.getBoundingClientRect();
     return Array.from(el.querySelectorAll("button, .icon-btn, .btn")).filter((b) => {
       const br = (b as HTMLElement).getBoundingClientRect();
-      return br.bottom > r.bottom + 2 || br.top < r.top - 2;
+      // v1.11: knapper, der bevidst er skjult (flyttet ind i «More»), har ingen størrelse og tæller ikke.
+      if (br.width === 0 && br.height === 0) return false;
+      return br.bottom > r.bottom + 2 || br.top < r.top - 2 || br.right > r.right + 2 || br.left < r.left - 2;
     }).map((b) => (b as HTMLElement).getAttribute("aria-label") || (b as HTMLElement).textContent || "?");
   });
   expect(overflowed).toEqual([]);
@@ -97,8 +99,8 @@ test("tekststørrelse: Normal er standard, valgene slår igennem straks, og Extr
 
   expect(await sizeVar(page)).toBe("1");
   expect((await state(page)).uiFontSize).toBe("normal");
-  // Lars 1 + Normal = 13 × 1,2
-  expect(await bodySize(page)).toBeCloseTo(15.6, 1);
+  // Lars 1 + Normal = 16 × 1,2 (v1.11: grundstørrelse 16 px)
+  expect(await bodySize(page)).toBeCloseTo(19.2, 1);
 
   await page.getByTestId("library-font").click();
   const dialog = page.getByTestId("font-dialog");
@@ -107,16 +109,16 @@ test("tekststørrelse: Normal er standard, valgene slår igennem straks, og Extr
 
   await page.getByTestId("font-size-small").check();
   await expect.poll(() => sizeVar(page)).toBe("0.85");
-  expect(await bodySize(page)).toBeCloseTo(13.26, 1); // 13 × 1,2 × 0,85
+  expect(await bodySize(page)).toBeCloseTo(16.32, 1); // 16 × 1,2 × 0,85
   await expect.poll(async () => (await state(page)).uiFontSize).toBe("small");
 
   await page.getByTestId("font-size-large").check();
   await expect.poll(() => sizeVar(page)).toBe("1.2");
-  expect(await bodySize(page)).toBeCloseTo(18.72, 1); // 13 × 1,2 × 1,2
+  expect(await bodySize(page)).toBeCloseTo(23.04, 1); // 16 × 1,2 × 1,2
 
   await page.getByTestId("font-size-xlarge").check();
   await expect.poll(() => sizeVar(page)).toBe("1.4");
-  expect(await bodySize(page)).toBeCloseTo(21.84, 1); // 13 × 1,2 × 1,4
+  expect(await bodySize(page)).toBeCloseTo(26.88, 1); // 16 × 1,2 × 1,4
   await expect(dialog).toBeVisible();
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 2 && el.scrollHeight <= el.clientHeight + 2)).toBe(true);
   const hero = page.locator(".library-hero h1");
@@ -126,9 +128,9 @@ test("tekststørrelse: Normal er standard, valgene slår igennem straks, og Extr
   await page.screenshot({ path: path.join(shotDir, "efter-ekstra-stor-startside.png"), fullPage: true });
   await page.getByTestId("font-close").click();
 
-  // Uden Lars 1-korrektion: Arial + Extra large = 13 × 1,4
+  // Uden Lars 1-korrektion: Arial + Extra large = 16 × 1,4
   await page.evaluate(() => window.__folioTest!.setUiFont("arial"));
-  await expect.poll(() => bodySize(page)).toBeCloseTo(18.2, 1);
+  await expect.poll(() => bodySize(page)).toBeCloseTo(22.4, 1);
 
   await closeApp(l);
   l = await launch(profile);
@@ -136,7 +138,7 @@ test("tekststørrelse: Normal er standard, valgene slår igennem straks, og Extr
   expect((await state(l.page)).uiFontSize).toBe("xlarge");
   expect((await state(l.page)).uiFont).toBe("arial");
   expect(await sizeVar(l.page)).toBe("1.4");
-  expect(await bodySize(l.page)).toBeCloseTo(18.2, 1);
+  expect(await bodySize(l.page)).toBeCloseTo(22.4, 1);
 });
 
 test("Extra large klipper ikke værktøjslinje eller underskriftsdialog", async () => {
@@ -151,10 +153,15 @@ test("Extra large klipper ikke værktøjslinje eller underskriftsdialog", async 
     const r = el.getBoundingClientRect();
     return Array.from(el.querySelectorAll("button, .icon-btn, .btn")).filter((b) => {
       const br = (b as HTMLElement).getBoundingClientRect();
-      return br.bottom > r.bottom + 2 || br.top < r.top - 2;
+      // v1.11: knapper, der bevidst er skjult (flyttet ind i «More»), har ingen størrelse og tæller ikke.
+      if (br.width === 0 && br.height === 0) return false;
+      return br.bottom > r.bottom + 2 || br.top < r.top - 2 || br.right > r.right + 2 || br.left < r.left - 2;
     }).map((b) => (b as HTMLElement).getAttribute("aria-label") || "?");
   });
   expect(overflowed).toEqual([]);
+  // v1.11: intet må skubbes ud til siden, og «More» skal altid kunne nås.
+  expect(await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth + 2)).toBe(true);
+  await expect(page.getByRole("button", { name: "More" })).toBeInViewport();
   await page.screenshot({ path: path.join(shotDir, "efter-ekstra-stor-vaerktoejslinje.png") });
 
   await page.keyboard.press("g");
@@ -163,8 +170,8 @@ test("Extra large klipper ikke værktøjslinje eller underskriftsdialog", async 
   const sig = page.locator(".sig-dialog");
   await expect(sig).toBeVisible();
   const sigSize = await sig.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
-  // 13 × 1,2 × 1,4
-  expect(sigSize).toBeCloseTo(21.84, 1);
+  // 16 × 1,2 × 1,4
+  expect(sigSize).toBeCloseTo(26.88, 1);
   expect(await sig.evaluate((el) => el.scrollWidth <= el.clientWidth + 2 && el.scrollHeight <= el.clientHeight + 2)).toBe(true);
   const hint = page.locator(".sig-pad-hint");
   if (await hint.count()) {

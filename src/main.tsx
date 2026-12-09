@@ -1,5 +1,7 @@
 import "pdfjs-dist/web/pdf_viewer.css";
 import "./styles.css";
+// v1.11: nyt redaktionelt design-lag (farver, luft, pille, logo). Lægges oven på styles.css.
+import "./design.css";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { getPlatform } from "./platform";

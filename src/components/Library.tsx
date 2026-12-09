@@ -35,7 +35,9 @@ export function Library({ recent, isDesktop, onOpen, onOpenRecent, onRemove, onF
                     <span className="recent-text">
                       <span className="recent-name">{entry.name}</span>
                       <span className="recent-meta muted">{folderOf(entry.path)}</span>
-                      <span className="recent-meta muted">
+                      {/* v1.11: metadata i monospace med et lille filtype-mærke. */}
+                      <span className="recent-meta recent-mono muted">
+                        <span className="type-badge" aria-hidden="true">PDF</span>
                         {formatDate(entry.lastOpened)} · p. {entry.page}{entry.size ? ` · ${formatBytes(entry.size)}` : ""}
                       </span>
                     </span>
@@ -51,14 +53,15 @@ export function Library({ recent, isDesktop, onOpen, onOpenRecent, onRemove, onF
           )}
         </aside>
         <section className="library-hero">
-          <Logo size={36} />
+          {/* v1.11: rolig tom tilstand med mærket (ikonvariant D) og én tydelig handling. */}
+          <Logo size={88} />
           <h1>{PRODUCT_NAME}</h1>
-          <p className="muted">Open a PDF to read, search, annotate and sign.</p>
+          <p className="muted library-tagline">Read, search, annotate and sign.</p>
           <button type="button" className="drop-zone" onClick={onOpen} aria-label="Open a PDF file (Ctrl+O)">
             <Icon name="folder" size={22} />
             <span className="drop-title">Open PDF…</span>
-            <span className="muted">or drop a file anywhere in this window</span>
           </button>
+          <p className="muted drop-hint">or drop a file anywhere in this window · <kbd>Ctrl+O</kbd></p>
           {!isDesktop && <p className="muted small">Files stay on this device; nothing is uploaded.</p>}
           <button type="button" className="btn small library-font" data-testid="library-font" onClick={onFont}>
             <Icon name="text" size={14} />

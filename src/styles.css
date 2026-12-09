@@ -30,8 +30,10 @@
   /* Standard = Lars 1 og Normal, indtil applyUiFont kører (v1.07). */
   --ui-font-scale: 1.2;
   --ui-font-size-scale: 1;
+  /* v1.11: grundstørrelsen er hævet fra 13 px til 16 px (Lars 9.12.2026: meget stor standardfont). */
+  --ui-base: 16px;
   font-family: var(--ui-font);
-  font-size: calc(13px * var(--ui-font-scale) * var(--ui-font-size-scale));
+  font-size: calc(var(--ui-base) * var(--ui-font-scale) * var(--ui-font-size-scale));
   line-height: 1.4;
 }
 :root[data-theme="dark"] {

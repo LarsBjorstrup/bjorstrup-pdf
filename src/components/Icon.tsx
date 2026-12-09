@@ -40,7 +40,7 @@ export type IconName = keyof typeof PATHS;
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const dots = name === "more";
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={dots ? 3 : 1.7}
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={dots ? 3 : 1.5}
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
       <path d={PATHS[name]} />
     </svg>
@@ -73,11 +73,33 @@ export function IconButton({ icon, label, shortcut, active, showLabel, className
   );
 }
 
+/**
+ * v1.11: Bjorstrup-PDF's mærke = ikonvariant D (hvidt ark med flig og Lars' firkantede briller).
+ * Tegnet som SVG, så det er skarpt i alle størrelser. Under 28 px bruges en forenklet tegning med
+ * større briller og tykkere streg, så brillerne står tydeligt også i titellinjen.
+ */
 export function Logo({ size = 18 }: { size?: number }) {
+  const small = size < 28;
+  const ink = "#1F2A3A";
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <rect x="4" y="2.5" width="16" height="19" rx="3" fill="var(--accent)" />
-      <path d="M9 8h7M9 12h7M9 16h4" stroke="var(--accent-text)" strokeWidth="1.8" strokeLinecap="round" />
+    <svg className="brand-mark" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      {small ? (
+        <>
+          <path d="M5.2 1.6h9.3l5.3 5.3v13.3a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 20.2V3.8a2.2 2.2 0 0 1 2.2-2.2Z" fill="#FFFFFF" stroke={ink} strokeWidth="1.6" strokeLinejoin="round" />
+          <path d="M14.5 1.6v4.1a1.2 1.2 0 0 0 1.2 1.2h4.1Z" fill="#3E7F33" stroke={ink} strokeWidth="1.3" strokeLinejoin="round" />
+          <rect x="4.4" y="10.8" width="6.2" height="5.8" rx="1.4" fill="none" stroke={ink} strokeWidth="2" />
+          <rect x="13.4" y="10.8" width="6.2" height="5.8" rx="1.4" fill="none" stroke={ink} strokeWidth="2" />
+          <path d="M10.6 12.5h2.8" stroke={ink} strokeWidth="1.8" />
+        </>
+      ) : (
+        <>
+          <path d="M5.4 1.4h9.6l5.6 5.6v13.4a2.2 2.2 0 0 1-2.2 2.2H5.4a2.2 2.2 0 0 1-2.2-2.2V3.6a2.2 2.2 0 0 1 2.2-2.2Z" fill="#FFFFFF" stroke={ink} strokeWidth="1.3" strokeLinejoin="round" />
+          <path d="M15 1.4v4.4a1.2 1.2 0 0 0 1.2 1.2h4.4Z" fill="#3E7F33" stroke={ink} strokeWidth="1.1" strokeLinejoin="round" />
+          <rect x="5.6" y="11.4" width="5.4" height="5.2" rx="1.2" fill="none" stroke={ink} strokeWidth="1.6" />
+          <rect x="13" y="11.4" width="5.4" height="5.2" rx="1.2" fill="none" stroke={ink} strokeWidth="1.6" />
+          <path d="M11 12.7h2" stroke={ink} strokeWidth="1.4" />
+        </>
+      )}
     </svg>
   );
 }

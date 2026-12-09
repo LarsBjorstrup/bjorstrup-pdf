@@ -1,0 +1,192 @@
+/*
+ * Bjorstrup-PDF v1.11 – redaktionelt og taktilt design (skillen «Redaktionelt og taktilt app-design»).
+ * Lægges oven på styles.css. Regler:
+ *  - varm papirflade, hårfine 1px-kanter, ingen gradienter, ingen glas, ingen tunge skygger;
+ *  - én afdæmpet accentfarve (skovgrøn);
+ *  - stor, rolig skrift (grundstørrelse 16 px, se styles.css) og en fast 4/8 px-afstandsskala;
+ *  - annoteringsværktøjerne i en flydende pille nederst over dokumentet.
+ */
+:root {
+  --bg: #f8f7f4;
+  --panel: #ffffff;
+  --panel-2: #f2f0eb;
+  --text: #1a1a19;
+  --muted: #6b6a66;
+  --border: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.13);
+  --accent: #2d5a43;
+  --accent-soft: rgba(45, 90, 67, 0.1);
+  --accent-text: #ffffff;
+  --danger: #a8443a;
+  --reading: #efede8;
+  --page-edge: rgba(0, 0, 0, 0.08);
+  --hover: rgba(26, 26, 25, 0.05);
+  /* Kun én blød løfteskygge til flydende flader (pille, menuer, dialoger). */
+  --shadow: 0 1px 2px rgba(26, 26, 25, 0.04), 0 6px 20px rgba(26, 26, 25, 0.06);
+  --radius: 8px;
+  --mono: "Cascadia Mono", "Consolas", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s6: 24px; --s8: 32px;
+  line-height: 1.5;
+}
+:root[data-theme="dark"] {
+  --bg: #141413;
+  --panel: #1e1e1c;
+  --panel-2: #262624;
+  --text: #eceae4;
+  --muted: #9c9a93;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --accent: #8dba9f;
+  --accent-soft: rgba(141, 186, 159, 0.14);
+  --accent-text: #10201a;
+  --danger: #e08f7f;
+  --reading: #10100f;
+  --page-edge: rgba(255, 255, 255, 0.07);
+  --hover: rgba(255, 255, 255, 0.05);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+h1, h2, h3 { font-weight: 600; letter-spacing: -0.005em; }
+kbd { font-family: var(--mono); font-size: 0.72em; padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: 4px; background: transparent; color: var(--muted); }
+
+/* ---- titellinje: fast 44 px, mærket med brillerne, stille gemme-indikator ---- */
+.titlebar { height: 44px; padding-left: var(--s4); gap: var(--s3); border-bottom: 1px solid var(--border); }
+.titlebar-brand { gap: var(--s2); font-weight: 600; letter-spacing: 0.005em; }
+.titlebar-brand .brand-mark { flex: none; }
+.titlebar-sep { height: 1em; background: var(--border-strong); }
+.titlebar-doc { gap: var(--s2); color: var(--text); }
+.dirty-dot { width: 7px; height: 7px; background: var(--accent); }
+.save-state { color: var(--muted); font-size: 0.8em; letter-spacing: 0.02em; }
+
+/* ---- øverste værktøjslinje: luft i stedet for streger ---- */
+.toolbar { height: calc(42 / 13 * 1rem); gap: var(--s1); padding: 0 var(--s3); background: var(--bg); border-bottom: 1px solid var(--border); }
+.tb-divider { width: 0; margin: 0 var(--s2); background: transparent; }
+.tb-group { gap: 2px; }
+.icon-btn { border-radius: var(--radius); color: var(--text); }
+.icon-btn > svg { width: calc(18 / 16 * 1rem); height: calc(18 / 16 * 1rem); }
+.icon-btn.caret > svg { width: calc(12 / 16 * 1rem); height: calc(12 / 16 * 1rem); }
+.icon-btn.small > svg { width: calc(12 / 16 * 1rem); height: calc(12 / 16 * 1rem); }
+.icon-btn:hover:not(:disabled) { background: var(--hover); }
+.icon-btn.is-active, .icon-btn.is-open { background: var(--accent-soft); color: var(--accent); }
+.icon-btn.has-changes { color: var(--accent); }
+.page-input input, .zoom-select, .tool-options select, .field input, .search-input {
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel);
+}
+.page-count { font-family: var(--mono); font-size: 0.85em; }
+.page-input input { font-variant-numeric: tabular-nums; }
+
+/* ---- flydende værktøjspille nederst over dokumentet ---- */
+.tool-pill {
+  position: fixed; left: 50%; bottom: var(--s6); transform: translateX(-50%); z-index: 20;
+  display: flex; align-items: center; gap: var(--s1); padding: var(--s1) var(--s2);
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 999px; box-shadow: var(--shadow);
+}
+.app.is-fullscreen .tool-pill { bottom: var(--s4); }
+.tool-pill .icon-btn { border-radius: 999px; }
+.tool-pill .icon-btn.caret { border-radius: 6px; }
+.pill-divider { width: 1px; height: 1.2em; background: var(--border-strong); margin: 0 var(--s1); flex: none; }
+/* Valgmuligheder for et værktøj åbner opad i en slank popover (aldrig en fuldskærmsdialog). */
+.tool-pill .popover { top: auto; bottom: calc(100% + 12px); }
+/* Så sidste side kan rulles fri af pillen. */
+.pdfViewer { padding-bottom: calc(72 / 13 * 1rem); }
+/* Beskeder (toasts) står over pillen, når et dokument er åbent. */
+.app:has(.tool-pill) .toasts { bottom: calc(var(--s6) + 64 / 13 * 1rem); }
+
+/* ---- popovers og menuer: hårfin kant, blød skygge ---- */
+.popover { border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); padding: var(--s2); }
+.menu-item { height: calc(32 / 13 * 1rem); border-radius: 6px; padding: 0 var(--s2); gap: var(--s3); }
+.menu-item kbd { margin-left: var(--s4); }
+.menu-sep { background: var(--border); margin: var(--s1) var(--s1); }
+.opt-label { letter-spacing: 0.02em; }
+.swatch { width: 24px; height: 24px; border: 1px solid var(--border-strong); }
+
+/* ---- knapper ---- */
+.btn { border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--panel); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+
+/* ---- dokumentflade: siden ejer skærmen ---- */
+.pdfViewer .page .canvasWrapper { box-shadow: 0 0 0 1px var(--page-edge); }
+.sidebar { background: var(--bg); border-right: 1px solid var(--border); }
+.thumb-frame { outline: 1px solid var(--border); background: var(--panel); border-radius: 2px; }
+.thumb.is-active .thumb-frame { outline: 2px solid var(--accent); }
+.thumb-num { font-family: var(--mono); }
+.search-panel { background: var(--bg); border-left: 1px solid var(--border); }
+.search-bar { border-bottom: 1px solid var(--border); }
+.result-page { font-family: var(--mono); font-weight: 500; letter-spacing: 0.02em; }
+
+/* ---- startside: stram filliste og rolig tom tilstand ---- */
+.library { background: var(--bg); }
+.library-inner { grid-template-columns: calc(300 / 13 * 1rem) minmax(0, 1fr); }
+@media (max-width: 1100px) { .library-inner { grid-template-columns: calc(240 / 13 * 1rem) minmax(0, 1fr); } }
+.library-recent { background: var(--bg); border-right: 1px solid var(--border); padding: var(--s6) var(--s3); }
+.library-recent h2 { font-size: 0.75rem; letter-spacing: 0.1em; margin: 0 var(--s2) var(--s3); font-weight: 600; }
+.recent-list { gap: 0; }
+.recent-item + .recent-item .recent-open { border-top-color: var(--border); }
+.recent-open { border-radius: 0; border: 0; border-top: 1px solid transparent; padding: var(--s3) calc(32 / 13 * 1rem) var(--s3) var(--s2); gap: var(--s3); }
+.recent-open:hover { background: var(--hover); border-radius: 6px; }
+.recent-thumb { width: calc(34 / 13 * 1rem); height: calc(44 / 13 * 1rem); background: var(--panel); outline: 1px solid var(--border); border-radius: 2px; }
+.recent-name { font-weight: 600; }
+.recent-meta { font-size: 0.78rem; }
+.recent-mono { font-family: var(--mono); font-size: 0.7rem; letter-spacing: 0.01em; display: flex; align-items: center; gap: 6px; }
+.type-badge {
+  flex: none; font-family: var(--mono); font-size: 0.85em; font-weight: 600; letter-spacing: 0.06em; padding: 0 4px;
+  border: 1px solid var(--border-strong); border-radius: 3px; color: var(--muted); line-height: 1.4;
+}
+.recent-remove { top: var(--s3); right: var(--s1); }
+.library-hero { gap: var(--s3); padding: var(--s8); }
+.library-hero .brand-mark { margin-bottom: var(--s2); }
+.library-hero h1 { font-size: calc(30 / 13 * 1rem); letter-spacing: -0.015em; font-weight: 600; }
+.library-tagline { margin: 0; font-size: 1rem; }
+.drop-zone {
+  margin-top: var(--s4); width: auto; flex-direction: row; gap: var(--s3); padding: var(--s3) var(--s6);
+  border: 1px solid var(--accent); border-radius: 999px; background: var(--accent); color: var(--accent-text);
+}
+.drop-zone:hover { border-color: var(--accent); filter: brightness(1.08); }
+.drop-title { color: var(--accent-text); font-weight: 600; }
+.drop-hint { margin: 0; font-size: 0.8rem; }
+.library-font { margin-top: var(--s6); border-color: transparent; background: transparent; color: var(--muted); }
+.library-font:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+.empty-recent { font-size: 0.85rem; padding: var(--s2); }
+
+/* ---- dialoger: hårfine kanter, rolig luft ---- */
+.modal-backdrop { background: rgba(20, 20, 19, 0.28); }
+.modal { border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: var(--shadow); }
+.modal-header { padding: var(--s4) var(--s4) var(--s2) var(--s6); }
+.modal-body { padding: var(--s2) var(--s6) var(--s4); }
+.modal-footer { padding: var(--s3) var(--s6) var(--s4); border-top: 1px solid var(--border); }
+.info-row { border-bottom: 1px solid var(--border); }
+.about-head { gap: var(--s4); margin-bottom: var(--s4); }
+.about-name { font-size: calc(18 / 13 * 1rem); letter-spacing: -0.01em; }
+.toast { border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 10px; box-shadow: var(--shadow); }
+.error-card { border-radius: 14px; }
+
+/* ---- bredder i rem, så menuer og dialoger vokser med den store skrift ---- */
+.menu-item { min-width: calc(250 / 13 * 1rem); white-space: nowrap; }
+.popover { min-width: calc(180 / 13 * 1rem); }
+.tool-options { min-width: calc(200 / 13 * 1rem); }
+.modal { width: min(calc(420 / 13 * 1rem), 100%); }
+.modal.wide { width: min(calc(600 / 13 * 1rem), 100%); }
+.info-row { grid-template-columns: calc(150 / 13 * 1rem) 1fr; }
+.search-panel { width: calc(260 / 13 * 1rem); }
+.shortcut-groups { grid-template-columns: repeat(auto-fit, minmax(calc(240 / 13 * 1rem), 1fr)); }
+
+/*
+ * ---- værktøjslinjen tilpasser sig sin egen bredde målt i em ----
+ * Med den store skrift er pixel-grænserne i styles.css for små. Container-forespørgsler i em
+ * følger skriftstørrelsen, så intet skubbes ud af skærmen: først skjules forrige/næste side,
+ * derefter flyttes de sekundære knapper ind i menuen «More» (som før under 640 px).
+ */
+.toolbar { container-type: inline-size; container-name: toolbar; }
+@container toolbar (max-width: 58em) {
+  .tb-wide { display: none; }
+  .zoom-select { width: calc(100 / 13 * 1rem); }
+}
+@container toolbar (max-width: 54em) {
+  .tb-secondary { display: none; }
+  .menu-narrow { display: flex; }
+  .menu-sep.menu-narrow { display: block; }
+}
+@container toolbar (max-width: 34em) {
+  .page-count { display: none; }
+  .tb-divider { margin: 0 var(--s1); }
+}

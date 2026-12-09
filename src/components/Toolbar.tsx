@@ -60,10 +60,10 @@ export interface ToolbarProps {
 
 const PEN_COLORS = [
   { name: "Ink black", value: "#1F1D1A" },
-  { name: "Forest", value: "#2F6F5E" },
-  { name: "Blue", value: "#2B59C3" },
-  { name: "Red", value: "#C0392B" },
-  { name: "Orange", value: "#E67E22" },
+  { name: "Forest", value: "#2D5A43" },
+  { name: "Blue", value: "#234B6E" },
+  { name: "Red", value: "#A8443A" },
+  { name: "Orange", value: "#C07A2E" },
 ] as const;
 const TEXT_SIZES = [8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48];
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
@@ -122,6 +122,7 @@ export function Toolbar(p: ToolbarProps) {
   );
 
   return (
+    <>
     <div className="toolbar" role="toolbar" aria-label="Document toolbar">
       <div className="tb-group">
         <IconButton icon="library" label="Library" onClick={a.library} />
@@ -153,54 +154,7 @@ export function Toolbar(p: ToolbarProps) {
         <IconButton icon="spread" label="Two-page spread" active={p.spread} className="tb-secondary" disabled={!on} onClick={a.toggleSpread} />
       </div>
       <span className="tb-spacer" />
-      <div className="tb-group tools" aria-label="Annotation tools" role="group">
-        {toolButton("select", "cursor", "Select", "V")}
-        <div className="tool-split">
-          {toolButton("highlight", "highlight", "Highlight", "H")}
-          <Popover label="Highlight color" disabled={!on}>
-            {() => (
-              <div className="tool-options">
-                <span className="opt-label">Highlight color</span>
-                <Swatches colors={HIGHLIGHT_COLORS} value={p.params.highlightColor} onChange={(v) => a.param("highlightColor", v)} />
-              </div>
-            )}
-          </Popover>
-        </div>
-        <div className="tool-split">
-          {toolButton("draw", "pen", "Draw", "D")}
-          <Popover label="Drawing options" disabled={!on}>
-            {() => (
-              <div className="tool-options">
-                <span className="opt-label">Color</span>
-                <Swatches colors={PEN_COLORS} value={p.params.inkColor} onChange={(v) => a.param("inkColor", v)} />
-                <label className="opt-label" htmlFor="ink-thickness">Thickness · {p.params.inkThickness} pt</label>
-                <input id="ink-thickness" type="range" min={1} max={20} value={p.params.inkThickness}
-                  onChange={(e) => a.param("inkThickness", Number(e.currentTarget.value))} />
-              </div>
-            )}
-          </Popover>
-        </div>
-        <div className="tool-split">
-          {toolButton("text", "text", "Text", "T")}
-          <Popover label="Text options" disabled={!on}>
-            {() => (
-              <div className="tool-options">
-                <span className="opt-label">Color</span>
-                <Swatches colors={PEN_COLORS} value={p.params.textColor} onChange={(v) => a.param("textColor", v)} />
-                <label className="opt-label" htmlFor="text-size">Size</label>
-                <select id="text-size" value={p.params.textSize} onChange={(e) => a.param("textSize", Number(e.currentTarget.value))}>
-                  {TEXT_SIZES.map((s) => <option key={s} value={s}>{s} pt</option>)}
-                </select>
-              </div>
-            )}
-          </Popover>
-        </div>
-        {toolButton("signature", "sign", "Sign", "G")}
-      </div>
-      <span className="tb-divider" />
       <div className="tb-group">
-        <IconButton icon="undo" label="Undo" shortcut="Ctrl+Z" disabled={!on || !p.canUndo} onClick={a.undo} />
-        <IconButton icon="redo" label="Redo" shortcut="Ctrl+Y" disabled={!on || !p.canRedo} onClick={a.redo} />
         <IconButton icon="search" label="Search" shortcut="Ctrl+F" active={p.searchOpen} disabled={!on} onClick={a.toggleSearch} />
       </div>
       <span className="tb-divider tb-secondary" />
@@ -241,5 +195,58 @@ export function Toolbar(p: ToolbarProps) {
         }}
       </Popover>
     </div>
+      {/* v1.11: annoteringsværktøjer og fortryd/gentag i en flydende pille nederst over dokumentet (skillen afsnit 3). */}
+      <div className="tool-pill" role="toolbar" aria-label="Annotation toolbar">
+        <div className="tb-group tools" aria-label="Annotation tools" role="group">
+          {toolButton("select", "cursor", "Select", "V")}
+          <div className="tool-split">
+            {toolButton("highlight", "highlight", "Highlight", "H")}
+            <Popover label="Highlight color" disabled={!on}>
+              {() => (
+                <div className="tool-options">
+                  <span className="opt-label">Highlight color</span>
+                  <Swatches colors={HIGHLIGHT_COLORS} value={p.params.highlightColor} onChange={(v) => a.param("highlightColor", v)} />
+                </div>
+              )}
+            </Popover>
+          </div>
+          <div className="tool-split">
+            {toolButton("draw", "pen", "Draw", "D")}
+            <Popover label="Drawing options" disabled={!on}>
+              {() => (
+                <div className="tool-options">
+                  <span className="opt-label">Color</span>
+                  <Swatches colors={PEN_COLORS} value={p.params.inkColor} onChange={(v) => a.param("inkColor", v)} />
+                  <label className="opt-label" htmlFor="ink-thickness">Thickness · {p.params.inkThickness} pt</label>
+                  <input id="ink-thickness" type="range" min={1} max={20} value={p.params.inkThickness}
+                    onChange={(e) => a.param("inkThickness", Number(e.currentTarget.value))} />
+                </div>
+              )}
+            </Popover>
+          </div>
+          <div className="tool-split">
+            {toolButton("text", "text", "Text", "T")}
+            <Popover label="Text options" disabled={!on}>
+              {() => (
+                <div className="tool-options">
+                  <span className="opt-label">Color</span>
+                  <Swatches colors={PEN_COLORS} value={p.params.textColor} onChange={(v) => a.param("textColor", v)} />
+                  <label className="opt-label" htmlFor="text-size">Size</label>
+                  <select id="text-size" value={p.params.textSize} onChange={(e) => a.param("textSize", Number(e.currentTarget.value))}>
+                    {TEXT_SIZES.map((s) => <option key={s} value={s}>{s} pt</option>)}
+                  </select>
+                </div>
+              )}
+            </Popover>
+          </div>
+          {toolButton("signature", "sign", "Sign", "G")}
+        </div>
+        <span className="pill-divider" aria-hidden="true" />
+        <div className="tb-group">
+          <IconButton icon="undo" label="Undo" shortcut="Ctrl+Z" disabled={!on || !p.canUndo} onClick={a.undo} />
+          <IconButton icon="redo" label="Redo" shortcut="Ctrl+Y" disabled={!on || !p.canRedo} onClick={a.redo} />
+        </div>
+      </div>
+    </>
   );
 }
