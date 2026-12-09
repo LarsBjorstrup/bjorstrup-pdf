@@ -21,7 +21,7 @@ describe("skriftstørrelse i px (v1.11)", () => {
     expect(sanitizeUiFontSize(14)).toBe(14);
     expect(sanitizeUiFontSize(24)).toBe(24);
     expect(sanitizeUiFontSize(15)).toBe(20);
-    expect(sanitizeUiFontSize("20")).toBe(20);
+    expect(sanitizeUiFontSize("14")).toBe(20);
     expect(sanitizeUiFontSize(undefined)).toBe(20);
     expect(sanitizeUiFontSize("small")).toBe(16);
     expect(sanitizeUiFontSize("normal")).toBe(20);

@@ -110,3 +110,38 @@ for (const v of [
     expect(shortcuts).toEqual(before.shortcuts);
   });
 }
+
+// v1.11: px-valget gemmes i indstillingsfilen (ikke kun i browserlageret), og gamle navne fra v1.10 oversættes.
+test("px-valget står i indstillingsfilen efter genstart", async () => {
+  const { readFileSync: read } = await import("node:fs");
+  const path = await import("node:path");
+  const profile = tmpDir();
+  l = await launch(profile);
+  await waitForView(l.page, "library");
+  await l.page.getByTestId("library-font").click();
+  await l.page.getByTestId("font-size-16").check();
+  await expect.poll(() => l!.page.evaluate(() => window.__folioTest!.getState().uiFontSize)).toBe(16);
+  await l.page.getByTestId("font-close").click();
+  await closeApp(l);
+  l = null;
+  const file = JSON.parse(read(path.join(profile, "folio-settings.json"), "utf8")) as { uiFontSize: unknown };
+  expect(file.uiFontSize).toBe(16);
+  l = await launch(profile);
+  await waitForView(l.page, "library");
+  expect(await l.page.evaluate(() => window.__folioTest!.getState().uiFontSize)).toBe(16);
+  expect(await l.page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize))).toBeCloseTo(16, 1);
+});
+
+for (const [old, px] of [["large", 22], ["xlarge", 24], ["small", 16]] as const) {
+  test(`gammel indstilling «${old}» fra v1.10 bliver til ${px} px`, async () => {
+    const { writeFileSync: write } = await import("node:fs");
+    const path = await import("node:path");
+    const profile = tmpDir();
+    write(path.join(profile, "folio-settings.json"), JSON.stringify({ version: 1, theme: "light", uiFont: "lars1", uiFontSize: old }));
+    l = await launch(profile);
+    await waitForView(l.page, "library");
+    expect(await l.page.evaluate(() => window.__folioTest!.getState().uiFontSize)).toBe(px);
+    expect(await l.page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize))).toBeCloseTo(px, 1);
+    await l.page.getByRole("button", { name: /Open a PDF file/i }).waitFor();
+  });
+}
