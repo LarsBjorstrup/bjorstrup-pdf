@@ -87,9 +87,9 @@ export function Logo({ size = 18 }: { size?: number }) {
         <>
           <path d="M5.2 1.6h9.3l5.3 5.3v13.3a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 20.2V3.8a2.2 2.2 0 0 1 2.2-2.2Z" fill="#FFFFFF" stroke={ink} strokeWidth="1.6" strokeLinejoin="round" />
           <path d="M14.5 1.6v4.1a1.2 1.2 0 0 0 1.2 1.2h4.1Z" fill="#3E7F33" stroke={ink} strokeWidth="1.3" strokeLinejoin="round" />
-          <rect x="4.4" y="10.8" width="6.2" height="5.8" rx="1.4" fill="none" stroke={ink} strokeWidth="2" />
-          <rect x="13.4" y="10.8" width="6.2" height="5.8" rx="1.4" fill="none" stroke={ink} strokeWidth="2" />
-          <path d="M10.6 12.5h2.8" stroke={ink} strokeWidth="1.8" />
+          <rect x="5.2" y="10.8" width="5.3" height="5.4" rx="1.3" fill="none" stroke={ink} strokeWidth="1.9" />
+          <rect x="12.3" y="10.8" width="5.3" height="5.4" rx="1.3" fill="none" stroke={ink} strokeWidth="1.9" />
+          <path d="M10.5 12.5h1.8" stroke={ink} strokeWidth="1.7" />
         </>
       ) : (
         <>

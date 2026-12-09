@@ -30,8 +30,8 @@ test("D-K1: åbn via openPath og søg straks, også lige efter skift af tekstst�
   for (let k = 1; k <= N; k++) {
     l = await launch(tmpDir("folio-k16b-"));
     await waitForView(l.page, "library");
-    const size = ["small", "normal", "large", "xlarge"][k % 4];
-    await l.page.evaluate((s) => (window.__folioTest as unknown as { setUiFontSize?: (x: string) => void }).setUiFontSize?.(s), size).catch(() => undefined);
+    const size = [14, 18, 20, 24][k % 4];
+    await l.page.evaluate((s) => (window.__folioTest as unknown as { setUiFontSize?: (x: number) => void }).setUiFontSize?.(s), size).catch(() => undefined);
     await l.page.evaluate((p) => window.__folioTest!.openPath(p), FIX("small.pdf"));
     await waitForDocument(l.page, "small.pdf");
     const t0 = Date.now();

@@ -28,12 +28,10 @@
   /* Brugerfladens skrift: sættes af lib/uiFont.ts (data-ui-font + --ui-font). Standard = Lars 1 med systemfont som reserve. */
   --ui-font: "Lars 1", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   /* Standard = Lars 1 og Normal, indtil applyUiFont kører (v1.07). */
-  --ui-font-scale: 1.2;
-  --ui-font-size-scale: 1;
-  /* v1.11: grundstørrelsen er hævet fra 13 px til 16 px (Lars 9.12.2026: meget stor standardfont). */
-  --ui-base: 16px;
+  /* v1.11: tekststørrelsen er et heltal i px, som brugeren vælger (14–24). Standard 20 px. Sættes af lib/uiFont.ts. */
+  --ui-font-px: 20px;
   font-family: var(--ui-font);
-  font-size: calc(var(--ui-base) * var(--ui-font-scale) * var(--ui-font-size-scale));
+  font-size: var(--ui-font-px);
   line-height: 1.4;
 }
 :root[data-theme="dark"] {

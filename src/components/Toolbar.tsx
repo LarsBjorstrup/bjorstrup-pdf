@@ -116,13 +116,7 @@ export function Toolbar(p: ToolbarProps) {
   const pct = `${Math.round(p.scale * 100)}%`;
   const zoomValue = p.preset ?? (ZOOM_STEPS.includes(p.scale) ? String(p.scale) : "custom");
   const theme = THEME_INFO[p.theme];
-  const toolButton = (name: ToolName, icon: IconName, label: string, key: string) => (
-    <IconButton icon={icon} label={label} shortcut={key} active={p.tool === name} disabled={!on}
-      onClick={() => a.tool(p.tool === name && name !== "select" ? "select" : name)} />
-  );
-
   return (
-    <>
     <div className="toolbar" role="toolbar" aria-label="Document toolbar">
       <div className="tb-group">
         <IconButton icon="library" label="Library" onClick={a.library} />
@@ -166,8 +160,8 @@ export function Toolbar(p: ToolbarProps) {
       </div>
       <Popover label="More" icon="more" role="menu" align="right">
         {(close) => {
-          const item = (label: string, icon: IconName, fn: () => void, opts: { shortcut?: string; disabled?: boolean; narrow?: boolean } = {}) => (
-            <button type="button" role="menuitem" className={`menu-item${opts.narrow ? " menu-narrow" : ""}`} disabled={opts.disabled}
+          const item = (label: string, icon: IconName, fn: () => void, opts: { shortcut?: string; disabled?: boolean; narrow?: boolean; narrower?: boolean } = {}) => (
+            <button type="button" role="menuitem" className={`menu-item${opts.narrow ? " menu-narrow" : ""}${opts.narrower ? " menu-narrower" : ""}`} disabled={opts.disabled}
               onClick={() => { close(); fn(); }}>
               <Icon name={icon} size={16} />
               <span>{label}</span>
@@ -179,6 +173,9 @@ export function Toolbar(p: ToolbarProps) {
               {item("Save as…", "save", a.saveAs, { shortcut: "Ctrl+Shift+S", disabled: !on })}
               {item("Export a copy…", "export", a.exportCopy, { shortcut: "Ctrl+E", disabled: !on })}
               {item("Print…", "print", a.print, { shortcut: "Ctrl+P", disabled: !on || p.printing, narrow: true })}
+              {/* v1.11: forrige/næste side står i menuen, når knapperne er skjult i et meget smalt vindue. */}
+              {item("Previous page", "chevronLeft", a.previousPage, { shortcut: "PageUp", disabled: !on || p.page <= 1, narrower: true })}
+              {item("Next page", "chevronRight", a.nextPage, { shortcut: "PageDown", disabled: !on || p.page >= p.pageCount, narrower: true })}
               <div className="menu-sep menu-narrow" role="separator" />
               {item("Rotate clockwise", "rotate", a.rotate, { shortcut: "R", disabled: !on, narrow: true })}
               {item(p.spread ? "Single pages" : "Two-page spread", "spread", a.toggleSpread, { disabled: !on, narrow: true })}
@@ -195,58 +192,72 @@ export function Toolbar(p: ToolbarProps) {
         }}
       </Popover>
     </div>
-      {/* v1.11: annoteringsværktøjer og fortryd/gentag i en flydende pille nederst over dokumentet (skillen afsnit 3). */}
-      <div className="tool-pill" role="toolbar" aria-label="Annotation toolbar">
-        <div className="tb-group tools" aria-label="Annotation tools" role="group">
-          {toolButton("select", "cursor", "Select", "V")}
-          <div className="tool-split">
-            {toolButton("highlight", "highlight", "Highlight", "H")}
-            <Popover label="Highlight color" disabled={!on}>
-              {() => (
-                <div className="tool-options">
-                  <span className="opt-label">Highlight color</span>
-                  <Swatches colors={HIGHLIGHT_COLORS} value={p.params.highlightColor} onChange={(v) => a.param("highlightColor", v)} />
-                </div>
-              )}
-            </Popover>
-          </div>
-          <div className="tool-split">
-            {toolButton("draw", "pen", "Draw", "D")}
-            <Popover label="Drawing options" disabled={!on}>
-              {() => (
-                <div className="tool-options">
-                  <span className="opt-label">Color</span>
-                  <Swatches colors={PEN_COLORS} value={p.params.inkColor} onChange={(v) => a.param("inkColor", v)} />
-                  <label className="opt-label" htmlFor="ink-thickness">Thickness · {p.params.inkThickness} pt</label>
-                  <input id="ink-thickness" type="range" min={1} max={20} value={p.params.inkThickness}
-                    onChange={(e) => a.param("inkThickness", Number(e.currentTarget.value))} />
-                </div>
-              )}
-            </Popover>
-          </div>
-          <div className="tool-split">
-            {toolButton("text", "text", "Text", "T")}
-            <Popover label="Text options" disabled={!on}>
-              {() => (
-                <div className="tool-options">
-                  <span className="opt-label">Color</span>
-                  <Swatches colors={PEN_COLORS} value={p.params.textColor} onChange={(v) => a.param("textColor", v)} />
-                  <label className="opt-label" htmlFor="text-size">Size</label>
-                  <select id="text-size" value={p.params.textSize} onChange={(e) => a.param("textSize", Number(e.currentTarget.value))}>
-                    {TEXT_SIZES.map((s) => <option key={s} value={s}>{s} pt</option>)}
-                  </select>
-                </div>
-              )}
-            </Popover>
-          </div>
-          {toolButton("signature", "sign", "Sign", "G")}
+  );
+}
+
+/**
+ * v1.11: annoteringsværktøjer og fortryd/gentag i en kompakt, flydende pille nederst over dokumentet
+ * (skillen «Redaktionelt og taktilt app-design», afsnit 3). App lægger den i dokumentfladen (.reading),
+ * så den centreres over siderne og ikke dækker miniaturer eller søgepanel.
+ */
+export function ToolPill(p: ToolbarProps) {
+  const a = p.actions;
+  const on = p.enabled;
+  const toolButton = (name: ToolName, icon: IconName, label: string, key: string) => (
+    <IconButton icon={icon} label={label} shortcut={key} active={p.tool === name} disabled={!on}
+      onClick={() => a.tool(p.tool === name && name !== "select" ? "select" : name)} />
+  );
+  return (
+    <div className="tool-pill" role="toolbar" aria-label="Annotation toolbar">
+      <div className="tb-group tools" aria-label="Annotation tools" role="group">
+        {toolButton("select", "cursor", "Select", "V")}
+        <div className="tool-split">
+          {toolButton("highlight", "highlight", "Highlight", "H")}
+          <Popover label="Highlight color" disabled={!on}>
+            {() => (
+              <div className="tool-options">
+                <span className="opt-label">Highlight color</span>
+                <Swatches colors={HIGHLIGHT_COLORS} value={p.params.highlightColor} onChange={(v) => a.param("highlightColor", v)} />
+              </div>
+            )}
+          </Popover>
         </div>
-        <span className="pill-divider" aria-hidden="true" />
-        <div className="tb-group">
-          <IconButton icon="undo" label="Undo" shortcut="Ctrl+Z" disabled={!on || !p.canUndo} onClick={a.undo} />
-          <IconButton icon="redo" label="Redo" shortcut="Ctrl+Y" disabled={!on || !p.canRedo} onClick={a.redo} />
+        <div className="tool-split">
+          {toolButton("draw", "pen", "Draw", "D")}
+          <Popover label="Drawing options" disabled={!on}>
+            {() => (
+              <div className="tool-options">
+                <span className="opt-label">Color</span>
+                <Swatches colors={PEN_COLORS} value={p.params.inkColor} onChange={(v) => a.param("inkColor", v)} />
+                <label className="opt-label" htmlFor="ink-thickness">Thickness · {p.params.inkThickness} pt</label>
+                <input id="ink-thickness" type="range" min={1} max={20} value={p.params.inkThickness}
+                  onChange={(e) => a.param("inkThickness", Number(e.currentTarget.value))} />
+              </div>
+            )}
+          </Popover>
         </div>
+        <div className="tool-split">
+          {toolButton("text", "text", "Text", "T")}
+          <Popover label="Text options" disabled={!on}>
+            {() => (
+              <div className="tool-options">
+                <span className="opt-label">Color</span>
+                <Swatches colors={PEN_COLORS} value={p.params.textColor} onChange={(v) => a.param("textColor", v)} />
+                <label className="opt-label" htmlFor="text-size">Size</label>
+                <select id="text-size" value={p.params.textSize} onChange={(e) => a.param("textSize", Number(e.currentTarget.value))}>
+                  {TEXT_SIZES.map((s) => <option key={s} value={s}>{s} pt</option>)}
+                </select>
+              </div>
+            )}
+          </Popover>
+        </div>
+        {toolButton("signature", "sign", "Sign", "G")}
       </div>
-    </>
+      <span className="pill-divider" aria-hidden="true" />
+      <div className="tb-group">
+        <IconButton icon="undo" label="Undo" shortcut="Ctrl+Z" disabled={!on || !p.canUndo} onClick={a.undo} />
+        <IconButton icon="redo" label="Redo" shortcut="Ctrl+Y" disabled={!on || !p.canRedo} onClick={a.redo} />
+      </div>
+    </div>
   );
 }

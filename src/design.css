@@ -24,6 +24,7 @@
   /* Kun én blød løfteskygge til flydende flader (pille, menuer, dialoger). */
   --shadow: 0 1px 2px rgba(26, 26, 25, 0.04), 0 6px 20px rgba(26, 26, 25, 0.06);
   --radius: 8px;
+  --unsaved: #b0873a;
   --mono: "Cascadia Mono", "Consolas", ui-monospace, "SFMono-Regular", Menlo, monospace;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s6: 24px; --s8: 32px;
   line-height: 1.5;
@@ -43,11 +44,12 @@
   --reading: #10100f;
   --page-edge: rgba(255, 255, 255, 0.07);
   --hover: rgba(255, 255, 255, 0.05);
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.25);
+  --unsaved: #d2a95a;
 }
 
 h1, h2, h3 { font-weight: 600; letter-spacing: -0.005em; }
-kbd { font-family: var(--mono); font-size: 0.72em; padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: 4px; background: transparent; color: var(--muted); }
+kbd { font-family: var(--mono); font-size: 0.8em; padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: 4px; background: transparent; color: var(--muted); }
 
 /* ---- titellinje: fast 44 px, mærket med brillerne, stille gemme-indikator ---- */
 .titlebar { height: 44px; padding-left: var(--s4); gap: var(--s3); border-bottom: 1px solid var(--border); }
@@ -55,11 +57,13 @@ kbd { font-family: var(--mono); font-size: 0.72em; padding: 1px 6px; border: 1px
 .titlebar-brand .brand-mark { flex: none; }
 .titlebar-sep { height: 1em; background: var(--border-strong); }
 .titlebar-doc { gap: var(--s2); color: var(--text); }
-.dirty-dot { width: 7px; height: 7px; background: var(--accent); }
-.save-state { color: var(--muted); font-size: 0.8em; letter-spacing: 0.02em; }
+/* Ikke-gemt = støvet okker (grøn læses som «OK»). */
+.dirty-dot { width: 8px; height: 8px; background: var(--unsaved); }
+.save-state { color: var(--muted); font-size: max(0.8em, 14px); letter-spacing: 0.02em; line-height: 1; }
+.titlebar { line-height: 1.2; }
 
 /* ---- øverste værktøjslinje: luft i stedet for streger ---- */
-.toolbar { height: calc(42 / 13 * 1rem); gap: var(--s1); padding: 0 var(--s3); background: var(--bg); border-bottom: 1px solid var(--border); }
+.toolbar { position: relative; z-index: 30; height: calc(42 / 13 * 1rem); gap: var(--s1); padding: 0 var(--s3); background: var(--bg); border-bottom: 1px solid var(--border); }
 .tb-divider { width: 0; margin: 0 var(--s2); background: transparent; }
 .tb-group { gap: 2px; }
 .icon-btn { border-radius: var(--radius); color: var(--text); }
@@ -76,11 +80,14 @@ kbd { font-family: var(--mono); font-size: 0.72em; padding: 1px 6px; border: 1px
 .page-input input { font-variant-numeric: tabular-nums; }
 
 /* ---- flydende værktøjspille nederst over dokumentet ---- */
+/* Ligger i .reading (dokumentfladen), så den centreres over siderne og ikke dækker miniaturer eller søgepanel. */
 .tool-pill {
-  position: fixed; left: 50%; bottom: var(--s6); transform: translateX(-50%); z-index: 20;
-  display: flex; align-items: center; gap: var(--s1); padding: var(--s1) var(--s2);
-  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 999px; box-shadow: var(--shadow);
+  position: absolute; left: 0; right: 0; margin-inline: auto; width: max-content; max-width: calc(100% - var(--s4));
+  bottom: var(--s6); z-index: 20; display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
+  gap: var(--s1); padding: var(--s1) var(--s2);
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 24px; box-shadow: var(--shadow);
 }
+.tool-pill .tb-group { flex-wrap: wrap; justify-content: center; }
 .app.is-fullscreen .tool-pill { bottom: var(--s4); }
 .tool-pill .icon-btn { border-radius: 999px; }
 .tool-pill .icon-btn.caret { border-radius: 6px; }
@@ -93,7 +100,10 @@ kbd { font-family: var(--mono); font-size: 0.72em; padding: 1px 6px; border: 1px
 .app:has(.tool-pill) .toasts { bottom: calc(var(--s6) + 64 / 13 * 1rem); }
 
 /* ---- popovers og menuer: hårfin kant, blød skygge ---- */
-.popover { border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); padding: var(--s2); }
+.popover { border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); padding: var(--s2);
+  /* Titellinjen er fast 44 px; værktøjslinjen er 42/13 rem. Så kan menuens bund altid nås, også ved 24 px. */
+  max-height: calc(100vh - 44px - 42 / 13 * 1rem - var(--s6)); overflow-y: auto; overscroll-behavior: contain; }
+.tool-pill .popover { max-height: calc(100vh - 44px - 42 / 13 * 1rem - 64 / 13 * 1rem - var(--s8)); }
 .menu-item { height: calc(32 / 13 * 1rem); border-radius: 6px; padding: 0 var(--s2); gap: var(--s3); }
 .menu-item kbd { margin-left: var(--s4); }
 .menu-sep { background: var(--border); margin: var(--s1) var(--s1); }
@@ -119,15 +129,15 @@ kbd { font-family: var(--mono); font-size: 0.72em; padding: 1px 6px; border: 1px
 .library-inner { grid-template-columns: calc(300 / 13 * 1rem) minmax(0, 1fr); }
 @media (max-width: 1100px) { .library-inner { grid-template-columns: calc(240 / 13 * 1rem) minmax(0, 1fr); } }
 .library-recent { background: var(--bg); border-right: 1px solid var(--border); padding: var(--s6) var(--s3); }
-.library-recent h2 { font-size: 0.75rem; letter-spacing: 0.1em; margin: 0 var(--s2) var(--s3); font-weight: 600; }
+.library-recent h2 { font-size: 0.8rem; letter-spacing: 0.1em; margin: 0 var(--s2) var(--s3); font-weight: 600; }
 .recent-list { gap: 0; }
 .recent-item + .recent-item .recent-open { border-top-color: var(--border); }
 .recent-open { border-radius: 0; border: 0; border-top: 1px solid transparent; padding: var(--s3) calc(32 / 13 * 1rem) var(--s3) var(--s2); gap: var(--s3); }
 .recent-open:hover { background: var(--hover); border-radius: 6px; }
 .recent-thumb { width: calc(34 / 13 * 1rem); height: calc(44 / 13 * 1rem); background: var(--panel); outline: 1px solid var(--border); border-radius: 2px; }
 .recent-name { font-weight: 600; }
-.recent-meta { font-size: 0.78rem; }
-.recent-mono { font-family: var(--mono); font-size: 0.7rem; letter-spacing: 0.01em; display: flex; align-items: center; gap: 6px; }
+.recent-meta { font-size: 0.8rem; }
+.recent-mono { font-family: var(--mono); font-size: 0.8rem; letter-spacing: 0.01em; display: flex; align-items: center; gap: 6px; }
 .type-badge {
   flex: none; font-family: var(--mono); font-size: 0.85em; font-weight: 600; letter-spacing: 0.06em; padding: 0 4px;
   border: 1px solid var(--border-strong); border-radius: 3px; color: var(--muted); line-height: 1.4;
@@ -143,7 +153,7 @@ kbd { font-family: var(--mono); font-size: 0.72em; padding: 1px 6px; border: 1px
 }
 .drop-zone:hover { border-color: var(--accent); filter: brightness(1.08); }
 .drop-title { color: var(--accent-text); font-weight: 600; }
-.drop-hint { margin: 0; font-size: 0.8rem; }
+.drop-hint { margin: 0; font-size: 0.85rem; }
 .library-font { margin-top: var(--s6); border-color: transparent; background: transparent; color: var(--muted); }
 .library-font:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 .empty-recent { font-size: 0.85rem; padding: var(--s2); }
@@ -162,6 +172,7 @@ kbd { font-family: var(--mono); font-size: 0.72em; padding: 1px 6px; border: 1px
 
 /* ---- bredder i rem, så menuer og dialoger vokser med den store skrift ---- */
 .menu-item { min-width: calc(250 / 13 * 1rem); white-space: nowrap; }
+.menu-narrower { display: none; }
 .popover { min-width: calc(180 / 13 * 1rem); }
 .tool-options { min-width: calc(200 / 13 * 1rem); }
 .modal { width: min(calc(420 / 13 * 1rem), 100%); }
@@ -178,15 +189,43 @@ kbd { font-family: var(--mono); font-size: 0.72em; padding: 1px 6px; border: 1px
  */
 .toolbar { container-type: inline-size; container-name: toolbar; }
 @container toolbar (max-width: 58em) {
-  .tb-wide { display: none; }
-  .zoom-select { width: calc(100 / 13 * 1rem); }
-}
-@container toolbar (max-width: 54em) {
   .tb-secondary { display: none; }
   .menu-narrow { display: flex; }
   .menu-sep.menu-narrow { display: block; }
 }
-@container toolbar (max-width: 34em) {
+@container toolbar (max-width: 40em) {
+  .tb-wide { display: none; }
+  .menu-narrower { display: flex; }
+  .zoom-select { width: calc(100 / 13 * 1rem); }
+}
+@container toolbar (max-width: 32em) {
   .page-count { display: none; }
   .tb-divider { margin: 0 var(--s1); }
 }
+
+/* ---- Windows' høj kontrast: aktivt værktøj og ikke-gemt-prik skal stadig kunne ses ---- */
+@media (forced-colors: active) {
+  .icon-btn.is-active { outline: 2px solid Highlight; outline-offset: -2px; }
+  .dirty-dot { forced-color-adjust: none; background: CanvasText; }
+}
+
+/* Meget smalt vindue med stor skrift (fx 640–700 px og Extra large): tættere knapper, så «More» altid kan nås. */
+@container toolbar (max-width: 30em) {
+  .toolbar .icon-btn { min-width: 1.7em; padding: 0; }
+  .toolbar .tb-group { gap: 0; }
+  .page-input { margin: 0; }
+  .page-input input { width: 2.2em; }
+  .zoom-select { width: 5.5em; padding: 0 2px; }
+  .tb-divider { margin: 0 2px; }
+}
+
+/* ---- skriftstørrelse i px (v1.11) ---- */
+.font-size-row { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.font-size-chip { position: relative; display: inline-flex; cursor: pointer; }
+.font-size-chip input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.font-size-chip span {
+  font-family: var(--mono); font-size: 0.85em; padding: var(--s1) var(--s3); border: 1px solid var(--border-strong); border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.font-size-chip input:checked + span { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.font-size-chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }

@@ -10,11 +10,11 @@ const before = JSON.parse(readFileSync(FIX("inventar-v1.10.json"), "utf8")) as {
 const labels = (page: import("playwright/test").Page, sel: string) =>
   page.$$eval(sel, (els) => els.map((e) => (e.getAttribute("aria-label") || e.textContent || "").trim()).filter(Boolean));
 
-test("standardskriften er stor: Lars 1 + Normal = 16 px × 1,2", async () => {
+test("standardskriften er 20 px", async () => {
   l = await launch(tmpDir());
   await waitForView(l.page, "library");
   const size = await l.page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize));
-  expect(size).toBeCloseTo(19.2, 1);
+  expect(size).toBeCloseTo(20, 1);
 });
 
 test("mærket med brillerne står i titellinjen, på startsiden og i Om-dialogen", async () => {
@@ -27,6 +27,7 @@ test("mærket med brillerne står i titellinjen, på startsiden og i Om-dialogen
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("menuitem", { name: /About/ }).click();
   await expect(page.locator(".modal .brand-mark")).toBeVisible();
+  await expect(page.getByTestId("about-font-size")).toHaveText("20 px");
   await page.keyboard.press("Escape");
   await page.evaluate(() => window.__folioTest!.goToLibrary());
   await waitForView(page, "library");
@@ -59,21 +60,53 @@ test("værktøjspillen ligger nederst over dokumentet og har alle annoteringsvæ
   await page.keyboard.press("v");
 });
 
-test("ingen knapper, menupunkter eller genveje er forsvundet siden v1.10", async () => {
-  l = await launch(tmpDir());
-  const page = l.page;
-  await waitForView(page, "library");
-  const lib = await labels(page, "button");
-  for (const b of before.library) expect(lib).toContain(b);
-  await page.evaluate((p) => window.__folioTest!.openPath(p), FIX("small.pdf"));
-  await waitForDocument(page);
-  const doc = await labels(page, "button, select, input");
-  for (const b of before.document) expect(doc).toContain(b);
-  await page.getByRole("button", { name: "More" }).click();
-  const menu = await labels(page, '[role="menuitem"]');
-  expect(menu).toEqual(before.menu);
-  await page.keyboard.press("Escape");
-  await page.keyboard.press("?");
-  const shortcuts = await page.$$eval(".shortcut-row", (rows) => rows.map((r) => (r.textContent || "").replace(/\s+/g, " ").trim()));
-  expect(shortcuts).toEqual(before.shortcuts);
-});
+// Hver knap fra v1.10 skal enten være synlig eller kunne nås i menuen «More» – i normal størrelse og i smalle vinduer med stor skrift.
+for (const v of [
+  { w: 1280, h: 800, size: 20 },
+  { w: 1280, h: 800, size: 14 },
+  { w: 960, h: 720, size: 24 },
+  { w: 700, h: 600, size: 24 },
+] as const) {
+  test(`ingen knapper, menupunkter eller genveje er forsvundet siden v1.10 (${v.w}×${v.h}, ${v.size})`, async () => {
+    l = await launch(tmpDir());
+    const page = l.page;
+    await waitForView(page, "library");
+    const lib = await labels(page, "button");
+    for (const b of before.library) expect(lib).toContain(b);
+    await page.evaluate((p) => window.__folioTest!.openPath(p), FIX("small.pdf"));
+    await waitForDocument(page);
+    const win = await l.app.browserWindow(page);
+    await win.evaluate((w, s) => { w.setSize(s.w, s.h); }, v);
+    await page.evaluate((s) => window.__folioTest!.setUiFontSize(s), v.size);
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ui-font-px").trim())).toBe(`${v.size}px`);
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(v.w);
+    await page.waitForTimeout(150); // container-forespørgsler og layout
+    await page.getByRole("button", { name: "More" }).click();
+    const menu = await labels(page, '[role="menuitem"]');
+    for (const m of before.menu) expect(menu).toContain(m);
+    // Menuens nederste punkt skal kunne nås (lodret klipning).
+    const lastItem = page.locator('[role="menuitem"]').filter({ visible: true }).last();
+    await lastItem.scrollIntoViewIfNeeded();
+    await expect(lastItem).toBeInViewport({ ratio: 1 });
+    const menuVisible = await page.$$eval('[role="menuitem"]', (els) => els.filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => (e.textContent || "").trim()));
+    await page.keyboard.press("Escape");
+    const missing: string[] = [];
+    for (const name of before.document) {
+      if (/^Page \d+$/.test(name)) continue; // miniaturer (sidebar)
+      const loc = page.locator(`[aria-label="${name}"]`).filter({ visible: true });
+      if (await loc.count()) {
+        const box = await loc.first().boundingBox();
+        const vw = await page.evaluate(() => window.innerWidth);
+        const vh = await page.evaluate(() => window.innerHeight);
+        if (!box || box.x < 0 || box.x + box.width > vw + 1 || box.y < 0 || box.y + box.height > vh + 1) missing.push(`${name} (uden for skærmen)`);
+        continue;
+      }
+      const short = name.replace(/ \(.*\)$/, "").replace(/^Theme: .*/, "Theme:").replace("Print", "Print…");
+      if (!menuVisible.some((t) => t.startsWith(short) || t.includes(short.replace("…", "")))) missing.push(name);
+    }
+    expect(missing).toEqual([]);
+    await page.keyboard.press("?");
+    const shortcuts = await page.$$eval(".shortcut-row", (rows) => rows.map((r) => (r.textContent || "").replace(/\s+/g, " ").trim()));
+    expect(shortcuts).toEqual(before.shortcuts);
+  });
+}

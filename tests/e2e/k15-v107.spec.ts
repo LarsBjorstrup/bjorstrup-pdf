@@ -110,11 +110,11 @@ test("E10: søgning efter «Page» i 600 sider lykkes gentagne gange, også efte
     const t = window.__folioTest!;
     const searchP = t.search("Page");
     await new Promise((r) => setTimeout(r, 50));
-    await t.setUiFontSize("xlarge");
+    await t.setUiFontSize(24);
     const r = await searchP;
     return { total: r.total, current: r.current, timedOut: r.timedOut, size: t.getState().uiFontSize };
   });
-  expect(midChange.size).toBe("xlarge");
+  expect(midChange.size).toBe(24);
   expect(midChange.timedOut, `midt i Extra large timedOut, total ${midChange.total}`).toBe(false);
   expect(midChange.total).toBe(1200);
 
@@ -123,8 +123,8 @@ test("E10: søgning efter «Page» i 600 sider lykkes gentagne gange, også efte
   expect(afterLarge.total, `efter Extra large: ${afterLarge.ms} ms, total ${afterLarge.total}`).toBe(1200);
   expect(afterLarge.ms).toBeLessThan(2000);
 
-  await page.evaluate(() => window.__folioTest!.setUiFontSize("small"));
-  await expect.poll(async () => (await state(page)).uiFontSize).toBe("small");
+  await page.evaluate(() => window.__folioTest!.setUiFontSize(14));
+  await expect.poll(async () => (await state(page)).uiFontSize).toBe(14);
   const afterSmall = await run();
   expect(afterSmall.timedOut, `efter Small timedOut efter ${afterSmall.ms} ms`).toBe(false);
   expect(afterSmall.total, `efter Small: ${afterSmall.ms} ms, total ${afterSmall.total}`).toBe(1200);

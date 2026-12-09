@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { UI_FONT_IDS, UI_FONT_LABELS, UI_FONT_STACKS, UI_FONT_SIZE_IDS, UI_FONT_SIZE_LABELS, uiFontScale } from "../../lib/uiFont";
+import { UI_FONT_IDS, UI_FONT_LABELS, UI_FONT_STACKS, UI_FONT_SIZES } from "../../lib/uiFont";
 import type { UiFont, UiFontSize } from "../../shared/api";
 import { Modal } from "../Modal";
 
@@ -30,19 +30,22 @@ export function FontDialog({ value, size, onChange, onChangeSize, onClose }: Fon
             <label key={id} className="font-option">
               <input ref={id === value ? checkedRef : undefined} type="radio" name="ui-font" value={id} checked={id === value}
                 onChange={() => onChange(id)} />
-              <span data-font-label={id} style={{ fontFamily: UI_FONT_STACKS[id], fontSize: `calc(15px * ${uiFontScale(id)} * var(--ui-font-size-scale))` }}>{UI_FONT_LABELS[id]}</span>
+              <span data-font-label={id} style={{ fontFamily: UI_FONT_STACKS[id], fontSize: "1.1em" }}>{UI_FONT_LABELS[id]}</span>
             </label>
           ))}
         </div>
         <div className="font-size-options" role="radiogroup" aria-label="Text size">
-          <p className="font-size-legend">Text size</p>
-          {UI_FONT_SIZE_IDS.map((id) => (
-            <label key={id} className="font-option">
-              <input type="radio" name="ui-font-size" value={id} checked={id === size} data-testid={`font-size-${id}`}
-                onChange={() => onChangeSize(id)} />
-              <span data-font-size-label={id}>{UI_FONT_SIZE_LABELS[id]}</span>
-            </label>
-          ))}
+          <p className="font-size-legend">Text size (px)</p>
+          {/* v1.11: størrelsen vises som heltal i px; 20 px er standard. Valget gemmes og huskes ved næste start. */}
+          <div className="font-size-row">
+            {UI_FONT_SIZES.map((px) => (
+              <label key={px} className="font-size-chip">
+                <input type="radio" name="ui-font-size" value={px} checked={px === size} data-testid={`font-size-${px}`}
+                  onChange={() => onChangeSize(px)} />
+                <span data-font-size-label={px}>{px} px</span>
+              </label>
+            ))}
+          </div>
         </div>
       </div>
     </Modal>

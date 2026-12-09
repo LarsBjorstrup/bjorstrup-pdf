@@ -12,7 +12,7 @@ import { SearchPanel } from "./components/SearchPanel";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { Toasts } from "./components/Toasts";
-import { Toolbar } from "./components/Toolbar";
+import { Toolbar, ToolPill } from "./components/Toolbar";
 import type { ToolbarActions } from "./components/Toolbar";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useStableCallback } from "./hooks/useStableCallback";
@@ -22,7 +22,7 @@ import type { RecentEntry } from "./lib/db";
 import { basename, canvasToThumbnail, isNotFoundError, openErrorText, saveErrorText, stem } from "./lib/format";
 import { decideStartup, samePath, sanitizeScale, sanitizeSession } from "./lib/session";
 import { applyTheme, resolveTheme, useSystemDark } from "./lib/theme";
-import { applyUiFont } from "./lib/uiFont";
+import { applyUiFont, sanitizeUiFontSize } from "./lib/uiFont";
 import { getPlatform } from "./platform";
 import type { LoadedFile } from "./platform";
 import { printDocument } from "./print/printDocument";
@@ -692,7 +692,9 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
       notify("The interface font preference could not be saved.", "error");
     }
   });
-  const changeUiFontSize = useStableCallback(async (next: UiFontSize) => {
+  const changeUiFontSize = useStableCallback(async (requested: UiFontSize) => {
+    // v1.11: kun gyldige px-tal (14–24); alt andet giver standarden 20 px.
+    const next = sanitizeUiFontSize(requested);
     setUiFontSize(next);
     void setPref("uiFontSize", next);
     try {
@@ -849,16 +851,16 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
   );
 
   const activeTool: ToolName = signatureOpen ? "signature" : editor.tool;
+  const toolbarProps = (toolParams: ToolParams) => ({
+    enabled: docOpen, page, pageCount, scale, preset, spread, sidebarOpen, searchOpen, tool: activeTool, params: toolParams,
+    canUndo: editor.canUndo, canRedo: editor.canRedo, dirty: editor.dirty, night, theme: themePref, fullscreen,
+    printing: printing !== null, actions,
+  });
 
   return (
     <div className={`app${night ? " night" : ""}${fullscreen ? " is-fullscreen" : ""}`}>
       {!fullscreen && <TitleBar title={file?.name ?? (view === "loading" ? loadingName : null)} dirty={editor.dirty} />}
-      {chrome && params && (
-        <Toolbar enabled={docOpen} page={page} pageCount={pageCount} scale={scale} preset={preset} spread={spread}
-          sidebarOpen={sidebarOpen} searchOpen={searchOpen} tool={activeTool} params={params} canUndo={editor.canUndo}
-          canRedo={editor.canRedo} dirty={editor.dirty} night={night} theme={themePref} fullscreen={fullscreen}
-          printing={printing !== null} actions={actions} />
-      )}
+      {chrome && params && <Toolbar {...toolbarProps(params)} />}
       <main className="workspace">
         {chrome && sidebarOpen && !fullscreen && controller && (
           <Sidebar controller={controller} docId={docId} pageCount={docOpen ? pageCount : 0} currentPage={page} rotation={rotation} onSelect={goToPage} />
@@ -867,6 +869,8 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
           <div id="viewerContainer" ref={containerRef} className="viewer-container" tabIndex={0} aria-label="Pages" inert={!docOpen}>
             <div ref={viewerRef} className="pdfViewer" />
           </div>
+          {/* v1.11: værktøjspillen flyder nederst over siderne, kun når et dokument er åbent. */}
+          {chrome && params && docOpen && <ToolPill {...toolbarProps(params)} />}
           {view === "loading" && (
             <div className="state-overlay" role="status" aria-live="polite">
               {!booting && (

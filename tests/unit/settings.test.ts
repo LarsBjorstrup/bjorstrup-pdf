@@ -16,7 +16,7 @@ import { decodeSettingsBytes, parseSettingsText } from "../../electron/settingsC
 describe("settingsCore", () => {
   it("defaults: auto-update off, no feed, light theme", () => {
     expect(defaultSettings()).toEqual({
-      version: 1, window: { ...DEFAULT_WINDOW }, autoUpdate: false, updateFeedUrl: null, theme: "light", nightReading: false, uiFont: "lars1", uiFontSize: "normal",
+      version: 1, window: { ...DEFAULT_WINDOW }, autoUpdate: false, updateFeedUrl: null, theme: "light", nightReading: false, uiFont: "lars1", uiFontSize: 20,
     });
   });
 
@@ -31,7 +31,7 @@ describe("settingsCore", () => {
       theme: "dark",
       nightReading: true,
       uiFont: "verdana",
-      uiFontSize: "large",
+      uiFontSize: 22,
     });
     expect(valid).toEqual({
       version: 1,
@@ -41,7 +41,7 @@ describe("settingsCore", () => {
       theme: "dark",
       nightReading: true,
       uiFont: "verdana",
-      uiFontSize: "large",
+      uiFontSize: 22,
     });
   });
 
@@ -146,28 +146,33 @@ describe("uiFont (v1.05)", () => {
   });
 });
 
-describe("uiFontSize (v1.07)", () => {
-  it("standard er Normal, og ukendte værdier falder tilbage", () => {
-    expect(defaultSettings().uiFontSize).toBe("normal");
-    for (const size of ["small", "normal", "large", "xlarge"] as const) expect(sanitizeSettings({ uiFontSize: size }).uiFontSize).toBe(size);
-    expect(sanitizeSettings({ uiFontSize: "huge" }).uiFontSize).toBe("normal");
-    expect(sanitizeSettings({ uiFontSize: "Normal" }).uiFontSize).toBe("normal");
-    expect(sanitizeSettings({ uiFontSize: 2 }).uiFontSize).toBe("normal");
-    expect(sanitizeSettings({ uiFontSize: null }).uiFontSize).toBe("normal");
-    expect(sanitizeSettings({ theme: "dark" }).uiFontSize).toBe("normal");
+describe("uiFontSize i px (v1.11)", () => {
+  it("standard er 20 px; gyldige px bevares, gamle navne oversættes, ukendte falder tilbage", () => {
+    expect(defaultSettings().uiFontSize).toBe(20);
+    for (const px of [14, 16, 18, 20, 22, 24] as const) expect(sanitizeSettings({ uiFontSize: px }).uiFontSize).toBe(px);
+    expect(sanitizeSettings({ uiFontSize: "small" }).uiFontSize).toBe(16);
+    expect(sanitizeSettings({ uiFontSize: "normal" }).uiFontSize).toBe(20);
+    expect(sanitizeSettings({ uiFontSize: "large" }).uiFontSize).toBe(22);
+    expect(sanitizeSettings({ uiFontSize: "xlarge" }).uiFontSize).toBe(24);
+    expect(sanitizeSettings({ uiFontSize: "huge" }).uiFontSize).toBe(20);
+    expect(sanitizeSettings({ uiFontSize: 15 }).uiFontSize).toBe(20);
+    expect(sanitizeSettings({ uiFontSize: "constructor" }).uiFontSize).toBe(20);
+    expect(sanitizeSettings({ uiFontSize: null }).uiFontSize).toBe(20);
+    expect(sanitizeSettings({ theme: "dark" }).uiFontSize).toBe(20);
   });
 
-  it("sanitizeSettingsPatch tager gyldige størrelser og afviser ugyldige", () => {
-    expect(sanitizeSettingsPatch({ uiFontSize: "xlarge" })).toEqual({ uiFontSize: "xlarge" });
-    expect(sanitizeSettingsPatch({ uiFontSize: "small", uiFont: "arial" })).toEqual({ uiFontSize: "small", uiFont: "arial" });
-    expect(sanitizeSettingsPatch({ uiFontSize: "huge" })).toBeNull();
+  it("sanitizeSettingsPatch tager kun gyldige px", () => {
+    expect(sanitizeSettingsPatch({ uiFontSize: 24 })).toEqual({ uiFontSize: 24 });
+    expect(sanitizeSettingsPatch({ uiFontSize: 14, uiFont: "arial" })).toEqual({ uiFontSize: 14, uiFont: "arial" });
+    expect(sanitizeSettingsPatch({ uiFontSize: "xlarge" })).toBeNull();
+    expect(sanitizeSettingsPatch({ uiFontSize: 13 })).toBeNull();
     expect(sanitizeSettingsPatch({ uiFontSize: "" })).toBeNull();
     expect(sanitizeSettingsPatch({ uiFontSize: null })).toBeNull();
   });
 
   it("mergeSettings bevarer skrifttypen, når kun størrelsen ændres", () => {
-    const next = mergeSettings(defaultSettings(), { uiFontSize: "large" });
+    const next = mergeSettings(defaultSettings(), { uiFontSize: 18 });
     expect(next.uiFont).toBe("lars1");
-    expect(next.uiFontSize).toBe("large");
+    expect(next.uiFontSize).toBe(18);
   });
 });

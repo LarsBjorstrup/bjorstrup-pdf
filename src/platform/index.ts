@@ -154,7 +154,7 @@ const DEFAULT_SETTINGS: Settings = {
   theme: "light",
   nightReading: false,
   uiFont: "lars1",
-  uiFontSize: "normal",
+  uiFontSize: 20,
 };
 
 function readBrowserSettings(): Settings {

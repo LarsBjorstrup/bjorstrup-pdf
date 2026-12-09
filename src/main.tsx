@@ -27,7 +27,7 @@ async function readPreferences(): Promise<{ theme: ThemePreference; night: boole
       theme: await getPref<ThemePreference>("theme", "light"),
       night: await getPref<boolean>("nightReading", false),
       uiFont: sanitizeUiFont(await getPref<unknown>("uiFont", "lars1")),
-      uiFontSize: sanitizeUiFontSize(await getPref<unknown>("uiFontSize", "normal")),
+      uiFontSize: sanitizeUiFontSize(await getPref<unknown>("uiFontSize", 20)),
     };
   }
 }

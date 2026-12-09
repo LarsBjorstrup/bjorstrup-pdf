@@ -57,9 +57,9 @@ for (const theme of ["light", "dark"] as const) {
       await l.page.keyboard.press("Escape");
       await l.page.evaluate(() => window.__folioTest!.setTool("select"));
       if (theme === "light") {
-        await l.page.evaluate(() => window.__folioTest!.setUiFontSize("xlarge"));
+        await l.page.evaluate(() => window.__folioTest!.setUiFontSize(24));
         await shot(l, `7-ekstra-stor-${theme}`);
-        await l.page.evaluate(() => window.__folioTest!.setUiFontSize("normal"));
+        await l.page.evaluate(() => window.__folioTest!.setUiFontSize(20));
         const win = await l.app.browserWindow(l.page);
         await win.evaluate((w) => { w.setSize(960, 720); });
         await shot(l, `8-smalt-vindue-${theme}`);

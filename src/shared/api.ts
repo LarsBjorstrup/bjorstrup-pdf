@@ -45,7 +45,8 @@ export type ThemePreference = "light" | "dark" | "system";
 /** v1.05: brugerfladens skrifttype (dokumentvisningen påvirkes ikke). Standard "lars1". */
 export type UiFont = "lars1" | "segoe" | "arial" | "verdana";
 /** v1.07: størrelse på normalskriften. Alt andet i brugerfladen skalerer i samme forhold. */
-export type UiFontSize = "small" | "normal" | "large" | "xlarge";
+/** v1.11 (Lars 9.12.2026 kl. 23.26): brugerfladens skriftstørrelse som heltal i px. Standard 20 px. */
+export type UiFontSize = 14 | 16 | 18 | 20 | 22 | 24;
 export type TitleBarTheme = "light" | "dark";
 
 export interface WindowState {

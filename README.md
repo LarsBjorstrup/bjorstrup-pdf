@@ -1,4 +1,4 @@
-# Bjorstrup-PDF v1.10
+# Bjorstrup-PDF v1.11
 
 Bjorstrup-PDF er en let PDF-læser og -skriver til Windows. Den kan åbne, læse, søge, markere, tegne, skrive tekstnoter, underskrive visuelt, printe og gemme. Alt sker lokalt på computeren: ingen upload og ingen telemetri.
 
@@ -15,7 +15,8 @@ Bygget med Electron 45, React 19, TypeScript, Vite 8 og PDF.js 6.5 (Mozilla).
 - **Søgning lige efter åbning (v1.08, D-K1):** En søgning, der startes, før PDF-motoren er klar, venter nu og giver det rigtige antal træf.
 - **Luk med ugemte ændringer (v1.09, E9):** Lukkes vinduet lige efter en ændring, spørger programmet nu altid «Save changes to …?». Før kunne vinduet i sjældne tilfælde lukke uden at spørge. Svarer programmet ikke inden for 5 sekunder, kommer en systemdialog med «Keep open» og «Close anyway» («Keep open» er forvalgt).
 - **Tekstfelt ved første klik (v1.10, Ø7 R10):** Et klik med tekstværktøjet lige efter åbning mister ikke længere tekstfeltet (set på Windows). Programmet husker et klik, der kom, før siden var klar til redigering, og sætter feltet, når siden er klar; og en gentagen «tilpas bredde» uden skalaskift fjerner ikke længere et tomt felt.
-- **Fortryd og gentag:** Ctrl+Z og Ctrl+Y eller knapperne på værktøjslinjen. Gentag efterlader ingen markeringsramme, og Esc fjerner altid en markering (Esc sletter intet). Knapperne følger, om der er noget at fortryde eller gentage. Fortryder man tilbage til den sidst gemte tilstand, står dokumentet som gemt igen.
+- **Nyt design (v1.11):** Roligt, redaktionelt udseende: varm papirflade, hårfine kanter, én skovgrøn accentfarve og støvede overstregningsfarver. Mærket med brillerne (ikonvariant D) står i titellinjen, på startsiden og i Om-dialogen. Skriften i brugerfladen er som standard meget stor (grundstørrelse 16 px i stedet for 13 px). Værktøjerne (vælg, markér, tegn, tekst, underskrift, fortryd, gentag) ligger i en flydende pille nederst over dokumentet; deres valg åbner opad. Bliver vinduet for smalt, flyttes de sekundære knapper ind i menuen «More», så intet forsvinder. Alle genveje er uændrede.
+- **Fortryd og gentag:** Ctrl+Z og Ctrl+Y eller knapperne i værktøjspillen. Gentag efterlader ingen markeringsramme, og Esc fjerner altid en markering (Esc sletter intet). Knapperne følger, om der er noget at fortryde eller gentage. Fortryder man tilbage til den sidst gemte tilstand, står dokumentet som gemt igen.
 - **Gem:**
   - Ctrl+S (Gem) spørger først: «Overwrite», «Save as…» eller «Cancel». «Cancel» er valgt på forhånd og er den fremhævede (grønne) knap. I beskeden «Save changes to …?» er «Cancel» ligeledes fremhævet og forvalgt (Enter og Esc vælger Cancel). Vælger man «Save» der, kommer overskrivningsspørgsmålet som ovenfor.
   - Ctrl+Skift+S eller knappen «Save as…» gemmer en ny fil, som derefter er den åbne fil.

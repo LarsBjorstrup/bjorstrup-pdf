@@ -5,9 +5,11 @@ export const DEFAULT_WINDOW: Readonly<WindowState> = { x: null, y: null, width: 
 
 const THEMES: readonly ThemePreference[] = ["light", "dark", "system"];
 const UI_FONTS: readonly UiFont[] = ["lars1", "segoe", "arial", "verdana"];
-const UI_FONT_SIZES: readonly UiFontSize[] = ["small", "normal", "large", "xlarge"];
+const UI_FONT_SIZES: readonly UiFontSize[] = [14, 16, 18, 20, 22, 24];
+/** v1.11: ældre navne (v1.07–v1.10) oversættes til px ved indlæsning. */
+const LEGACY_UI_FONT_SIZE: Readonly<Record<string, UiFontSize>> = { small: 16, normal: 20, large: 22, xlarge: 24 };
 export const DEFAULT_UI_FONT: UiFont = "lars1";
-export const DEFAULT_UI_FONT_SIZE: UiFontSize = "normal";
+export const DEFAULT_UI_FONT_SIZE: UiFontSize = 20;
 
 export function defaultSettings(): Settings {
   return {
@@ -35,7 +37,11 @@ export function isUiFont(value: unknown): value is UiFont {
 }
 
 export function isUiFontSize(value: unknown): value is UiFontSize {
-  return typeof value === "string" && (UI_FONT_SIZES as readonly string[]).includes(value);
+  return typeof value === "number" && (UI_FONT_SIZES as readonly number[]).includes(value);
+}
+
+function legacyUiFontSize(value: unknown): UiFontSize | null {
+  return typeof value === "string" && Object.hasOwn(LEGACY_UI_FONT_SIZE, value) ? LEGACY_UI_FONT_SIZE[value]! : null;
 }
 
 /** Only https feeds without embedded credentials are accepted. */
@@ -81,7 +87,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     theme: isThemePreference(raw.theme) ? raw.theme : base.theme,
     nightReading: typeof raw.nightReading === "boolean" ? raw.nightReading : base.nightReading,
     uiFont: isUiFont(raw.uiFont) ? raw.uiFont : base.uiFont,
-    uiFontSize: isUiFontSize(raw.uiFontSize) ? raw.uiFontSize : base.uiFontSize,
+    uiFontSize: isUiFontSize(raw.uiFontSize) ? raw.uiFontSize : (legacyUiFontSize(raw.uiFontSize) ?? base.uiFontSize),
   };
 }
 

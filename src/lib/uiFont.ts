@@ -2,50 +2,27 @@ import type { UiFont, UiFontSize } from "../shared/api";
 
 export const DEFAULT_UI_FONT: UiFont = "lars1";
 
+
+
 /**
- * Lars 1 har lavere kapitælhøjde end Segoe UI og Arial (0,58 mod ca. 0,70 ved samme punktstørrelse),
- * så den ser mindre ud. Korrektion: 20 % (midt i 15–25 %), så kapitælerne matcher en almindelig systemskrift.
- * Gælder kun Lars 1; de øvrige skrifttyper beholder skala 1.
+ * v1.11 (Lars 9.12.2026 kl. 23.25–23.26): skriftstørrelsen vælges som et heltal i px, og tallet er den
+ * faktiske størrelse på brugerfladens tekst, uanset skrifttype. Standard er 20 px. Ingen «Small/Normal/Large».
  */
-export const LARS1_UI_FONT_SCALE = 1.2;
+export const UI_FONT_SIZES: readonly UiFontSize[] = [14, 16, 18, 20, 22, 24];
+export const DEFAULT_UI_FONT_SIZE: UiFontSize = 20;
 
-export function uiFontScale(font: UiFont): number {
-  return font === "lars1" ? LARS1_UI_FONT_SCALE : 1;
-}
-
-
-/** Brugervalgt størrelse for normalskriften (v1.07). Normal er standard. */
-export const DEFAULT_UI_FONT_SIZE: UiFontSize = "normal";
-
-export const UI_FONT_SIZE_LABELS: Readonly<Record<UiFontSize, string>> = {
-  small: "Small",
-  normal: "Normal",
-  large: "Large",
-  xlarge: "Extra large",
-};
-
-/** Faktor ift. Normal. Lille 15 % mindre, stor 20 % større, ekstra stor 40 % større. */
-export const UI_FONT_SIZE_SCALE: Readonly<Record<UiFontSize, number>> = {
-  small: 0.85,
-  normal: 1,
-  large: 1.2,
-  xlarge: 1.4,
-};
-
-export const UI_FONT_SIZE_IDS = Object.keys(UI_FONT_SIZE_LABELS) as UiFontSize[];
+/** Ældre indstillinger (v1.07–v1.10) gemte et navn. De oversættes én gang til px. */
+const LEGACY_UI_FONT_SIZE: Readonly<Record<string, UiFontSize>> = { small: 16, normal: 20, large: 22, xlarge: 24 };
 
 export function isUiFontSize(value: unknown): value is UiFontSize {
-  return typeof value === "string" && (UI_FONT_SIZE_IDS as readonly string[]).includes(value);
+  return typeof value === "number" && (UI_FONT_SIZES as readonly number[]).includes(value);
 }
 
 export function sanitizeUiFontSize(value: unknown): UiFontSize {
-  return isUiFontSize(value) ? value : DEFAULT_UI_FONT_SIZE;
+  if (isUiFontSize(value)) return value;
+  if (typeof value === "string" && Object.hasOwn(LEGACY_UI_FONT_SIZE, value)) return LEGACY_UI_FONT_SIZE[value]!;
+  return DEFAULT_UI_FONT_SIZE;
 }
-
-export function uiFontSizeScale(size: UiFontSize): number {
-  return UI_FONT_SIZE_SCALE[size];
-}
-
 
 /** Etiketter i dialogen "Interface font" (rækkefølgen her er rækkefølgen i dialogen). */
 export const UI_FONT_LABELS: Readonly<Record<UiFont, string>> = {
@@ -81,8 +58,8 @@ export function sanitizeUiFont(value: unknown): UiFont {
 export function applyUiFont(font: UiFont, size: UiFontSize = DEFAULT_UI_FONT_SIZE): void {
   const root = document.documentElement;
   root.dataset.uiFont = font;
-  root.dataset.uiFontSize = size;
+  root.dataset.uiFontSize = String(size);
   root.style.setProperty("--ui-font", UI_FONT_STACKS[font]);
-  root.style.setProperty("--ui-font-scale", String(uiFontScale(font)));
-  root.style.setProperty("--ui-font-size-scale", String(uiFontSizeScale(size)));
+  // v1.11: det valgte px-tal er tekstens faktiske størrelse (også for Lars 1).
+  root.style.setProperty("--ui-font-px", `${size}px`);
 }

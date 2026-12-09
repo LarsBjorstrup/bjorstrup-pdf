@@ -1,4 +1,4 @@
-// v1.07 (v1.11: grundstørrelsen er hævet fra 13 px til 16 px efter Lars' ønske om meget stor standardfont): Lars 1 vises 20 % større end de øvrige brugerfladeskrifter, uden at layoutet klippes.
+// v1.07, ændret i v1.11 (Lars 9.12.2026 kl. 23.25–23.26): skriftstørrelsen er et heltal i px (14–24, standard 20) og er tekstens faktiske størrelse for alle skrifttyper; layoutet må ikke klippes.
 import { test, expect } from "playwright/test";
 import path from "node:path";
 import { FIX, launch, waitForView, waitForDocument, state, closeApp, tmpDir, type Launched } from "./helpers";
@@ -10,18 +10,14 @@ const shotDir = process.env.PROBE_OUT || "/workspace/folio/probe-v107";
 
 const bodySize = (page: import("playwright/test").Page) =>
   page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize));
-const scaleVar = (page: import("playwright/test").Page) =>
-  page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ui-font-scale").trim());
 
-test("Lars 1 er 20 % større end Arial, og de øvrige skrifttyper er uændrede", async () => {
+test("standard 20 px gælder alle skrifttyper, og startsiden klipper ikke", async () => {
   l = await launch(tmpDir());
   const page = l.page;
   await waitForView(page, "library");
   await page.evaluate(async () => { await document.fonts.ready; });
 
-  expect(await scaleVar(page)).toBe("1.2");
-  const lars = await bodySize(page);
-  expect(lars).toBeCloseTo(19.2, 1);
+  expect(await bodySize(page)).toBeCloseTo(20, 1);
 
   const hero = page.locator(".library-hero h1");
   const recent = page.locator(".library-recent");
@@ -50,19 +46,11 @@ test("Lars 1 er 20 % større end Arial, og de øvrige skrifttyper er uændrede",
   await page.screenshot({ path: path.join(shotDir, "efter-fontdialog.png") });
   await page.getByTestId("font-close").click();
 
-  await page.evaluate(() => window.__folioTest!.setUiFont("arial"));
-  await expect.poll(() => scaleVar(page)).toBe("1");
-  expect(await bodySize(page)).toBeCloseTo(16, 1);
-  await page.evaluate(() => window.__folioTest!.setUiFont("segoe"));
-  await expect.poll(() => scaleVar(page)).toBe("1");
-  expect(await bodySize(page)).toBeCloseTo(16, 1);
-  await page.evaluate(() => window.__folioTest!.setUiFont("verdana"));
-  await expect.poll(() => scaleVar(page)).toBe("1");
-  expect(await bodySize(page)).toBeCloseTo(16, 1);
-
-  await page.evaluate(() => window.__folioTest!.setUiFont("lars1"));
-  await expect.poll(() => scaleVar(page)).toBe("1.2");
-  expect(await bodySize(page)).toBeCloseTo(19.2, 1);
+  for (const f of ["arial", "segoe", "verdana", "lars1"] as const) {
+    await page.evaluate((x) => window.__folioTest!.setUiFont(x), f);
+    await expect.poll(async () => (await state(page)).uiFont).toBe(f);
+    expect(await bodySize(page)).toBeCloseTo(20, 1);
+  }
 });
 
 test("værktøjslinjen klipper ikke ved Lars 1, når et dokument er åbent", async () => {
@@ -87,66 +75,76 @@ test("værktøjslinjen klipper ikke ved Lars 1, når et dokument er åbent", asy
 });
 
 
-const sizeVar = (page: import("playwright/test").Page) =>
-  page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ui-font-size-scale").trim());
+const pxVar = (page: import("playwright/test").Page) =>
+  page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ui-font-px").trim());
 
-test("tekststørrelse: Normal er standard, valgene slår igennem straks, og Extra large klipper ikke", async () => {
+test("tekststørrelse i px: 20 er standard, hvert valg slår igennem straks, 24 klipper ikke, og valget huskes", async () => {
   const profile = tmpDir();
   l = await launch(profile);
   const page = l.page;
   await waitForView(page, "library");
   await page.evaluate(async () => { await document.fonts.ready; });
 
-  expect(await sizeVar(page)).toBe("1");
-  expect((await state(page)).uiFontSize).toBe("normal");
-  // Lars 1 + Normal = 16 × 1,2 (v1.11: grundstørrelse 16 px)
-  expect(await bodySize(page)).toBeCloseTo(19.2, 1);
+  expect(await pxVar(page)).toBe("20px");
+  expect((await state(page)).uiFontSize).toBe(20);
+  expect(await bodySize(page)).toBeCloseTo(20, 1);
 
   await page.getByTestId("library-font").click();
   const dialog = page.getByTestId("font-dialog");
   await expect(dialog).toBeVisible();
-  await expect(page.getByTestId("font-size-normal")).toBeChecked();
+  await expect(page.getByTestId("font-size-20")).toBeChecked();
+  // Valgene vises som heltal i px.
+  expect(await page.locator("[data-font-size-label]").allInnerTexts()).toEqual(["14 px", "16 px", "18 px", "20 px", "22 px", "24 px"]);
 
-  await page.getByTestId("font-size-small").check();
-  await expect.poll(() => sizeVar(page)).toBe("0.85");
-  expect(await bodySize(page)).toBeCloseTo(16.32, 1); // 16 × 1,2 × 0,85
-  await expect.poll(async () => (await state(page)).uiFontSize).toBe("small");
-
-  await page.getByTestId("font-size-large").check();
-  await expect.poll(() => sizeVar(page)).toBe("1.2");
-  expect(await bodySize(page)).toBeCloseTo(23.04, 1); // 16 × 1,2 × 1,2
-
-  await page.getByTestId("font-size-xlarge").check();
-  await expect.poll(() => sizeVar(page)).toBe("1.4");
-  expect(await bodySize(page)).toBeCloseTo(26.88, 1); // 16 × 1,2 × 1,4
+  for (const px of [14, 16, 18, 22, 24] as const) {
+    await page.getByTestId(`font-size-${px}`).check();
+    await expect.poll(() => pxVar(page)).toBe(`${px}px`);
+    expect(await bodySize(page)).toBeCloseTo(px, 1);
+    await expect.poll(async () => (await state(page)).uiFontSize).toBe(px);
+  }
   await expect(dialog).toBeVisible();
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 2 && el.scrollHeight <= el.clientHeight + 2)).toBe(true);
   const hero = page.locator(".library-hero h1");
   expect(await hero.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   const openBtn = page.getByRole("button", { name: /Open a PDF file/i });
   expect(await openBtn.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)).toBe(true);
-  await page.screenshot({ path: path.join(shotDir, "efter-ekstra-stor-startside.png"), fullPage: true });
+  await page.screenshot({ path: path.join(shotDir, "efter-24px-startside.png"), fullPage: true });
   await page.getByTestId("font-close").click();
 
-  // Uden Lars 1-korrektion: Arial + Extra large = 16 × 1,4
   await page.evaluate(() => window.__folioTest!.setUiFont("arial"));
-  await expect.poll(() => bodySize(page)).toBeCloseTo(22.4, 1);
+  await expect.poll(() => bodySize(page)).toBeCloseTo(24, 1);
 
+  // Valget huskes ved næste start (gemt i indstillingsfilen sammen med de andre indstillinger).
   await closeApp(l);
   l = await launch(profile);
   await waitForView(l.page, "library");
-  expect((await state(l.page)).uiFontSize).toBe("xlarge");
+  expect((await state(l.page)).uiFontSize).toBe(24);
   expect((await state(l.page)).uiFont).toBe("arial");
-  expect(await sizeVar(l.page)).toBe("1.4");
-  expect(await bodySize(l.page)).toBeCloseTo(22.4, 1);
+  expect(await pxVar(l.page)).toBe("24px");
+  expect(await bodySize(l.page)).toBeCloseTo(24, 1);
 });
 
-test("Extra large klipper ikke værktøjslinje eller underskriftsdialog", async () => {
+test("det mindste valg (14 px) huskes også ved næste start", async () => {
+  const profile = tmpDir();
+  l = await launch(profile);
+  await waitForView(l.page, "library");
+  await l.page.getByTestId("library-font").click();
+  await l.page.getByTestId("font-size-14").check();
+  await expect.poll(() => pxVar(l!.page)).toBe("14px");
+  await l.page.getByTestId("font-close").click();
+  await closeApp(l);
+  l = await launch(profile);
+  await waitForView(l.page, "library");
+  expect((await state(l.page)).uiFontSize).toBe(14);
+  expect(await bodySize(l.page)).toBeCloseTo(14, 1);
+});
+
+test("24 px klipper ikke værktøjslinje eller underskriftsdialog", async () => {
   l = await launch(tmpDir(), [FIX("small.pdf")]);
   const page = l.page;
   await waitForDocument(page, "small.pdf");
-  await page.evaluate(() => window.__folioTest!.setUiFontSize("xlarge"));
-  await expect.poll(() => sizeVar(page)).toBe("1.4");
+  await page.evaluate(() => window.__folioTest!.setUiFontSize(24));
+  await expect.poll(() => pxVar(page)).toBe("24px");
   const toolbar = page.locator(".toolbar");
   expect(await toolbar.evaluate((el) => el.scrollHeight <= el.clientHeight + 2)).toBe(true);
   const overflowed = await toolbar.evaluate((el) => {
@@ -170,8 +168,8 @@ test("Extra large klipper ikke værktøjslinje eller underskriftsdialog", async 
   const sig = page.locator(".sig-dialog");
   await expect(sig).toBeVisible();
   const sigSize = await sig.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
-  // 16 × 1,2 × 1,4
-  expect(sigSize).toBeCloseTo(26.88, 1);
+  // v1.11: 24 px for alle skrifttyper
+  expect(sigSize).toBeCloseTo(24, 1);
   expect(await sig.evaluate((el) => el.scrollWidth <= el.clientWidth + 2 && el.scrollHeight <= el.clientHeight + 2)).toBe(true);
   const hint = page.locator(".sig-pad-hint");
   if (await hint.count()) {
@@ -187,7 +185,7 @@ test("Extra large klipper ikke værktøjslinje eller underskriftsdialog", async 
 });
 
 
-test("sidetalsfelt og zoomfelt klipper ikke ved Extra large, og PDF-siden skifter ikke størrelse", async () => {
+test("sidetalsfelt og zoomfelt klipper ikke ved 24 px, og PDF-siden skifter ikke størrelse", async () => {
   l = await launch(tmpDir(), [FIX("large-600.pdf")]);
   const page = l.page;
   await waitForDocument(page, "large-600.pdf");
@@ -198,8 +196,8 @@ test("sidetalsfelt og zoomfelt klipper ikke ved Extra large, og PDF-siden skifte
     return { w: b.width, h: b.height, cw: (el as HTMLCanvasElement).width, ch: (el as HTMLCanvasElement).height };
   });
 
-  await page.evaluate(() => window.__folioTest!.setUiFontSize("xlarge"));
-  await expect.poll(() => sizeVar(page)).toBe("1.4");
+  await page.evaluate(() => window.__folioTest!.setUiFontSize(24));
+  await expect.poll(() => pxVar(page)).toBe("24px");
   await page.evaluate(() => window.__folioTest!.goToPage(600));
   const input = page.getByLabel("Page number");
   await expect(input).toHaveValue("600");
