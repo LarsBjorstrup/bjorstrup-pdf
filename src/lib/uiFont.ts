@@ -2,17 +2,18 @@ import type { UiFont, UiFontSize } from "../shared/api";
 
 export const DEFAULT_UI_FONT: UiFont = "lars1";
 
-
-
 /**
  * v1.11 (Lars 9.12.2026 kl. 23.25–23.26): skriftstørrelsen vælges som et heltal i px, og tallet er den
- * faktiske størrelse på brugerfladens tekst, uanset skrifttype. Standard er 20 px. Ingen «Small/Normal/Large».
+ * faktiske størrelse på brugerfladens tekst, uanset skrifttype. Ingen «Small/Normal/Large».
+ * v1.12 (Lars 10.12.2026): standarden er 18 px (før 20 px).
  */
 export const UI_FONT_SIZES: readonly UiFontSize[] = [14, 16, 18, 20, 22, 24];
-export const DEFAULT_UI_FONT_SIZE: UiFontSize = 20;
+export const DEFAULT_UI_FONT_SIZE: UiFontSize = 18;
+/** v1.11's standard. Uden et aktivt valg flyttes den til den nye standard (se migrateUiFontSize). */
+export const LEGACY_DEFAULT_UI_FONT_SIZE: UiFontSize = 20;
 
-/** Ældre indstillinger (v1.07–v1.10) gemte et navn. De oversættes én gang til px. */
-const LEGACY_UI_FONT_SIZE: Readonly<Record<string, UiFontSize>> = { small: 16, normal: 20, large: 22, xlarge: 24 };
+/** Ældre indstillinger (v1.07–v1.10) gemte et navn. De oversættes én gang til px («normal» = standarden). */
+const LEGACY_UI_FONT_SIZE: Readonly<Record<string, UiFontSize>> = { small: 16, normal: 18, large: 22, xlarge: 24 };
 
 export function isUiFontSize(value: unknown): value is UiFontSize {
   return typeof value === "number" && (UI_FONT_SIZES as readonly number[]).includes(value);
@@ -22,6 +23,15 @@ export function sanitizeUiFontSize(value: unknown): UiFontSize {
   if (isUiFontSize(value)) return value;
   if (typeof value === "string" && Object.hasOwn(LEGACY_UI_FONT_SIZE, value)) return LEGACY_UI_FONT_SIZE[value]!;
   return DEFAULT_UI_FONT_SIZE;
+}
+
+/**
+ * v1.12: v1.11 gemte altid størrelsen (standard 20). Uden et aktivt valg (chosen) bliver 20 til 18;
+ * gamle navne og andre gyldige px bevarer deres værdi.
+ */
+export function migrateUiFontSize(value: unknown, chosen: boolean): UiFontSize {
+  if (isUiFontSize(value)) return !chosen && value === LEGACY_DEFAULT_UI_FONT_SIZE ? DEFAULT_UI_FONT_SIZE : value;
+  return sanitizeUiFontSize(value);
 }
 
 /** Etiketter i dialogen "Interface font" (rækkefølgen her er rækkefølgen i dialogen). */

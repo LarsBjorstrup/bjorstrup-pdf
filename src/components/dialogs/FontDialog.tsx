@@ -36,7 +36,7 @@ export function FontDialog({ value, size, onChange, onChangeSize, onClose }: Fon
         </div>
         <div className="font-size-options" role="radiogroup" aria-label="Text size">
           <p className="font-size-legend">Text size (px)</p>
-          {/* v1.11: størrelsen vises som heltal i px; 20 px er standard. Valget gemmes og huskes ved næste start. */}
+          {/* v1.11: størrelsen vises som heltal i px; v1.12: 18 px er standard. Valget gemmes og huskes ved næste start. */}
           <div className="font-size-row">
             {UI_FONT_SIZES.map((px) => (
               <label key={px} className="font-size-chip">

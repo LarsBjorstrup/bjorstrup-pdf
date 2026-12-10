@@ -1,4 +1,4 @@
-// v1.07, ændret i v1.11 (Lars 9.12.2026 kl. 23.25–23.26): skriftstørrelsen er et heltal i px (14–24, standard 20) og er tekstens faktiske størrelse for alle skrifttyper; layoutet må ikke klippes.
+// v1.07, ændret i v1.11 (Lars 9.12.2026 kl. 23.25–23.26): skriftstørrelsen er et heltal i px (14–24, standard 20; v1.12: standard 18) og er tekstens faktiske størrelse for alle skrifttyper; layoutet må ikke klippes.
 import { test, expect } from "playwright/test";
 import path from "node:path";
 import { FIX, launch, waitForView, waitForDocument, state, closeApp, tmpDir, type Launched } from "./helpers";
@@ -11,13 +11,13 @@ const shotDir = process.env.PROBE_OUT || "/workspace/folio/probe-v107";
 const bodySize = (page: import("playwright/test").Page) =>
   page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize));
 
-test("standard 20 px gælder alle skrifttyper, og startsiden klipper ikke", async () => {
+test("standard 18 px (v1.12) gælder alle skrifttyper, og startsiden klipper ikke", async () => {
   l = await launch(tmpDir());
   const page = l.page;
   await waitForView(page, "library");
   await page.evaluate(async () => { await document.fonts.ready; });
 
-  expect(await bodySize(page)).toBeCloseTo(20, 1);
+  expect(await bodySize(page)).toBeCloseTo(18, 1);
 
   const hero = page.locator(".library-hero h1");
   const recent = page.locator(".library-recent");
@@ -49,7 +49,7 @@ test("standard 20 px gælder alle skrifttyper, og startsiden klipper ikke", asyn
   for (const f of ["arial", "segoe", "verdana", "lars1"] as const) {
     await page.evaluate((x) => window.__folioTest!.setUiFont(x), f);
     await expect.poll(async () => (await state(page)).uiFont).toBe(f);
-    expect(await bodySize(page)).toBeCloseTo(20, 1);
+    expect(await bodySize(page)).toBeCloseTo(18, 1);
   }
 });
 
@@ -78,25 +78,25 @@ test("værktøjslinjen klipper ikke ved Lars 1, når et dokument er åbent", asy
 const pxVar = (page: import("playwright/test").Page) =>
   page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ui-font-px").trim());
 
-test("tekststørrelse i px: 20 er standard, hvert valg slår igennem straks, 24 klipper ikke, og valget huskes", async () => {
+test("tekststørrelse i px: 18 er standard (v1.12), hvert valg slår igennem straks, 24 klipper ikke, og valget huskes", async () => {
   const profile = tmpDir();
   l = await launch(profile);
   const page = l.page;
   await waitForView(page, "library");
   await page.evaluate(async () => { await document.fonts.ready; });
 
-  expect(await pxVar(page)).toBe("20px");
-  expect((await state(page)).uiFontSize).toBe(20);
-  expect(await bodySize(page)).toBeCloseTo(20, 1);
+  expect(await pxVar(page)).toBe("18px");
+  expect((await state(page)).uiFontSize).toBe(18);
+  expect(await bodySize(page)).toBeCloseTo(18, 1);
 
   await page.getByTestId("library-font").click();
   const dialog = page.getByTestId("font-dialog");
   await expect(dialog).toBeVisible();
-  await expect(page.getByTestId("font-size-20")).toBeChecked();
+  await expect(page.getByTestId("font-size-18")).toBeChecked();
   // Valgene vises som heltal i px.
   expect(await page.locator("[data-font-size-label]").allInnerTexts()).toEqual(["14 px", "16 px", "18 px", "20 px", "22 px", "24 px"]);
 
-  for (const px of [14, 16, 18, 22, 24] as const) {
+  for (const px of [14, 16, 20, 22, 24] as const) {
     await page.getByTestId(`font-size-${px}`).check();
     await expect.poll(() => pxVar(page)).toBe(`${px}px`);
     expect(await bodySize(page)).toBeCloseTo(px, 1);

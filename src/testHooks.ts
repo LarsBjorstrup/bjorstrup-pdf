@@ -18,6 +18,9 @@ export interface TestUiState {
   nightReading: boolean;
   uiFont: UiFont;
   uiFontSize: UiFontSize;
+  sidebarWidth: number;
+  libraryListWidth: number;
+  libraryListOpen: boolean;
   searchQuery: string;
   searchResults: number;
   lastToast: string | null;
@@ -98,6 +101,7 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
         dirty: s.dirty, tool: ui.tool, canUndo: s.canUndo, canRedo: s.canRedo,
         search: { query: ui.searchQuery || find.query, current: find.current, total: find.total, results: ui.searchResults },
         theme: ui.theme, nightReading: ui.nightReading, uiFont: ui.uiFont, uiFontSize: ui.uiFontSize, encrypted: c.encrypted, lastToast: ui.lastToast,
+        sidebarWidth: ui.sidebarWidth, libraryListWidth: ui.libraryListWidth, libraryListOpen: ui.libraryListOpen,
       };
     },
     openPath: (path) => actions.openPath(path),

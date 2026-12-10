@@ -6,10 +6,13 @@ export const DEFAULT_WINDOW: Readonly<WindowState> = { x: null, y: null, width: 
 const THEMES: readonly ThemePreference[] = ["light", "dark", "system"];
 const UI_FONTS: readonly UiFont[] = ["lars1", "segoe", "arial", "verdana"];
 const UI_FONT_SIZES: readonly UiFontSize[] = [14, 16, 18, 20, 22, 24];
-/** v1.11: ældre navne (v1.07–v1.10) oversættes til px ved indlæsning. */
-const LEGACY_UI_FONT_SIZE: Readonly<Record<string, UiFontSize>> = { small: 16, normal: 20, large: 22, xlarge: 24 };
+/** v1.11: ældre navne (v1.07–v1.10) oversættes til px ved indlæsning. v1.12: «normal» = den nye standard 18. */
+const LEGACY_UI_FONT_SIZE: Readonly<Record<string, UiFontSize>> = { small: 16, normal: 18, large: 22, xlarge: 24 };
 export const DEFAULT_UI_FONT: UiFont = "lars1";
-export const DEFAULT_UI_FONT_SIZE: UiFontSize = 20;
+/** v1.12 (Lars 10.12.2026): standard 18 px (v1.11: 20 px). */
+export const DEFAULT_UI_FONT_SIZE: UiFontSize = 18;
+/** v1.11's standard, som v1.11 altid skrev i filen. */
+const LEGACY_DEFAULT_UI_FONT_SIZE: UiFontSize = 20;
 
 export function defaultSettings(): Settings {
   return {
@@ -21,6 +24,7 @@ export function defaultSettings(): Settings {
     nightReading: false,
     uiFont: DEFAULT_UI_FONT,
     uiFontSize: DEFAULT_UI_FONT_SIZE,
+    uiFontSizeChosen: false,
   };
 }
 
@@ -42,6 +46,15 @@ export function isUiFontSize(value: unknown): value is UiFontSize {
 
 function legacyUiFontSize(value: unknown): UiFontSize | null {
   return typeof value === "string" && Object.hasOwn(LEGACY_UI_FONT_SIZE, value) ? LEGACY_UI_FONT_SIZE[value]! : null;
+}
+
+/**
+ * v1.12: v1.11 skrev altid uiFontSize (standard 20) i filen. Uden et aktivt valg (uiFontSizeChosen)
+ * bliver 20 og det gamle navn «normal» til den nye standard 18 px; andre værdier bevares.
+ */
+export function migrateUiFontSize(value: unknown, chosen: boolean): UiFontSize {
+  if (isUiFontSize(value)) return !chosen && value === LEGACY_DEFAULT_UI_FONT_SIZE ? DEFAULT_UI_FONT_SIZE : value;
+  return legacyUiFontSize(value) ?? DEFAULT_UI_FONT_SIZE;
 }
 
 /** Only https feeds without embedded credentials are accepted. */
@@ -87,7 +100,8 @@ export function sanitizeSettings(raw: unknown): Settings {
     theme: isThemePreference(raw.theme) ? raw.theme : base.theme,
     nightReading: typeof raw.nightReading === "boolean" ? raw.nightReading : base.nightReading,
     uiFont: isUiFont(raw.uiFont) ? raw.uiFont : base.uiFont,
-    uiFontSize: isUiFontSize(raw.uiFontSize) ? raw.uiFontSize : (legacyUiFontSize(raw.uiFontSize) ?? base.uiFontSize),
+    uiFontSize: migrateUiFontSize(raw.uiFontSize, raw.uiFontSizeChosen === true),
+    uiFontSizeChosen: raw.uiFontSizeChosen === true,
   };
 }
 
@@ -131,7 +145,9 @@ export function sanitizeSettingsPatch(raw: unknown): SettingsPatch | null {
 }
 
 export function mergeSettings(current: Settings, patch: SettingsPatch): Settings {
-  return sanitizeSettings({ ...current, ...patch, window: current.window });
+  // v1.12: et anvendt størrelsesvalg markeres, så det aldrig migreres væk.
+  const chosen = patch.uiFontSize !== undefined ? { uiFontSizeChosen: true } : {};
+  return sanitizeSettings({ ...current, ...patch, ...chosen, window: current.window });
 }
 
 /**

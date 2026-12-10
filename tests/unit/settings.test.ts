@@ -16,7 +16,8 @@ import { decodeSettingsBytes, parseSettingsText } from "../../electron/settingsC
 describe("settingsCore", () => {
   it("defaults: auto-update off, no feed, light theme", () => {
     expect(defaultSettings()).toEqual({
-      version: 1, window: { ...DEFAULT_WINDOW }, autoUpdate: false, updateFeedUrl: null, theme: "light", nightReading: false, uiFont: "lars1", uiFontSize: 20,
+      version: 1, window: { ...DEFAULT_WINDOW }, autoUpdate: false, updateFeedUrl: null, theme: "light", nightReading: false, uiFont: "lars1", uiFontSize: 18,
+      uiFontSizeChosen: false,
     });
   });
 
@@ -42,6 +43,7 @@ describe("settingsCore", () => {
       nightReading: true,
       uiFont: "verdana",
       uiFontSize: 22,
+      uiFontSizeChosen: false,
     });
   });
 
@@ -147,18 +149,32 @@ describe("uiFont (v1.05)", () => {
 });
 
 describe("uiFontSize i px (v1.11)", () => {
-  it("standard er 20 px; gyldige px bevares, gamle navne oversættes, ukendte falder tilbage", () => {
-    expect(defaultSettings().uiFontSize).toBe(20);
-    for (const px of [14, 16, 18, 20, 22, 24] as const) expect(sanitizeSettings({ uiFontSize: px }).uiFontSize).toBe(px);
+  it("standard er 18 px (v1.12); gyldige px bevares, gamle navne oversættes, ukendte falder tilbage", () => {
+    expect(defaultSettings().uiFontSize).toBe(18);
+    expect(defaultSettings().uiFontSizeChosen).toBe(false);
+    for (const px of [14, 16, 18, 22, 24] as const) expect(sanitizeSettings({ uiFontSize: px }).uiFontSize).toBe(px);
     expect(sanitizeSettings({ uiFontSize: "small" }).uiFontSize).toBe(16);
-    expect(sanitizeSettings({ uiFontSize: "normal" }).uiFontSize).toBe(20);
+    expect(sanitizeSettings({ uiFontSize: "normal" }).uiFontSize).toBe(18);
     expect(sanitizeSettings({ uiFontSize: "large" }).uiFontSize).toBe(22);
     expect(sanitizeSettings({ uiFontSize: "xlarge" }).uiFontSize).toBe(24);
-    expect(sanitizeSettings({ uiFontSize: "huge" }).uiFontSize).toBe(20);
-    expect(sanitizeSettings({ uiFontSize: 15 }).uiFontSize).toBe(20);
-    expect(sanitizeSettings({ uiFontSize: "constructor" }).uiFontSize).toBe(20);
-    expect(sanitizeSettings({ uiFontSize: null }).uiFontSize).toBe(20);
-    expect(sanitizeSettings({ theme: "dark" }).uiFontSize).toBe(20);
+    expect(sanitizeSettings({ uiFontSize: "huge" }).uiFontSize).toBe(18);
+    expect(sanitizeSettings({ uiFontSize: 15 }).uiFontSize).toBe(18);
+    expect(sanitizeSettings({ uiFontSize: "constructor" }).uiFontSize).toBe(18);
+    expect(sanitizeSettings({ uiFontSize: null }).uiFontSize).toBe(18);
+    expect(sanitizeSettings({ theme: "dark" }).uiFontSize).toBe(18);
+  });
+
+  it("migrering fra v1.11: 20 uden aktivt valg bliver 18, med uiFontSizeChosen bevares 20", () => {
+    const v111 = { version: 1, theme: "light", uiFont: "lars1", uiFontSize: 20 };
+    expect(sanitizeSettings(v111).uiFontSize).toBe(18);
+    expect(sanitizeSettings(v111).uiFontSizeChosen).toBe(false);
+    expect(sanitizeSettings({ ...v111, uiFontSizeChosen: true }).uiFontSize).toBe(20);
+    expect(sanitizeSettings({ ...v111, uiFontSizeChosen: true }).uiFontSizeChosen).toBe(true);
+    expect(sanitizeSettings({ ...v111, uiFontSizeChosen: "yes" }).uiFontSize).toBe(18);
+    expect(sanitizeSettings({ uiFontSize: "normal", uiFontSizeChosen: false }).uiFontSize).toBe(18);
+    expect(sanitizeSettings({ uiFontSize: "large" }).uiFontSize).toBe(22);
+    expect(sanitizeSettings({ uiFontSize: 24, uiFontSizeChosen: false }).uiFontSize).toBe(24);
+    expect(sanitizeSettings(v111).version).toBe(1);
   });
 
   it("sanitizeSettingsPatch tager kun gyldige px", () => {
@@ -174,5 +190,15 @@ describe("uiFontSize i px (v1.11)", () => {
     const next = mergeSettings(defaultSettings(), { uiFontSize: 18 });
     expect(next.uiFont).toBe("lars1");
     expect(next.uiFontSize).toBe(18);
+    expect(next.uiFontSizeChosen).toBe(true);
+  });
+
+  it("et anvendt valg af 20 px sætter uiFontSizeChosen og migreres ikke væk", () => {
+    const chosen = mergeSettings(defaultSettings(), { uiFontSize: 20 });
+    expect(chosen.uiFontSize).toBe(20);
+    expect(chosen.uiFontSizeChosen).toBe(true);
+    expect(mergeSettings(chosen, { theme: "dark" }).uiFontSize).toBe(20);
+    expect(sanitizeSettings(JSON.parse(JSON.stringify(chosen))).uiFontSize).toBe(20);
+    expect(mergeSettings(defaultSettings(), { theme: "dark" }).uiFontSizeChosen).toBe(false);
   });
 });

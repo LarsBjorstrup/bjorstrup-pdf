@@ -10,6 +10,8 @@ import { UnsavedDialog } from "./components/dialogs/UnsavedDialog";
 import { Library } from "./components/Library";
 import { SearchPanel } from "./components/SearchPanel";
 import { Sidebar } from "./components/Sidebar";
+import { Splitter } from "./components/Splitter";
+import type { CssVars } from "./components/Splitter";
 import { TitleBar } from "./components/TitleBar";
 import { Toasts } from "./components/Toasts";
 import { Toolbar, ToolPill } from "./components/Toolbar";
@@ -17,10 +19,13 @@ import type { ToolbarActions } from "./components/Toolbar";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useStableCallback } from "./hooks/useStableCallback";
 import { useToasts } from "./hooks/useToasts";
+import { useWindowWidth } from "./hooks/useWindowWidth";
 import { getRecent, getRecentEntry, getSession, patchSession, putRecent, removeRecent, saveSession, setPref, updateRecent } from "./lib/db";
 import type { RecentEntry } from "./lib/db";
 import { basename, canvasToThumbnail, isNotFoundError, openErrorText, saveErrorText, stem } from "./lib/format";
 import { decideStartup, samePath, sanitizeScale, sanitizeSession } from "./lib/session";
+import { LIBRARY_SPLIT, MIN_CONTENT_WIDTH, SIDEBAR_SPLIT, clampWidth, maxWidthFor } from "./lib/splitter";
+import type { SplitState } from "./lib/splitter";
 import { applyTheme, resolveTheme, useSystemDark } from "./lib/theme";
 import { applyUiFont, sanitizeUiFontSize } from "./lib/uiFont";
 import { getPlatform } from "./platform";
@@ -40,7 +45,16 @@ interface FileMeta { path: string | null; name: string; size: number; readOnly: 
 type Pending = { kind: CloseReason; id: number } | { kind: "action"; run: () => void };
 interface PasswordPrompt { reason: PasswordReason; name: string; checking: boolean; attempt: number }
 type OverwriteChoice = "overwrite" | "saveAs" | "cancel";
-interface AppProps { initialTheme: ThemePreference; initialNight: boolean; initialUiFont: UiFont; initialUiFontSize: UiFontSize }
+interface AppProps {
+  initialTheme: ThemePreference;
+  initialNight: boolean;
+  initialUiFont: UiFont;
+  initialUiFontSize: UiFontSize;
+  /** v1.12: skillelinjerne (læst fra prefs før første render, så intet hopper). */
+  initialSidebarWidth: number;
+  initialLibraryListWidth: number;
+  initialLibraryListOpen: boolean;
+}
 
 const THEME_ORDER: ThemePreference[] = ["light", "dark", "system"];
 const EMPTY_EDITOR: EditorState = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
@@ -58,7 +72,9 @@ function isPdfFile(f: File): boolean {
 }
 const delay = (ms: number): Promise<void> => new Promise((r) => window.setTimeout(r, ms));
 
-export default function App({ initialTheme, initialNight, initialUiFont, initialUiFontSize }: AppProps) {
+export default function App({
+  initialTheme, initialNight, initialUiFont, initialUiFontSize, initialSidebarWidth, initialLibraryListWidth, initialLibraryListOpen,
+}: AppProps) {
   const platform = useMemo(() => getPlatform(), []);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -78,6 +94,11 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
   const [spread, setSpread] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const sidebarRef = useRef(true);
+  // v1.12: trækbare skillelinjer (miniaturer og listen på startsiden); bredderne huskes i prefs.
+  const [sidebarWidth, setSidebarWidth] = useState(initialSidebarWidth);
+  const [libraryListWidth, setLibraryListWidth] = useState(initialLibraryListWidth);
+  const [libraryListOpen, setLibraryListOpen] = useState(initialLibraryListOpen);
+  const windowWidth = useWindowWidth();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchFocus, setSearchFocus] = useState(0);
   const searchInfo = useRef({ query: "", results: 0 });
@@ -115,6 +136,13 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
 
   const docOpen = view === "document";
   const chrome = docOpen || (view === "loading" && !booting);
+  // Søgepanelet står i rækken over 900 px (samme formel som .search-panel i design.css: min(16rem, 34vw)).
+  const searchReserve = docOpen && searchOpen && windowWidth > 900 ? Math.min(uiFontSize * 16, windowWidth * 0.34) : 0;
+  const sidebarMax = maxWidthFor(windowWidth, SIDEBAR_SPLIT, MIN_CONTENT_WIDTH + searchReserve);
+  const sidebarW = clampWidth(sidebarWidth, SIDEBAR_SPLIT.min, sidebarMax);
+  const libraryMax = maxWidthFor(windowWidth, LIBRARY_SPLIT);
+  const libraryW = clampWidth(libraryListWidth, LIBRARY_SPLIT.min, libraryMax);
+  const workspaceStyle: CssVars = { "--sidebar-w": `${sidebarW}px` };
 
   const setFileMeta = (meta: FileMeta | null): void => {
     fileRef.current = meta;
@@ -693,10 +721,12 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
     }
   });
   const changeUiFontSize = useStableCallback(async (requested: UiFontSize) => {
-    // v1.11: kun gyldige px-tal (14–24); alt andet giver standarden 20 px.
+    // v1.11: kun gyldige px-tal (14–24); alt andet giver standarden (v1.12: 18 px).
     const next = sanitizeUiFontSize(requested);
     setUiFontSize(next);
     void setPref("uiFontSize", next);
+    // v1.12: et aktivt valg migreres aldrig væk (heller ikke 20 px).
+    void setPref("uiFontSizeChosen", true);
     try {
       await platform.setSettings({ uiFontSize: next });
     } catch {
@@ -723,6 +753,34 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
   const toggleSidebar = useStableCallback(() => {
     setSidebar(!sidebarRef.current);
     scheduleSession();
+  });
+  // v1.12: skillelinjen ved miniaturerne. Sammenfoldet = sidebarOpen false (samme tilstand som knappen og Ctrl+B).
+  const changeSidebarSplit = useStableCallback((s: SplitState) => {
+    setSidebarWidth(s.width);
+    if (s.open !== sidebarRef.current) setSidebar(s.open);
+  });
+  const commitSidebarSplit = useStableCallback((s: SplitState) => {
+    changeSidebarSplit(s);
+    void setPref("sidebarWidth", s.width);
+    void flushSession(true); // sidebarOpen gemmes i sessionen som hidtil, men straks
+  });
+  // Under træk holdes visningens bredde fast, så pdf.js kun skalerer om én gang (ved slip) via sin ResizeObserver (jf. E10).
+  const freezeViewer = useStableCallback(() => {
+    const el = containerRef.current;
+    if (el) el.style.width = `${el.getBoundingClientRect().width}px`;
+  });
+  const releaseViewer = useStableCallback(() => {
+    const el = containerRef.current;
+    if (el) el.style.width = "";
+  });
+  const changeLibrarySplit = useStableCallback((s: SplitState) => {
+    setLibraryListWidth(s.width);
+    setLibraryListOpen(s.open);
+  });
+  const commitLibrarySplit = useStableCallback((s: SplitState) => {
+    changeLibrarySplit(s);
+    void setPref("libraryListWidth", s.width);
+    void setPref("libraryListOpen", s.open);
   });
   const openSearch = useStableCallback(() => {
     setSearchOpen(true);
@@ -812,9 +870,15 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
   );
 
   // ---- test hooks (BJPDF_TEST only) ----
-  const uiState = useRef({ view, file, sidebarOpen, tool: editor.tool as ToolName, themePref, night, uiFont, uiFontSize });
+  const uiState = useRef({
+    view, file, sidebarOpen, tool: editor.tool as ToolName, themePref, night, uiFont, uiFontSize,
+    sidebarWidth: sidebarW, libraryListWidth: libraryW, libraryListOpen,
+  });
   useEffect(() => {
-    uiState.current = { view, file, sidebarOpen, tool: signatureOpen ? "signature" : editor.tool, themePref, night, uiFont, uiFontSize };
+    uiState.current = {
+      view, file, sidebarOpen, tool: signatureOpen ? "signature" : editor.tool, themePref, night, uiFont, uiFontSize,
+      sidebarWidth: sidebarW, libraryListWidth: libraryW, libraryListOpen,
+    };
   });
   useEffect(() => {
     if (!controller) return undefined;
@@ -828,6 +892,7 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
           return {
             view: s.view, path: s.file?.path ?? null, name: s.file?.name ?? null, sidebarOpen: s.sidebarOpen, tool: s.tool,
             theme: s.themePref, nightReading: s.night, uiFont: s.uiFont, uiFontSize: s.uiFontSize, searchQuery: searchInfo.current.query,
+            sidebarWidth: s.sidebarWidth, libraryListWidth: s.libraryListWidth, libraryListOpen: s.libraryListOpen,
             searchResults: searchInfo.current.results, lastToast: lastToast.current,
           };
         },
@@ -861,9 +926,15 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
     <div className={`app${night ? " night" : ""}${fullscreen ? " is-fullscreen" : ""}`}>
       {!fullscreen && <TitleBar title={file?.name ?? (view === "loading" ? loadingName : null)} dirty={editor.dirty} />}
       {chrome && params && <Toolbar {...toolbarProps(params)} />}
-      <main className="workspace">
+      <main className="workspace" style={workspaceStyle}>
         {chrome && sidebarOpen && !fullscreen && controller && (
           <Sidebar controller={controller} docId={docId} pageCount={docOpen ? pageCount : 0} currentPage={page} rotation={rotation} onSelect={goToPage} />
+        )}
+        {/* v1.12: trækbar skillelinje; helt til venstre = miniaturerne skjules (samme tilstand som «Thumbnails»/Ctrl+B). */}
+        {chrome && !fullscreen && controller && (
+          <Splitter className="for-sidebar" label="Resize thumbnails" railTitle="Drag to show thumbnails" open={sidebarOpen} width={sidebarW}
+            min={SIDEBAR_SPLIT.min} max={sidebarMax} onChange={changeSidebarSplit} onCommit={commitSidebarSplit}
+            onDragStart={freezeViewer} onDragEnd={releaseViewer} />
         )}
         <section className="reading" aria-label="Document">
           <div id="viewerContainer" ref={containerRef} className="viewer-container" tabIndex={0} aria-label="Pages" inert={!docOpen}>
@@ -895,7 +966,8 @@ export default function App({ initialTheme, initialNight, initialUiFont, initial
           )}
           {view === "library" && (
             <Library recent={recent} isDesktop={platform.isDesktop} onOpen={openDialog} onOpenRecent={openRecent}
-              onRemove={(entry) => void removeFromRecent(entry)} onFont={() => setDialog("font")} />
+              onRemove={(entry) => void removeFromRecent(entry)} onFont={() => setDialog("font")}
+              listWidth={libraryW} listOpen={libraryListOpen} listMax={libraryMax} onListChange={changeLibrarySplit} onListCommit={commitLibrarySplit} />
           )}
         </section>
         {docOpen && searchOpen && controller && (

@@ -1,6 +1,10 @@
 import type { RecentEntry } from "../lib/db";
 import { folderOf, formatBytes, formatDate } from "../lib/format";
+import { LIBRARY_SPLIT } from "../lib/splitter";
+import type { SplitState } from "../lib/splitter";
 import { Icon, Logo } from "./Icon";
+import { Splitter } from "./Splitter";
+import type { CssVars } from "./Splitter";
 import { PRODUCT_NAME } from "../shared/api";
 
 interface LibraryProps {
@@ -11,13 +15,20 @@ interface LibraryProps {
   onRemove(entry: RecentEntry): void;
   /** v1.05: dialogen "Interface font" (værktøjslinjen vises ikke på startsiden). */
   onFont(): void;
+  /** v1.12: listens bredde (px, sidste åbne bredde) og om den vises. */
+  listWidth: number;
+  listOpen: boolean;
+  listMax: number;
+  onListChange(state: SplitState): void;
+  onListCommit(state: SplitState): void;
 }
 
 /** Start screen: open / drop a PDF and reopen recent documents. */
-export function Library({ recent, isDesktop, onOpen, onOpenRecent, onRemove, onFont }: LibraryProps) {
+export function Library({ recent, isDesktop, onOpen, onOpenRecent, onRemove, onFont, listWidth, listOpen, listMax, onListChange, onListCommit }: LibraryProps) {
+  const style: CssVars = { "--list-w": `${listWidth}px` };
   return (
     <div className="library">
-      <div className="library-inner">
+      <div className={`library-inner${listOpen ? "" : " list-collapsed"}`} style={style}>
         {/* L-341: seneste filer i venstre kolonne (over åbn-feltet i smalle vinduer). X fjerner kun fra listen. */}
         <aside className="library-recent" aria-labelledby="recent-heading">
           <h2 id="recent-heading">Recent</h2>
@@ -52,6 +63,9 @@ export function Library({ recent, isDesktop, onOpen, onOpenRecent, onRemove, onF
             </ul>
           )}
         </aside>
+        {/* v1.12: trækbar skillelinje; helt til venstre skjules listen. Under 700 px står listen over (ingen træk). */}
+        <Splitter className="for-library" label="Resize recent list" railTitle="Drag to show recent list" open={listOpen} width={listWidth}
+          min={LIBRARY_SPLIT.min} max={listMax} onChange={onListChange} onCommit={onListCommit} />
         <section className="library-hero">
           {/* v1.11: rolig tom tilstand med mærket (ikonvariant D) og én tydelig handling. */}
           <Logo size={88} />

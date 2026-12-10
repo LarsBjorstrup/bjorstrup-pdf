@@ -22,7 +22,7 @@ test(`R10 stram: tekstfelt findes, er synligt, har fokus og er ét (${N} friske 
     const delay = DELAYS[k % DELAYS.length];
     if (delay) await page.waitForTimeout(delay);
     const box = (await page.locator(".page").first().boundingBox())!;
-    await page.mouse.click(box.x + box.width / 3, box.y + box.height / 2);
+    await page.mouse.click(box.x + box.width / 3, box.y + box.height / 4 /* v1.12: fri af værktøjspillen */);
     await page.waitForTimeout(500);
     const r = await page.evaluate(() => {
       const eds = [...document.querySelectorAll<HTMLElement>(".freeTextEditor")];
@@ -94,7 +94,7 @@ test("R10 årsag A: klik hvor redigeringslaget først bliver klart, mens knappen
     // Laget gøres midlertidigt «ikke klart», som det er på Windows lige efter åbning.
     await page.evaluate(() => { document.querySelectorAll<HTMLElement>(".annotationEditorLayer").forEach((d) => { d.hidden = true; }); });
     const box = (await page.locator(".page").first().boundingBox())!;
-    await page.mouse.move(box.x + box.width / 3, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width / 3, box.y + box.height / 4 /* v1.12: fri af værktøjspillen */);
     await page.mouse.down();
     await page.waitForTimeout(100);
     const vis = () => page.evaluate(() => { document.querySelectorAll<HTMLElement>(".annotationEditorLayer").forEach((d) => { d.hidden = false; }); });

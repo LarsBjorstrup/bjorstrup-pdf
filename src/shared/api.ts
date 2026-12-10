@@ -45,7 +45,7 @@ export type ThemePreference = "light" | "dark" | "system";
 /** v1.05: brugerfladens skrifttype (dokumentvisningen påvirkes ikke). Standard "lars1". */
 export type UiFont = "lars1" | "segoe" | "arial" | "verdana";
 /** v1.07: størrelse på normalskriften. Alt andet i brugerfladen skalerer i samme forhold. */
-/** v1.11 (Lars 9.12.2026 kl. 23.26): brugerfladens skriftstørrelse som heltal i px. Standard 20 px. */
+/** v1.11 (Lars 9.12.2026 kl. 23.26): brugerfladens skriftstørrelse som heltal i px. v1.12: standard 18 px. */
 export type UiFontSize = 14 | 16 | 18 | 20 | 22 | 24;
 export type TitleBarTheme = "light" | "dark";
 
@@ -70,6 +70,11 @@ export interface Settings {
   nightReading: boolean;
   uiFont: UiFont;
   uiFontSize: UiFontSize;
+  /**
+   * v1.12: true, når brugeren selv har valgt størrelsen (sættes ved hver anvendt uiFontSize-ændring).
+   * Bærer migreringen fra v1.11's standard 20 px; version forbliver 1.
+   */
+  uiFontSizeChosen?: boolean;
 }
 
 /** The subset of settings the renderer may change. */
@@ -220,6 +225,11 @@ export interface FolioTestState {
   nightReading: boolean;
   uiFont: UiFont;
   uiFontSize: UiFontSize;
+  /** v1.12: miniaturepanelets bredde i px (sidste åbne bredde, holdt inden for vinduet). */
+  sidebarWidth: number;
+  /** v1.12: bredden på listen «Recent» på startsiden (px) og om den vises. */
+  libraryListWidth: number;
+  libraryListOpen: boolean;
   encrypted: boolean;
   /** Seneste besked (toast), som brugeren har fået vist. */
   lastToast: string | null;

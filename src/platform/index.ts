@@ -13,7 +13,7 @@ import type {
   Unsubscribe,
   UpdateStatus,
 } from "../shared/api";
-import { sanitizeUiFont, sanitizeUiFontSize } from "../lib/uiFont";
+import { DEFAULT_UI_FONT_SIZE, migrateUiFontSize, sanitizeUiFont, sanitizeUiFontSize } from "../lib/uiFont";
 
 /** A PDF loaded into memory. `path` is null for browser files. */
 export interface LoadedFile {
@@ -154,7 +154,8 @@ const DEFAULT_SETTINGS: Settings = {
   theme: "light",
   nightReading: false,
   uiFont: "lars1",
-  uiFontSize: 20,
+  uiFontSize: DEFAULT_UI_FONT_SIZE,
+  uiFontSizeChosen: false,
 };
 
 function readBrowserSettings(): Settings {
@@ -167,7 +168,9 @@ function readBrowserSettings(): Settings {
       theme: theme === "dark" || theme === "light" || theme === "system" ? (theme as ThemePreference) : "light",
       nightReading: obj.nightReading === true,
       uiFont: sanitizeUiFont(obj.uiFont),
-      uiFontSize: sanitizeUiFontSize(obj.uiFontSize),
+      // v1.12: samme migrering som indstillingsfilen (20 uden aktivt valg → 18).
+      uiFontSize: migrateUiFontSize(obj.uiFontSize, obj.uiFontSizeChosen === true),
+      uiFontSizeChosen: obj.uiFontSizeChosen === true,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -238,9 +241,12 @@ function createBrowserPlatform(): Platform {
     writeTo: async (path, bytes) => download(bytes, path),
     getSettings: async () => readBrowserSettings(),
     setSettings: async (patch) => {
-      const next: Settings = { ...readBrowserSettings(), ...patch };
+      const next: Settings = { ...readBrowserSettings(), ...patch, ...(patch.uiFontSize !== undefined ? { uiFontSizeChosen: true } : {}) };
       try {
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify({ theme: next.theme, nightReading: next.nightReading, uiFont: sanitizeUiFont(next.uiFont), uiFontSize: sanitizeUiFontSize(next.uiFontSize) }));
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+          theme: next.theme, nightReading: next.nightReading, uiFont: sanitizeUiFont(next.uiFont), uiFontSize: sanitizeUiFontSize(next.uiFontSize),
+          uiFontSizeChosen: next.uiFontSizeChosen === true,
+        }));
       } catch {
         // Storage unavailable (private mode): keep the in-memory value only.
       }

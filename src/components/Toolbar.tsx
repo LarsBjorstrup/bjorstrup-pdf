@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ThemePreference, ToolName } from "../shared/api";
 import { HIGHLIGHT_COLORS } from "../viewer/ViewerController";
 import type { ToolParams } from "../viewer/ViewerController";
@@ -203,12 +203,34 @@ export function Toolbar(p: ToolbarProps) {
 export function ToolPill(p: ToolbarProps) {
   const a = p.actions;
   const on = p.enabled;
+  // v1.12 (E-v1.11): pillens faktiske højde (også over flere rækker) udgives som --pill-h på <html>,
+  // så beskeder, popovers og luften under sidste side aldrig regner med én række.
+  const pillRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = pillRef.current;
+    if (!el) return undefined;
+    const root = document.documentElement;
+    let last = -1;
+    const publish = (): void => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h === last) return;
+      last = h;
+      root.style.setProperty("--pill-h", `${h}px`);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--pill-h");
+    };
+  }, []);
   const toolButton = (name: ToolName, icon: IconName, label: string, key: string) => (
     <IconButton icon={icon} label={label} shortcut={key} active={p.tool === name} disabled={!on}
       onClick={() => a.tool(p.tool === name && name !== "select" ? "select" : name)} />
   );
   return (
-    <div className="tool-pill" role="toolbar" aria-label="Annotation toolbar">
+    <div ref={pillRef} className="tool-pill" role="toolbar" aria-label="Annotation toolbar">
       <div className="tb-group tools" aria-label="Annotation tools" role="group">
         {toolButton("select", "cursor", "Select", "V")}
         <div className="tool-split">

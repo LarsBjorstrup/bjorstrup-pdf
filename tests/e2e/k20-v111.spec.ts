@@ -10,11 +10,12 @@ const before = JSON.parse(readFileSync(FIX("inventar-v1.10.json"), "utf8")) as {
 const labels = (page: import("playwright/test").Page, sel: string) =>
   page.$$eval(sel, (els) => els.map((e) => (e.getAttribute("aria-label") || e.textContent || "").trim()).filter(Boolean));
 
-test("standardskriften er 20 px", async () => {
+// v1.12: standarden er nu 18 px (før 20 px).
+test("standardskriften er 18 px", async () => {
   l = await launch(tmpDir());
   await waitForView(l.page, "library");
   const size = await l.page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize));
-  expect(size).toBeCloseTo(20, 1);
+  expect(size).toBeCloseTo(18, 1);
 });
 
 test("mærket med brillerne står i titellinjen, på startsiden og i Om-dialogen", async () => {
@@ -27,7 +28,7 @@ test("mærket med brillerne står i titellinjen, på startsiden og i Om-dialogen
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("menuitem", { name: /About/ }).click();
   await expect(page.locator(".modal .brand-mark")).toBeVisible();
-  await expect(page.getByTestId("about-font-size")).toHaveText("20 px");
+  await expect(page.getByTestId("about-font-size")).toHaveText("18 px");
   await page.keyboard.press("Escape");
   await page.evaluate(() => window.__folioTest!.goToLibrary());
   await waitForView(page, "library");

@@ -122,7 +122,7 @@ export function AboutDialog({ platform, onClose, notify }: AboutDialogProps) {
         <dl className="info-grid">
           <div className="info-row"><dt>Edition</dt><dd>{edition?.label}</dd></div>
           {/* v1.11: brugerfladens tekststørrelse i px (samme tal som i «Font…»). */}
-          <div className="info-row"><dt>Interface text size</dt><dd data-testid="about-font-size">{document.documentElement.dataset.uiFontSize ?? "20"} px</dd></div>
+          <div className="info-row"><dt>Interface text size</dt><dd data-testid="about-font-size">{document.documentElement.dataset.uiFontSize ?? "18"} px</dd></div>
           <div className="info-row">
             <dt>Location</dt>
             <dd className="with-action">
