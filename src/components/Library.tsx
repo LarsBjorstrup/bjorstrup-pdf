@@ -31,7 +31,10 @@ export function Library({ recent, isDesktop, onOpen, onOpenRecent, onRemove, onF
       <div className={`library-inner${listOpen ? "" : " list-collapsed"}`} style={style}>
         {/* L-341: seneste filer i venstre kolonne (over åbn-feltet i smalle vinduer). X fjerner kun fra listen. */}
         <aside className="library-recent" aria-labelledby="recent-heading">
-          <h2 id="recent-heading">Recent</h2>
+          <div className="recent-head">
+            <h2 id="recent-heading">Recent</h2>
+            {recent.length > 0 && <span className="recent-count" aria-hidden="true">{recent.length}</span>}
+          </div>
           {recent.length === 0 ? (
             <p className="muted empty-recent">Documents you open will appear here.</p>
           ) : (
@@ -68,14 +71,17 @@ export function Library({ recent, isDesktop, onOpen, onOpenRecent, onRemove, onF
           min={LIBRARY_SPLIT.min} max={listMax} onChange={onListChange} onCommit={onListCommit} />
         <section className="library-hero">
           {/* v1.11: rolig tom tilstand med mærket (ikonvariant D) og én tydelig handling. */}
-          <Logo size={88} />
+          <Logo size={72} />
           <h1>{PRODUCT_NAME}</h1>
           <p className="muted library-tagline">Read, search, annotate and sign.</p>
-          <button type="button" className="drop-zone" onClick={onOpen} aria-label="Open a PDF file (Ctrl+O)">
-            <Icon name="folder" size={22} />
-            <span className="drop-title">Open PDF…</span>
-          </button>
-          <p className="muted drop-hint">or drop a file anywhere in this window · <kbd>Ctrl+O</kbd></p>
+          {/* v1.12: et tydeligt afgrænset slipfelt med én primær handling og tippet indeni. */}
+          <div className="drop-area">
+            <span className="drop-icon" aria-hidden="true"><Icon name="folder" size={24} /></span>
+            <button type="button" className="drop-zone" onClick={onOpen} aria-label="Open a PDF file (Ctrl+O)">
+              <span className="drop-title">Open PDF…</span>
+            </button>
+            <p className="muted drop-hint">or drop a file anywhere in this window · <kbd>Ctrl+O</kbd></p>
+          </div>
           {!isDesktop && <p className="muted small">Files stay on this device; nothing is uploaded.</p>}
           <button type="button" className="btn small library-font" data-testid="library-font" onClick={onFont}>
             <Icon name="text" size={14} />

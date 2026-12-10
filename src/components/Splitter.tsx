@@ -147,6 +147,7 @@ export function Splitter(props: SplitterProps) {
     if (!next) return;
     // Disse taster tilhører skillelinjen, så de globale genveje (fx Home = første side) forbliver tavse.
     e.preventDefault();
+    e.stopPropagation();
     if (next.open !== cur.open || next.width !== cur.width) emit(next, true);
   };
 

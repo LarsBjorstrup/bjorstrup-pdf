@@ -118,79 +118,85 @@ export function Toolbar(p: ToolbarProps) {
   const theme = THEME_INFO[p.theme];
   return (
     <div className="toolbar" role="toolbar" aria-label="Document toolbar">
-      <div className="tb-group">
-        <IconButton icon="library" label="Library" onClick={a.library} />
-        <IconButton icon="folder" label="Open" shortcut="Ctrl+O" onClick={a.open} />
-        <IconButton icon="save" label={p.dirty ? "Save (unsaved changes)" : "Save"} shortcut="Ctrl+S" disabled={!on} onClick={a.save}
-          className={p.dirty ? "has-changes" : ""} />
-        <IconButton icon="export" label="Save as…" shortcut="Ctrl+Shift+S" className="tb-secondary" disabled={!on} onClick={a.saveAs} />
-        <IconButton icon="sidebar" label="Thumbnails" shortcut="Ctrl+B" active={p.sidebarOpen} disabled={!on} onClick={a.toggleSidebar} />
+      {/* v1.12: tre zoner – filer til venstre, side og zoom som én tonal «ø» i midten, visning til højre (samme rækkefølge i DOM). */}
+      <div className="tb-zone tb-start">
+        <div className="tb-group">
+          <IconButton icon="library" label="Library" onClick={a.library} />
+          <IconButton icon="folder" label="Open" shortcut="Ctrl+O" onClick={a.open} />
+          <IconButton icon="save" label={p.dirty ? "Save (unsaved changes)" : "Save"} shortcut="Ctrl+S" disabled={!on} onClick={a.save}
+            className={p.dirty ? "has-changes" : ""} />
+          <IconButton icon="export" label="Save as…" shortcut="Ctrl+Shift+S" className="tb-secondary" disabled={!on} onClick={a.saveAs} />
+          <IconButton icon="sidebar" label="Thumbnails" shortcut="Ctrl+B" active={p.sidebarOpen} disabled={!on} onClick={a.toggleSidebar} />
+        </div>
       </div>
-      <span className="tb-divider" />
-      <div className="tb-group">
-        <IconButton icon="chevronLeft" label="Previous page" shortcut="PageUp" className="tb-wide" disabled={!on || p.page <= 1} onClick={a.previousPage} />
-        <PageInput page={p.page} count={p.pageCount} enabled={on} onGo={a.goToPage} />
-        <IconButton icon="chevronRight" label="Next page" shortcut="PageDown" className="tb-wide" disabled={!on || p.page >= p.pageCount} onClick={a.nextPage} />
+      <div className="tb-island">
+        <div className="tb-group">
+          <IconButton icon="chevronLeft" label="Previous page" shortcut="PageUp" className="tb-wide" disabled={!on || p.page <= 1} onClick={a.previousPage} />
+          <PageInput page={p.page} count={p.pageCount} enabled={on} onGo={a.goToPage} />
+          <IconButton icon="chevronRight" label="Next page" shortcut="PageDown" className="tb-wide" disabled={!on || p.page >= p.pageCount} onClick={a.nextPage} />
+        </div>
+        <span className="tb-divider" aria-hidden="true" />
+        <div className="tb-group">
+          <IconButton icon="minus" label="Zoom out" shortcut="Ctrl+-" disabled={!on} onClick={a.zoomOut} />
+          <select className="zoom-select" aria-label="Zoom" title={`Zoom ${pct}`} value={zoomValue} disabled={!on}
+            onChange={(e) => a.setScale(e.currentTarget.value)}>
+            <option value="custom" hidden>{pct}</option>
+            {Object.entries(PRESET_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>{p.preset === value ? `${label} · ${pct}` : label}</option>
+            ))}
+            {ZOOM_STEPS.map((s) => <option key={s} value={String(s)}>{Math.round(s * 100)}%</option>)}
+          </select>
+          <IconButton icon="plus" label="Zoom in" shortcut="Ctrl+=" disabled={!on} onClick={a.zoomIn} />
+        </div>
       </div>
-      <span className="tb-divider tb-wide" />
-      <div className="tb-group">
-        <IconButton icon="minus" label="Zoom out" shortcut="Ctrl+-" disabled={!on} onClick={a.zoomOut} />
-        <select className="zoom-select" aria-label="Zoom" title={`Zoom ${pct}`} value={zoomValue} disabled={!on}
-          onChange={(e) => a.setScale(e.currentTarget.value)}>
-          <option value="custom" hidden>{pct}</option>
-          {Object.entries(PRESET_LABELS).map(([value, label]) => (
-            <option key={value} value={value}>{p.preset === value ? `${label} · ${pct}` : label}</option>
-          ))}
-          {ZOOM_STEPS.map((s) => <option key={s} value={String(s)}>{Math.round(s * 100)}%</option>)}
-        </select>
-        <IconButton icon="plus" label="Zoom in" shortcut="Ctrl+=" disabled={!on} onClick={a.zoomIn} />
-        <IconButton icon="rotate" label="Rotate clockwise" shortcut="R" className="tb-secondary" disabled={!on} onClick={a.rotate} />
-        <IconButton icon="spread" label="Two-page spread" active={p.spread} className="tb-secondary" disabled={!on} onClick={a.toggleSpread} />
+      <div className="tb-zone tb-end">
+        <div className="tb-group tb-secondary">
+          <IconButton icon="rotate" label="Rotate clockwise" shortcut="R" className="tb-secondary" disabled={!on} onClick={a.rotate} />
+          <IconButton icon="spread" label="Two-page spread" active={p.spread} className="tb-secondary" disabled={!on} onClick={a.toggleSpread} />
+        </div>
+        <div className="tb-group">
+          <IconButton icon="search" label="Search" shortcut="Ctrl+F" active={p.searchOpen} disabled={!on} onClick={a.toggleSearch} />
+        </div>
+        <div className="tb-group tb-secondary">
+          <IconButton icon="moon" label="Night reading" shortcut="N" active={p.night} onClick={a.toggleNight} />
+          <IconButton icon={theme.icon} label={`Theme: ${theme.label} (switch to ${theme.next})`} onClick={a.cycleTheme} />
+          <IconButton icon="expand" label={p.fullscreen ? "Exit fullscreen" : "Fullscreen"} shortcut="F11" active={p.fullscreen} onClick={a.toggleFullscreen} />
+          <IconButton icon="print" label="Print" shortcut="Ctrl+P" disabled={!on || p.printing} onClick={a.print} />
+        </div>
+        <Popover label="More" icon="more" role="menu" align="right">
+          {(close) => {
+            const item = (label: string, icon: IconName, fn: () => void, opts: { shortcut?: string; disabled?: boolean; narrow?: boolean; narrower?: boolean } = {}) => (
+              <button type="button" role="menuitem" className={`menu-item${opts.narrow ? " menu-narrow" : ""}${opts.narrower ? " menu-narrower" : ""}`} disabled={opts.disabled}
+                onClick={() => { close(); fn(); }}>
+                <Icon name={icon} size={16} />
+                <span>{label}</span>
+                {opts.shortcut && <kbd>{opts.shortcut}</kbd>}
+              </button>
+            );
+            return (
+              <>
+                {item("Save as…", "save", a.saveAs, { shortcut: "Ctrl+Shift+S", disabled: !on })}
+                {item("Export a copy…", "export", a.exportCopy, { shortcut: "Ctrl+E", disabled: !on })}
+                {item("Print…", "print", a.print, { shortcut: "Ctrl+P", disabled: !on || p.printing, narrow: true })}
+                {/* v1.11: forrige/næste side står i menuen, når knapperne er skjult i et meget smalt vindue. */}
+                {item("Previous page", "chevronLeft", a.previousPage, { shortcut: "PageUp", disabled: !on || p.page <= 1, narrower: true })}
+                {item("Next page", "chevronRight", a.nextPage, { shortcut: "PageDown", disabled: !on || p.page >= p.pageCount, narrower: true })}
+                <div className="menu-sep menu-narrow" role="separator" />
+                {item("Rotate clockwise", "rotate", a.rotate, { shortcut: "R", disabled: !on, narrow: true })}
+                {item(p.spread ? "Single pages" : "Two-page spread", "spread", a.toggleSpread, { disabled: !on, narrow: true })}
+                {item(p.night ? "Turn off night reading" : "Night reading", "moon", a.toggleNight, { shortcut: "N", narrow: true })}
+                {item(`Theme: ${theme.label}`, theme.icon, a.cycleTheme, { narrow: true })}
+                {item(p.fullscreen ? "Exit fullscreen" : "Fullscreen", "expand", a.toggleFullscreen, { shortcut: "F11", narrow: true })}
+                <div className="menu-sep" role="separator" />
+                {item("Font…", "text", a.font)}
+                {item("Document information", "info", a.info, { disabled: !on })}
+                {item("Keyboard shortcuts", "keyboard", a.shortcuts, { shortcut: "?" })}
+                {item("About Bjorstrup-PDF", "file", a.about)}
+              </>
+            );
+          }}
+        </Popover>
       </div>
-      <span className="tb-spacer" />
-      <div className="tb-group">
-        <IconButton icon="search" label="Search" shortcut="Ctrl+F" active={p.searchOpen} disabled={!on} onClick={a.toggleSearch} />
-      </div>
-      <span className="tb-divider tb-secondary" />
-      <div className="tb-group tb-secondary">
-        <IconButton icon="moon" label="Night reading" shortcut="N" active={p.night} onClick={a.toggleNight} />
-        <IconButton icon={theme.icon} label={`Theme: ${theme.label} (switch to ${theme.next})`} onClick={a.cycleTheme} />
-        <IconButton icon="expand" label={p.fullscreen ? "Exit fullscreen" : "Fullscreen"} shortcut="F11" active={p.fullscreen} onClick={a.toggleFullscreen} />
-        <IconButton icon="print" label="Print" shortcut="Ctrl+P" disabled={!on || p.printing} onClick={a.print} />
-      </div>
-      <Popover label="More" icon="more" role="menu" align="right">
-        {(close) => {
-          const item = (label: string, icon: IconName, fn: () => void, opts: { shortcut?: string; disabled?: boolean; narrow?: boolean; narrower?: boolean } = {}) => (
-            <button type="button" role="menuitem" className={`menu-item${opts.narrow ? " menu-narrow" : ""}${opts.narrower ? " menu-narrower" : ""}`} disabled={opts.disabled}
-              onClick={() => { close(); fn(); }}>
-              <Icon name={icon} size={16} />
-              <span>{label}</span>
-              {opts.shortcut && <kbd>{opts.shortcut}</kbd>}
-            </button>
-          );
-          return (
-            <>
-              {item("Save as…", "save", a.saveAs, { shortcut: "Ctrl+Shift+S", disabled: !on })}
-              {item("Export a copy…", "export", a.exportCopy, { shortcut: "Ctrl+E", disabled: !on })}
-              {item("Print…", "print", a.print, { shortcut: "Ctrl+P", disabled: !on || p.printing, narrow: true })}
-              {/* v1.11: forrige/næste side står i menuen, når knapperne er skjult i et meget smalt vindue. */}
-              {item("Previous page", "chevronLeft", a.previousPage, { shortcut: "PageUp", disabled: !on || p.page <= 1, narrower: true })}
-              {item("Next page", "chevronRight", a.nextPage, { shortcut: "PageDown", disabled: !on || p.page >= p.pageCount, narrower: true })}
-              <div className="menu-sep menu-narrow" role="separator" />
-              {item("Rotate clockwise", "rotate", a.rotate, { shortcut: "R", disabled: !on, narrow: true })}
-              {item(p.spread ? "Single pages" : "Two-page spread", "spread", a.toggleSpread, { disabled: !on, narrow: true })}
-              {item(p.night ? "Turn off night reading" : "Night reading", "moon", a.toggleNight, { shortcut: "N", narrow: true })}
-              {item(`Theme: ${theme.label}`, theme.icon, a.cycleTheme, { narrow: true })}
-              {item(p.fullscreen ? "Exit fullscreen" : "Fullscreen", "expand", a.toggleFullscreen, { shortcut: "F11", narrow: true })}
-              <div className="menu-sep" role="separator" />
-              {item("Font…", "text", a.font)}
-              {item("Document information", "info", a.info, { disabled: !on })}
-              {item("Keyboard shortcuts", "keyboard", a.shortcuts, { shortcut: "?" })}
-              {item("About Bjorstrup-PDF", "file", a.about)}
-            </>
-          );
-        }}
-      </Popover>
     </div>
   );
 }

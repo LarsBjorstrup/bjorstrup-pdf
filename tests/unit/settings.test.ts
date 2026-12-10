@@ -202,3 +202,11 @@ describe("uiFontSize i px (v1.11)", () => {
     expect(mergeSettings(defaultSettings(), { theme: "dark" }).uiFontSizeChosen).toBe(false);
   });
 });
+
+describe("v1.12: aktivt valg overlever en tur gennem filen", () => {
+  it("valgt 20 px bliver 20 efter skriv/læs; uvalgt 20 bliver 18", () => {
+    const valgt = sanitizeSettings(JSON.parse(JSON.stringify(mergeSettings(defaultSettings(), { uiFontSize: 20 }))));
+    expect(valgt.uiFontSize).toBe(20);
+    expect(sanitizeSettings(JSON.parse(JSON.stringify({ ...defaultSettings(), uiFontSize: 20, uiFontSizeChosen: false }))).uiFontSize).toBe(18);
+  });
+});

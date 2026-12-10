@@ -51,6 +51,15 @@ async function readPreferences(): Promise<Preferences> {
 
 /** v1.12: skillelinjernes bredder læses før første render, så layoutet ikke hopper. */
 async function readLayout(): Promise<Layout> {
+  try {
+    return await readLayoutPrefs();
+  } catch {
+    // Opus-review v1.12: en IndexedDB-fejl må aldrig give et hvidt vindue; så bruges standardbredderne.
+    return { sidebarWidth: sanitizeStoredWidth(null, SIDEBAR_SPLIT), libraryListWidth: sanitizeStoredWidth(null, LIBRARY_SPLIT), libraryListOpen: true };
+  }
+}
+
+async function readLayoutPrefs(): Promise<Layout> {
   const [sidebarWidth, libraryListWidth, libraryListOpen] = await Promise.all([
     getPref<unknown>("sidebarWidth", null),
     getPref<unknown>("libraryListWidth", null),
