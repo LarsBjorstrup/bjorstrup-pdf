@@ -2,8 +2,8 @@
   "name": "bjorstrup-pdf",
   "productName": "Bjorstrup-PDF",
   "version": "1.0.12",
-  "description": "Bjorstrup-PDF \u2013 lightweight local PDF reader and annotator",
-  "author": "Lars Bj\u00f8rstrup",
+  "description": "Bjorstrup-PDF – lightweight local PDF reader and annotator",
+  "author": "Lars Bjørstrup",
   "license": "UNLICENSED",
   "private": true,
   "type": "module",
@@ -26,6 +26,7 @@
     "dist:styrbar-win": "npm run build && electron-builder --config electron-builder.styrbar.yml --win portable zip --x64 --publish never"
   },
   "dependencies": {
+    "@embedpdf/pdfium": "2.15.1",
     "electron-updater": "^6.8.11",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
