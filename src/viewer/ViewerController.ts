@@ -289,6 +289,13 @@ export class ViewerController {
   private findRestartedFor: string | null = null;
   private findWatchTimer = 0;
   private findWatchTries = 0;
+  /** v1.13: indhold ændret via indholdsredigering (ikke i annotationStorage); nulstilles kun af markSaved/close. */
+  private contentDirty = false;
+  private contentVersion = 0;
+  /** v1.13: indholdsversion pr. øjebliksbillede (seq -> contentVersion). */
+  private readonly snapshotContent = new Map<number, number>();
+  /** v1.13: noteværktøjer slået fra, mens sideindhold redigeres. */
+  private annotationEditingOff = false;
   private params: ToolParams = { highlightColor: "#F2D57E", inkColor: "#1F1D1A", inkThickness: 2, textColor: "#1F1D1A", textSize: 14 };
 
   /** `container` must be position:absolute with an inner `div.pdfViewer` (`viewerElement`). */
@@ -561,7 +568,7 @@ export class ViewerController {
   hasUnsavedChanges(): boolean {
     if (!this.doc) return false;
     this.recomputeDirty(this.dirtyCheckModified);
-    return this.state.dirty || this.hasUncommittedText();
+    return this.state.dirty || this.contentDirty || this.hasUncommittedText();
   }
   onDocumentChange(cb: (doc: PDFDocumentProxy | null) => void): () => void {
     return this.events.on("documentchange", (e) => cb(e.doc));
@@ -655,6 +662,9 @@ export class ViewerController {
     this.snapshotHashes.clear();
     this.dirtyCheckQueued = false;
     this.dirtyCheckModified = false;
+    this.contentDirty = false;
+    this.snapshotContent.clear();
+    this.annotationEditingOff = false;
     const doc = this.doc;
     if (!doc) return;
     this.doc = null;
@@ -674,6 +684,124 @@ export class ViewerController {
     this.emitState();
     this.events.emit("findstate", { ...this.findStatus });
     await doc.loadingTask.destroy();
+  }
+
+  // ---- v1.13: indholdsredigering (levering 1) ----
+  /** Kopi af de bytes, pdf.js har indlæst (uden noter, der kun findes i annotationStorage). */
+  async currentBytes(): Promise<Uint8Array> {
+    return new Uint8Array(await this.requireDoc().getData());
+  }
+  /** True, når visningen har noter/formularværdier, som ikke findes i de indlæste bytes (også gemte, ikke genindlæste). */
+  hasPendingAnnotations(): boolean {
+    if (!this.doc) return false;
+    return this.fingerprint() !== "" || this.hasUncommittedText();
+  }
+  /** Indholdet er ændret uden for pdf.js; hasUnsavedChanges() er sand indtil markSaved(). */
+  markContentDirty(): void {
+    if (!this.doc) return;
+    this.contentDirty = true;
+    this.contentVersion++;
+    this.modSeq++;
+    if (!this.state.dirty) this.setState({ dirty: true });
+  }
+  /** false = pdf.js' redigeringstilstand NONE, og noteværktøjer kan ikke vælges. */
+  async setAnnotationEditing(enabled: boolean): Promise<void> {
+    this.annotationEditingOff = !enabled;
+    if (enabled || !this.doc) return;
+    this.unselectEditors();
+    await this.setEditorMode(ET.NONE).catch(() => undefined);
+  }
+  /** Noternes rektangler (PDF-brugerrum, normaliseret til venstre, bund, højre, top). */
+  async getAnnotationRects(pageIndex: number): Promise<Array<[number, number, number, number]>> {
+    const page = await this.requireDoc().getPage(pageIndex + 1);
+    const annots = (await page.getAnnotations()) as Array<{ rect?: number[] }>;
+    const out: Array<[number, number, number, number]> = [];
+    for (const a of annots) {
+      const r = a.rect;
+      if (!r || r.length !== 4 || !r.every(Number.isFinite)) continue;
+      const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = r;
+      out.push([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]);
+    }
+    return out;
+  }
+  /** pageIndex er 0-baseret. */
+  onPageRendered(cb: (pageIndex: number) => void): () => void {
+    const fn = (e: { pageNumber: number }): void => cb(e.pageNumber - 1);
+    this.bus.on("pagerendered", fn);
+    return () => this.bus.off("pagerendered", fn);
+  }
+
+  /**
+   * v1.13: indlæser nye bytes i samme visning (side, zoom, drejning, sidevisning og rulning bevares).
+   * Ugemt-status bevares; søgning genudsendes efter første tegning, så FindController kun får dokumentet
+   * én gang (af PDFViewer). Afgøres, når den aktuelle side er tegnet (højst 10 s).
+   */
+  async reloadBytes(bytes: Uint8Array): Promise<void> {
+    const old = this.requireDoc();
+    const gen = this.generation;
+    const task = pdfjsLib.getDocument({
+      data: bytes.slice(), ...PDF_ASSET_OPTIONS, ...(this.docPassword !== null ? { password: this.docPassword } : {}),
+    });
+    let doc: PDFDocumentProxy;
+    try {
+      doc = await task.promise;
+    } catch (err) {
+      void task.destroy();
+      throw err;
+    }
+    if (gen !== this.generation || this.doc !== old) {
+      void task.destroy();
+      throw new StaleOperationError();
+    }
+    const view = this.getViewState();
+    const query = this.findStatus.query;
+    // Ugemte noter er nu bagt ind i bytes: de tæller fremover som ugemt indhold.
+    if (this.state.dirty && !this.contentDirty) {
+      this.contentDirty = true;
+      this.contentVersion++;
+      this.modSeq++;
+    }
+    const nextGen = ++this.generation;
+    this.earlyTextClick?.clear();
+    this.stampQueue = Promise.resolve();
+    this.stampJobs.clear();
+    this.snapshotHashes.clear();
+    this.dirtyCheckQueued = false;
+    this.dirtyCheckModified = false;
+    this.textCache.clear();
+    window.clearTimeout(this.findWatchTimer);
+    const oldStorage = old.annotationStorage as unknown as ModifiedHooks;
+    oldStorage.onSetModified = null;
+    oldStorage.onResetModified = null;
+    this.doc = doc;
+    this.ui = null;
+    this.mode = ET.NONE;
+    this.initialView = view;
+    this.savedHash = "";
+    this.state = { dirty: this.contentDirty, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
+    const storage = doc.annotationStorage as unknown as ModifiedHooks;
+    storage.onSetModified = () => {
+      this.modSeq++;
+      this.scheduleDirtyCheck(true);
+    };
+    storage.onResetModified = null;
+    this.watchStorage(doc.annotationStorage);
+    const inited = this.waitForEvent<unknown>("pagesinit", () => true, 30_000);
+    const rendered = this.waitForEvent<{ pageNumber: number }>("pagerendered", (e) => e.pageNumber === view.page, 10_000);
+    detach(this.finder);
+    this.viewer.setDocument(doc);
+    this.link.setDocument(doc, null);
+    void old.loadingTask.destroy();
+    this.events.emit("documentchange", { doc });
+    await inited.catch(() => undefined);
+    if (this.doc === doc && nextGen === this.generation) this.savedHash = this.fingerprint() ?? "";
+    this.emitState();
+    await rendered.catch(() => undefined);
+    if (query && this.doc === doc && nextGen === this.generation) {
+      // D-K1: PDFViewer har givet FindController dokumentet; søgningen genudsendes først nu.
+      await yieldToUi();
+      if (this.doc === doc && nextGen === this.generation) this.find(query);
+    }
   }
 
   async destroy(): Promise<void> {
@@ -741,7 +869,10 @@ export class ViewerController {
     }
     await changed;
   }
-  setTool(tool: EditorTool): Promise<void> { return this.setEditorMode(TOOL_MODES[tool]); }
+  setTool(tool: EditorTool): Promise<void> {
+    if (this.annotationEditingOff && tool !== "select") return Promise.resolve();
+    return this.setEditorMode(TOOL_MODES[tool]);
+  }
 
   /** Stores the default and applies it to the selected editor(s) / active tool. */
   setToolParam<K extends keyof ToolParams>(key: K, value: ToolParams[K]): void {
@@ -915,6 +1046,11 @@ export class ViewerController {
     doc.annotationStorage.resetModified(); // genaktiverer onSetModified: senere ændringer tæller modSeq op
     const seq = this.modSeq;
     this.rememberSnapshot(seq, this.fingerprint());
+    this.snapshotContent.set(seq, this.contentVersion);
+    if (this.snapshotContent.size > SNAPSHOT_HASHES_KEPT) {
+      const oldest = this.snapshotContent.keys().next().value;
+      if (oldest !== undefined) this.snapshotContent.delete(oldest);
+    }
     try {
       return { bytes: await doc.saveDocument(), seq };
     } catch (err) {
@@ -933,11 +1069,14 @@ export class ViewerController {
    */
   markSaved(seq: number = this.modSeq): void {
     if (!this.doc) return;
+    // v1.13: indholdsændringer er gemt, når øjebliksbilledet havde den nuværende indholdsversion.
+    const content = this.snapshotContent.get(seq) ?? (seq === this.modSeq ? this.contentVersion : -1);
+    if (content === this.contentVersion) this.contentDirty = false;
     const hash = this.snapshotHashes.has(seq) ? (this.snapshotHashes.get(seq) ?? null) : seq === this.modSeq ? this.fingerprint() : null;
     for (const key of [...this.snapshotHashes.keys()]) if (key < seq) this.snapshotHashes.delete(key);
     if (hash === null) {
       // Uden fingeraftryk: tidligere adfærd (redigeret efter øjebliksbilledet -> stadig ikke gemt).
-      if (seq === this.modSeq) this.setState({ dirty: false });
+      if (seq === this.modSeq) this.setState({ dirty: this.contentDirty });
       return;
     }
     this.savedHash = hash;
@@ -1222,7 +1361,7 @@ export class ViewerController {
       if (modified && !this.state.dirty) this.setState({ dirty: true });
       return;
     }
-    const dirty = hash !== this.savedHash || this.hasUncommittedText();
+    const dirty = hash !== this.savedHash || this.contentDirty || this.hasUncommittedText();
     if (dirty !== this.state.dirty) this.setState({ dirty });
   }
   /** A2: tekst i en fritekst-editor, der endnu ikke er lagt i annotationStorage (commit sker ved blur). */

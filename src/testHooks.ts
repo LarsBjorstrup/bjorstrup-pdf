@@ -5,6 +5,7 @@ import type { RecentEntry } from "./lib/db";
 import { signatureTestRegistry } from "./signature/types";
 import { requiresPassword } from "./viewer/ViewerController";
 import type { ViewerController } from "./viewer/ViewerController";
+import type { EditController } from "./edit/EditController";
 import * as pdfjsLib from "pdfjs-dist";
 
 /** UI state only App knows about. */
@@ -49,6 +50,8 @@ export interface TestHookDeps {
   platform: Platform;
   controller: ViewerController;
   actions: TestAppActions;
+  /** v1.13: vinduets EditController (null før den er oprettet). */
+  edit?: () => EditController | null;
 }
 
 type ExtraHooks = {
@@ -75,10 +78,17 @@ function notReady(name: string): Error {
 }
 
 /** Installs window.__folioTest when running under BJPDF_TEST (unpackaged); returns an uninstaller. */
-export function installTestHooks({ isTest, platform, controller: c, actions }: TestHookDeps): () => void {
+export function installTestHooks({ isTest, platform, controller: c, actions, edit: getEdit }: TestHookDeps): () => void {
   if (!isTest) return () => undefined;
 
+  const needEdit = (): EditController => {
+    const ec = getEdit?.();
+    if (!ec) throw new Error("The edit controller is not ready");
+    return ec;
+  };
+
   const write = async (path: string, mode: "export" | "saveAs"): Promise<TestWriteOutcome> => {
+    await getEdit?.()?.waitIdle();
     const { bytes, seq } = await c.saveSnapshot();
     const result = await platform.writeTo(path, bytes, mode);
     if (result.ok && mode === "saveAs") {
@@ -203,6 +213,15 @@ export function installTestHooks({ isTest, platform, controller: c, actions }: T
     getUiFontSize: () => actions.getUiState().uiFontSize,
     setUiFontSize: (size) => actions.setUiFontSize(size),
     renderedPageCount: () => c.renderedPageCount(),
+    edit: {
+      enter: () => needEdit().enter(),
+      exit: () => needEdit().exit(),
+      state: () => needEdit().state(),
+      listObjects: (page1) => needEdit().listObjects(page1),
+      selectAt: (page1, x, y) => needEdit().selectAt(page1, x, y),
+      moveSelected: (dx, dy) => needEdit().moveSelected(dx, dy),
+      waitIdle: () => needEdit().waitIdle(),
+    },
   };
 
   window.__folioTest = hooks;

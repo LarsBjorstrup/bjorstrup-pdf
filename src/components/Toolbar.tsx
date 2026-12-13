@@ -56,6 +56,9 @@ export interface ToolbarProps {
   fullscreen: boolean;
   printing: boolean;
   actions: ToolbarActions;
+  /** v1.13: sideindhold redigeres (noteværktøjerne er slået fra). */
+  editActive: boolean;
+  onToggleEdit(): void;
 }
 
 const PEN_COLORS = [
@@ -155,6 +158,8 @@ export function Toolbar(p: ToolbarProps) {
           <IconButton icon="spread" label="Two-page spread" active={p.spread} className="tb-secondary" disabled={!on} onClick={a.toggleSpread} />
         </div>
         <div className="tb-group">
+          <IconButton icon="edit-content" label={p.editActive ? "Done" : "Edit"} showLabel shortcut="E" title="Edit page content (E)"
+            active={p.editActive} disabled={!on} onClick={p.onToggleEdit} />
           <IconButton icon="search" label="Search" shortcut="Ctrl+F" active={p.searchOpen} disabled={!on} onClick={a.toggleSearch} />
         </div>
         <div className="tb-group tb-secondary">
@@ -208,7 +213,8 @@ export function Toolbar(p: ToolbarProps) {
  */
 export function ToolPill(p: ToolbarProps) {
   const a = p.actions;
-  const on = p.enabled;
+  // v1.13: noteværktøjer og fortryd/gentag er slået fra, mens sideindhold redigeres.
+  const on = p.enabled && !p.editActive;
   // v1.12 (E-v1.11): pillens faktiske højde (også over flere rækker) udgives som --pill-h på <html>,
   // så beskeder, popovers og luften under sidste side aldrig regner med én række.
   const pillRef = useRef<HTMLDivElement>(null);

@@ -241,6 +241,20 @@ export interface TestWriteOutcome {
   outputProtected: boolean | null;
 }
 
+/** v1.13: objekt på en side (svarer til ObjInfo i src/edit/protocol.ts). */
+export interface FolioEditTestObj { id: string; page: number; z: number; type: string; bounds: [number, number, number, number]; editable: boolean }
+export interface FolioEditTestState { active: boolean; busy: boolean; selectedId: string | null; reloadMs: number[]; reloadCount: number; lastError: string | null }
+/** v1.13: indholdsredigering; delegerer til vinduets EditController. */
+export interface FolioEditTestHooks {
+  enter(): Promise<{ ok: boolean; refused?: string }>;
+  exit(): Promise<void>;
+  state(): FolioEditTestState;
+  listObjects(page1: number): Promise<FolioEditTestObj[]>;
+  selectAt(page1: number, x: number, y: number): Promise<string | null>;
+  moveSelected(dx: number, dy: number): Promise<void>;
+  waitIdle(): Promise<void>;
+}
+
 /** window.__folioTest – only present when BJPDF_TEST=1 in an unpackaged build. */
 export interface FolioTestHooks {
   getState(): FolioTestState;
@@ -276,6 +290,7 @@ export interface FolioTestHooks {
   addStampRaw(pageIndex: number, rect: number[], dataUrl: string): Promise<void>;
   /** Sætter visningens rotation (0/90/180/270). */
   setViewRotation(deg: number): void;
+  edit: FolioEditTestHooks;
 }
 
 declare global {

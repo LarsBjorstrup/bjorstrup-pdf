@@ -34,6 +34,11 @@ import { printDocument } from "./print/printDocument";
 import { PRODUCT_NAME, type CloseReason, type SaveResult, type ThemePreference, type ToolName, type UiFont, type UiFontSize } from "./shared/api";
 import type { SignatureHost } from "./signature/types";
 import { installTestHooks } from "./testHooks";
+import { EditController } from "./edit/EditController";
+import type { EditState } from "./edit/EditController";
+import { createEditHost } from "./edit/host";
+import "./edit/edit.css";
+import "./components/editStatus.css";
 import { PasswordCancelledError, ViewerController, isAbortError, requiresPassword } from "./viewer/ViewerController";
 import type { EditorState, PasswordReason, ToolParams, ViewState } from "./viewer/ViewerController";
 
@@ -133,6 +138,11 @@ export default function App({
   const sessionTimer = useRef(0);
   const updateNotified = useRef(false);
   const { toasts, notify, dismiss, lastToast } = useToasts();
+  // v1.13: én EditController pr. vindue (indholdsredigering).
+  const editRef = useRef<EditController | null>(null);
+  const [edit, setEdit] = useState<EditState | null>(null);
+  const [editStatus, setEditStatus] = useState<string | null>(null);
+  const editActive = edit?.active ?? false;
 
   const docOpen = view === "document";
   const chrome = docOpen || (view === "loading" && !booting);
@@ -210,6 +220,26 @@ export default function App({
       void c.destroy();
     };
   }, [scheduleSession]);
+
+  const editToast = useStableCallback((m: string, kind?: "info" | "error") => notify(m, kind ?? "info"));
+  useEffect(() => {
+    if (!controller) return undefined;
+    const ec = new EditController(createEditHost(controller, {
+      password: () => controller.password ?? undefined,
+      toast: editToast,
+      setStatus: setEditStatus,
+      onDirty: () => setEditor(controller.editorState),
+    }));
+    editRef.current = ec;
+    const off = ec.onChange(() => setEdit(ec.state()));
+    return () => {
+      off();
+      if (editRef.current === ec) editRef.current = null;
+      ec.dispose();
+      setEdit(null);
+      setEditStatus(null);
+    };
+  }, [controller, editToast]);
 
   useEffect(() => platform.setDirty(editor.dirty), [platform, editor.dirty]);
   useEffect(() => controller?.setNightReading(night), [controller, night]);
@@ -296,6 +326,7 @@ export default function App({
     setSignatureOpen(false);
     setSearchOpen(false);
     try {
+      await editRef.current?.closeDocument().catch(() => undefined);
       await c.open(loaded.bytes, { signal: ac.signal, initialView: fromFirstPage(initial), requestPassword: (r) => askPassword(r, loaded.name, seq) });
     } catch (err) {
       dropPasswordPrompt(seq);
@@ -380,6 +411,7 @@ export default function App({
     setSearchOpen(false);
     // Remember where the reader was, but never reopen automatically after returning to the library.
     await flushSession(false);
+    await editRef.current?.closeDocument().catch(() => undefined);
     await ctrlRef.current?.close();
     setFileMeta(null);
     setView("library");
@@ -646,9 +678,11 @@ export default function App({
     writeQueue.current = run;
     return run;
   });
-  const saveAs = useStableCallback(() => enqueueWrite(() => saveAsInner()));
-  const save = useStableCallback(() => enqueueWrite(() => saveInner()));
-  const exportCopy = useStableCallback(() => enqueueWrite(() => exportCopyInner()));
+  // v1.13: ventende indholdsændringer gøres færdige, før der gemmes, eksporteres eller udskrives.
+  const editIdle = (): Promise<void> => editRef.current?.waitIdle().catch(() => undefined) ?? Promise.resolve();
+  const saveAs = useStableCallback(() => enqueueWrite(async () => { await editIdle(); return saveAsInner(); }));
+  const save = useStableCallback(() => enqueueWrite(async () => { await editIdle(); return saveInner(); }));
+  const exportCopy = useStableCallback(() => enqueueWrite(async () => { await editIdle(); return exportCopyInner(); }));
 
   // ---- unsaved-changes dialog (close, restart-to-update, switching documents) ----
   const resolvePending = useStableCallback(async (choice: "save" | "discard" | "cancel") => {
@@ -683,7 +717,7 @@ export default function App({
     printAbort.current = ac;
     setPrinting({ done: 0, total: doc.numPages });
     try {
-      await printDocument({ saveDocument: () => c.saveBytes() }, { password: c.password, signal: ac.signal, onProgress: (done, total) => setPrinting({ done, total }) });
+      await printDocument({ saveDocument: async () => { await editIdle(); return c.saveBytes(); } }, { password: c.password, signal: ac.signal, onProgress: (done, total) => setPrinting({ done, total }) });
     } catch (err) {
       if (!isAbortError(err)) notify("The document could not be prepared for printing.", "error");
     } finally {
@@ -738,11 +772,23 @@ export default function App({
   const selectTool = useStableCallback((name: ToolName) => {
     const c = ctrlRef.current;
     if (!c?.pdfDocument) return;
+    if (editRef.current?.state().active && name !== "select") return; // v1.13: noteværktøjer er slået fra under redigering
     if (name === "signature") {
       setSignatureOpen(true);
       return;
     }
     c.setTool(name).catch(() => notify("That tool is not available right now.", "error"));
+  });
+  const toggleEdit = useStableCallback(async () => {
+    const ec = editRef.current;
+    if (!ec || !ctrlRef.current?.pdfDocument) return;
+    if (ec.state().active) {
+      await ec.exit();
+      return;
+    }
+    setSignatureOpen(false);
+    const r = await ec.enter();
+    if (!r.ok && r.refused && lastToast.current !== r.refused) notify(r.refused, "error");
   });
   const setToolParam = useStableCallback(<K extends keyof ToolParams>(key: K, value: ToolParams[K]) => {
     const c = ctrlRef.current;
@@ -850,6 +896,7 @@ export default function App({
       sidebar: toggleSidebar,
       rotate: actions.rotate,
       shortcuts: actions.shortcuts,
+      toggleEdit: () => void toggleEdit(),
       firstPage: () => controller?.goToPage(1),
       lastPage: () => controller?.goToPage(controller.pagesCount),
       nextPage: actions.nextPage,
@@ -886,6 +933,7 @@ export default function App({
       isTest: platform.isTest,
       platform,
       controller,
+      edit: () => editRef.current,
       actions: {
         getUiState: () => {
           const s = uiState.current;
@@ -919,13 +967,19 @@ export default function App({
   const toolbarProps = (toolParams: ToolParams) => ({
     enabled: docOpen, page, pageCount, scale, preset, spread, sidebarOpen, searchOpen, tool: activeTool, params: toolParams,
     canUndo: editor.canUndo, canRedo: editor.canRedo, dirty: editor.dirty, night, theme: themePref, fullscreen,
-    printing: printing !== null, actions,
+    printing: printing !== null, actions, editActive, onToggleEdit: () => void toggleEdit(),
   });
 
   return (
     <div className={`app${night ? " night" : ""}${fullscreen ? " is-fullscreen" : ""}`}>
       {!fullscreen && <TitleBar title={file?.name ?? (view === "loading" ? loadingName : null)} dirty={editor.dirty} />}
       {chrome && params && <Toolbar {...toolbarProps(params)} />}
+      {docOpen && editActive && (
+        <div className="bjpdf-edit-status" role="status" aria-live="polite">
+          <span>{editStatus ?? "Editing page content. Click an object to select it, then drag it to move it. Choose Done (E) to finish."}</span>
+          {edit?.busy && <span className="bjpdf-edit-status-busy">Applying…</span>}
+        </div>
+      )}
       <main className="workspace" style={workspaceStyle}>
         {chrome && sidebarOpen && !fullscreen && controller && (
           <Sidebar controller={controller} docId={docId} pageCount={docOpen ? pageCount : 0} currentPage={page} rotation={rotation} onSelect={goToPage} />

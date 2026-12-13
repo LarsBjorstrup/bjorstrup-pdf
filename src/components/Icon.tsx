@@ -33,6 +33,7 @@ const PATHS = {
   library: "M4 4h5v16H4zM11 4h4v16h-4zM17.5 5l3 .8-3.5 14.2-3-.8",
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
   check: "M5 12l5 5 9-10",
+  "edit-content": "M4 20l1-4L15.5 5.5l3 3L8 19zM13.5 7.5l3 3M13 20h7",
 } as const;
 
 export type IconName = keyof typeof PATHS;

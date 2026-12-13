@@ -1,0 +1,40 @@
+import type { ViewerController } from "../viewer/ViewerController";
+import type { EditHost, PageViewLike } from "./EditController";
+import type { Bounds } from "./protocol";
+
+export interface EditHostOptions {
+  password(): string | undefined;
+  toast(m: string, kind?: "info" | "error"): void;
+  setStatus(m: string | null): void;
+  onDirty(): void;
+}
+
+/** pdf.js RenderingStates.FINISHED */
+const RENDERING_FINISHED = 3;
+
+/** Binds the content editor to the pdf.js viewer of this window. */
+export function createEditHost(viewer: ViewerController, opts: EditHostOptions): EditHost {
+  return {
+    // Noter, der kun findes i pdf.js (også gemte, men ikke genindlæste), bages ind, ellers bruges de indlæste bytes.
+    getBaselineBytes: () => (viewer.hasPendingAnnotations() ? viewer.saveBytes() : viewer.currentBytes()),
+    password: () => opts.password(),
+    pageCount: () => viewer.pagesCount,
+    getPageView: (pageIndex: number): PageViewLike | null => {
+      const v = viewer.getPageView(pageIndex);
+      if (!v || v.renderingState !== RENDERING_FINISHED) return null;
+      return { div: v.div, viewport: v.viewport };
+    },
+    reload: (bytes: Uint8Array) => viewer.reloadBytes(bytes),
+    setAnnotationEditing: (enabled: boolean) => {
+      void viewer.setAnnotationEditing(enabled);
+    },
+    getAnnotationRects: (pageIndex: number): Promise<Bounds[]> => viewer.getAnnotationRects(pageIndex),
+    onPageRendered: (cb: (pageIndex: number) => void) => viewer.onPageRendered(cb),
+    markContentDirty: () => {
+      viewer.markContentDirty();
+      opts.onDirty();
+    },
+    toast: (message: string, kind?: "info" | "error") => opts.toast(message, kind),
+    setStatus: (message: string | null) => opts.setStatus(message),
+  };
+}

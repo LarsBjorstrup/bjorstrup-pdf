@@ -26,6 +26,8 @@ export interface ShortcutHandlers {
   lastPage(): void;
   nextPage(): void;
   previousPage(): void;
+  /** v1.13: Edit/Done (sideindhold). */
+  toggleEdit(): void;
   /** Returns true when Escape did something (close search, leave fullscreen). */
   escape(): boolean;
 }
@@ -99,6 +101,7 @@ export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean): void
       if (tool && !e.shiftKey) return run(() => h.tool(tool));
       switch (key) {
         case "?": return run(h.shortcuts, false);
+        case "e": return run(h.toggleEdit);
         case "n": return run(h.night, false);
         case "r": return run(h.rotate);
         case "Home": return run(h.firstPage);
