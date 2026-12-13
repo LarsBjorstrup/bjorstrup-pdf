@@ -1,0 +1,10 @@
+node_modules/
+.venv/
+ud/
+log/
+billeder/
+korpus/*.pdf
+korpus/*.jpg
+korpus/*.png
+korpus/*.html
+korpus/test-cert/

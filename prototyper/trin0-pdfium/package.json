@@ -1,0 +1,12 @@
+{
+  "name": "bjorstrup-pdf-trin0-pdfium-prototype",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "dependencies": {
+    "@embedpdf/pdfium": "2.15.1",
+    "@pdf-lib/fontkit": "^1.1.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "6.5.438"
+  }
+}
