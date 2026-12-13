@@ -1,0 +1,62 @@
+/* Page content editing (v1.13, delivery 1): overlay per page above text and annotation layers. */
+.bjpdf-edit-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: auto;
+  cursor: default;
+  touch-action: none;
+  user-select: none;
+}
+.bjpdf-edit-layer.is-over-selection {
+  cursor: move;
+}
+.bjpdf-edit-layer.is-dragging {
+  cursor: grabbing;
+}
+.bjpdf-edit-layer [hidden] {
+  display: none !important;
+}
+.bjpdf-edit-hover,
+.bjpdf-edit-sel {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.bjpdf-edit-hover {
+  outline: 1px solid var(--accent);
+}
+.bjpdf-edit-hover::after {
+  content: attr(data-label);
+  position: absolute;
+  left: -1px;
+  bottom: 100%;
+  padding: 0 0.25rem;
+  font: 0.625rem/1.5 var(--mono);
+  color: var(--accent-text);
+  background: var(--accent);
+  border-radius: 0.125rem 0.125rem 0 0;
+  white-space: nowrap;
+}
+.bjpdf-edit-sel {
+  outline: 2px solid var(--accent);
+}
+.bjpdf-edit-sel.is-ghost {
+  outline-style: dashed;
+  background: var(--accent-soft);
+}
+.bjpdf-edit-handle {
+  position: absolute;
+  width: 0.5rem;
+  height: 0.5rem;
+  box-sizing: border-box;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+}
+.bjpdf-edit-sel.is-ghost .bjpdf-edit-handle {
+  display: none;
+}
+.bjpdf-edit-handle-nw { left: -0.25rem; top: -0.25rem; }
+.bjpdf-edit-handle-ne { right: -0.25rem; top: -0.25rem; }
+.bjpdf-edit-handle-sw { left: -0.25rem; bottom: -0.25rem; }
+.bjpdf-edit-handle-se { right: -0.25rem; bottom: -0.25rem; }

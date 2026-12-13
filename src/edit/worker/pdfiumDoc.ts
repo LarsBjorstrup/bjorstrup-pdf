@@ -1,0 +1,294 @@
+import { EditWorkerError, type ApplyResult, type Bounds, type ObjInfo, type ObjType, type ProbeResult } from "../protocol";
+
+/** Subset of the @embedpdf/pdfium wrapped module used by the editor. */
+export interface PdfiumModule {
+  pdfium: {
+    HEAPU8?: Uint8Array;
+    wasmMemory?: WebAssembly.Memory;
+    wasmExports: { malloc(size: number): number; free(ptr: number): void; memory?: WebAssembly.Memory };
+  };
+  PDFiumExt_Init(): void;
+  FPDF_GetLastError(): number;
+  FPDF_LoadMemDocument(ptr: number, size: number, password: string): number;
+  FPDF_CloseDocument(doc: number): void;
+  FPDF_GetPageCount(doc: number): number;
+  FPDF_GetSignatureCount(doc: number): number;
+  EPDF_IsEncrypted(doc: number): number | boolean;
+  FPDF_GetSecurityHandlerRevision(doc: number): number;
+  FPDF_GetDocUserPermissions(doc: number): number;
+  EPDF_IsOwnerUnlocked(doc: number): number | boolean;
+  FPDFCatalog_IsTagged(doc: number): number | boolean;
+  FPDF_GetFormType(doc: number): number;
+  FPDF_LoadPage(doc: number, index: number): number;
+  FPDF_ClosePage(page: number): void;
+  FPDFPage_CountObjects(page: number): number;
+  FPDFPage_GetObject(page: number, index: number): number;
+  FPDFPageObj_GetType(obj: number): number;
+  FPDFPageObj_GetBounds(obj: number, left: number, bottom: number, right: number, top: number): number;
+  FPDFPageObj_Transform(obj: number, a: number, b: number, c: number, d: number, e: number, f: number): void;
+  FPDFPage_GenerateContent(page: number): number;
+  PDFiumExt_OpenFileWriter(): number;
+  FPDF_SaveAsCopy(doc: number, writer: number, flags: number): number;
+  PDFiumExt_GetFileWriterSize(writer: number): number;
+  PDFiumExt_GetFileWriterData(writer: number, buf: number, size: number): number | undefined;
+  PDFiumExt_CloseFileWriter(writer: number): void;
+}
+
+interface Session {
+  doc: number;
+  buf: number;
+  pages: Map<number, number>;
+  ids: Map<number, string>; // object handle -> id
+  objs: Map<string, { page: number; handle: number }>;
+  serial: number;
+}
+
+const FPDF_INCREMENTAL = 1;
+
+function objType(code: number): ObjType {
+  switch (code) {
+    case 1:
+      return "text";
+    case 2:
+      return "path";
+    case 3:
+      return "image";
+    case 4:
+      return "shading";
+    case 5:
+      return "form";
+    default:
+      return "unknown";
+  }
+}
+
+function loadError(code: number): EditWorkerError {
+  switch (code) {
+    case 4:
+      return new EditWorkerError("password", "The document requires a password, or the password is incorrect.");
+    case 2:
+    case 3:
+      return new EditWorkerError("format", `The document could not be parsed (PDFium error ${code}).`);
+    case 5:
+      return new EditWorkerError("security", "The document uses an unsupported security handler.");
+    default:
+      return new EditWorkerError("internal", `The document could not be opened (PDFium error ${code}).`);
+  }
+}
+
+const near = (a: number, b: number): boolean => Math.abs(a - b) <= 0.01 + 1e-5 * Math.abs(b);
+
+export class PdfiumEngine {
+  private readonly m: PdfiumModule;
+  private readonly sessions = new Map<string, Session>();
+  private sessionSerial = 0;
+
+  constructor(m: PdfiumModule) {
+    this.m = m;
+    m.PDFiumExt_Init();
+  }
+
+  probe(bytes: Uint8Array, password?: string): ProbeResult {
+    const m = this.m;
+    const { doc, buf } = this.load(bytes, password);
+    try {
+      return {
+        pages: m.FPDF_GetPageCount(doc),
+        signatures: m.FPDF_GetSignatureCount(doc),
+        encrypted: !!m.EPDF_IsEncrypted(doc),
+        secRev: m.FPDF_GetSecurityHandlerRevision(doc),
+        userPerm: m.FPDF_GetDocUserPermissions(doc) >>> 0,
+        ownerUnlocked: !!m.EPDF_IsOwnerUnlocked(doc),
+        tagged: !!m.FPDFCatalog_IsTagged(doc),
+        formType: m.FPDF_GetFormType(doc),
+      };
+    } finally {
+      m.FPDF_CloseDocument(doc);
+      this.free(buf);
+    }
+  }
+
+  open(bytes: Uint8Array, password?: string): string {
+    const { doc, buf } = this.load(bytes, password);
+    const id = `s${++this.sessionSerial}`;
+    this.sessions.set(id, { doc, buf, pages: new Map(), ids: new Map(), objs: new Map(), serial: 0 });
+    return id;
+  }
+
+  listPage(sessionId: string, page: number): ObjInfo[] {
+    const s = this.session(sessionId);
+    const pg = this.page(s, page);
+    const n = this.m.FPDFPage_CountObjects(pg);
+    if (n < 0) throw this.fail("internal", "FPDFPage_CountObjects failed");
+    const out: ObjInfo[] = [];
+    for (let z = 0; z < n; z++) {
+      const h = this.m.FPDFPage_GetObject(pg, z);
+      if (h) out.push(this.describe(s, page, h, z));
+    }
+    return out;
+  }
+
+  translate(sessionId: string, id: string, dx: number, dy: number): ApplyResult {
+    const m = this.m;
+    const s = this.session(sessionId);
+    const ref = s.objs.get(id);
+    if (!ref) throw new EditWorkerError("internal", `Unknown object ${id}`);
+    const pg = this.page(s, ref.page);
+    const z = this.indexOf(pg, ref.handle);
+    if (z < 0) throw new EditWorkerError("internal", `Object ${id} is no longer on page ${ref.page + 1}`);
+    const before = this.bounds(ref.handle);
+    // FPDFPageObj_Transform returns void; verify the move through the object bounds instead.
+    m.FPDFPageObj_Transform(ref.handle, 1, 0, 0, 1, dx, dy);
+    const after = this.bounds(ref.handle);
+    if (before && (!after || !near(after[0], before[0] + dx) || !near(after[1], before[1] + dy))) {
+      m.FPDFPageObj_Transform(ref.handle, 1, 0, 0, 1, -dx, -dy);
+      throw this.fail("internal", "FPDFPageObj_Transform did not move the object");
+    }
+    if (!m.FPDFPage_GenerateContent(pg)) {
+      m.FPDFPageObj_Transform(ref.handle, 1, 0, 0, 1, -dx, -dy);
+      throw this.fail("internal", "FPDFPage_GenerateContent failed");
+    }
+    return { changed: [this.describe(s, ref.page, ref.handle, z)] };
+  }
+
+  save(sessionId: string): ArrayBuffer {
+    const m = this.m;
+    const s = this.session(sessionId);
+    const w = m.PDFiumExt_OpenFileWriter();
+    if (!w) throw this.fail("internal", "PDFiumExt_OpenFileWriter failed");
+    try {
+      if (!m.FPDF_SaveAsCopy(s.doc, w, FPDF_INCREMENTAL)) throw this.fail("internal", "FPDF_SaveAsCopy failed");
+      const size = m.PDFiumExt_GetFileWriterSize(w);
+      if (!(size > 0)) throw this.fail("internal", "FPDF_SaveAsCopy produced an empty file");
+      const ptr = this.malloc(size);
+      try {
+        const copied = m.PDFiumExt_GetFileWriterData(w, ptr, size);
+        const len = typeof copied === "number" && copied > 0 ? copied : size;
+        if (len > size) throw new EditWorkerError("internal", "PDFiumExt_GetFileWriterData returned too many bytes");
+        const out = new ArrayBuffer(len);
+        const view = new Uint8Array(out);
+        view.set(this.heap().subarray(ptr, ptr + len));
+        if (!hasPdfHeader(view)) throw new EditWorkerError("internal", "Saved data is not a PDF");
+        return out;
+      } finally {
+        this.free(ptr);
+      }
+    } finally {
+      m.PDFiumExt_CloseFileWriter(w);
+    }
+  }
+
+  close(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    this.sessions.delete(sessionId);
+    for (const pg of s.pages.values()) this.m.FPDF_ClosePage(pg);
+    s.pages.clear();
+    this.m.FPDF_CloseDocument(s.doc);
+    this.free(s.buf);
+  }
+
+  private load(bytes: Uint8Array, password?: string): { doc: number; buf: number } {
+    const buf = this.malloc(bytes.length);
+    this.heap().set(bytes, buf);
+    const doc = this.m.FPDF_LoadMemDocument(buf, bytes.length, password ?? "");
+    if (!doc) {
+      const code = this.m.FPDF_GetLastError();
+      this.free(buf);
+      throw loadError(code);
+    }
+    return { doc, buf };
+  }
+
+  private session(id: string): Session {
+    const s = this.sessions.get(id);
+    if (!s) throw new EditWorkerError("internal", `Unknown edit session ${id}`);
+    return s;
+  }
+
+  private page(s: Session, index: number): number {
+    const cached = s.pages.get(index);
+    if (cached) return cached;
+    const count = this.m.FPDF_GetPageCount(s.doc);
+    if (!Number.isInteger(index) || index < 0 || index >= count) {
+      throw new EditWorkerError("internal", `Page index ${index} is out of range (0..${count - 1})`);
+    }
+    const pg = this.m.FPDF_LoadPage(s.doc, index);
+    if (!pg) throw this.fail("internal", `FPDF_LoadPage(${index}) failed`);
+    s.pages.set(index, pg);
+    return pg;
+  }
+
+  private indexOf(pg: number, handle: number): number {
+    const n = this.m.FPDFPage_CountObjects(pg);
+    for (let i = 0; i < n; i++) if (this.m.FPDFPage_GetObject(pg, i) === handle) return i;
+    return -1;
+  }
+
+  private describe(s: Session, page: number, h: number, z: number): ObjInfo {
+    const type = objType(this.m.FPDFPageObj_GetType(h));
+    const bounds = this.bounds(h);
+    return {
+      id: this.idFor(s, page, h),
+      page,
+      z,
+      type,
+      bounds: bounds ?? [0, 0, 0, 0],
+      editable: bounds !== null && type !== "shading" && type !== "unknown",
+    };
+  }
+
+  private idFor(s: Session, page: number, h: number): string {
+    let id = s.ids.get(h);
+    if (id === undefined) {
+      id = `p${page}-o${++s.serial}`;
+      s.ids.set(h, id);
+      s.objs.set(id, { page, handle: h });
+    }
+    return id;
+  }
+
+  private bounds(h: number): Bounds | null {
+    const b = this.malloc(16);
+    try {
+      if (!this.m.FPDFPageObj_GetBounds(h, b, b + 4, b + 8, b + 12)) return null;
+      const dv = new DataView(this.heap().buffer);
+      return [dv.getFloat32(b, true), dv.getFloat32(b + 4, true), dv.getFloat32(b + 8, true), dv.getFloat32(b + 12, true)];
+    } finally {
+      this.free(b);
+    }
+  }
+
+  private fail(code: string, message: string): EditWorkerError {
+    return new EditWorkerError(code, `${message} (PDFium error ${this.m.FPDF_GetLastError()})`);
+  }
+
+  // Always take a fresh view: memory growth replaces the underlying buffer.
+  private heap(): Uint8Array {
+    const p = this.m.pdfium;
+    if (p.HEAPU8 && p.HEAPU8.byteLength > 0) return p.HEAPU8;
+    const mem = p.wasmMemory ?? p.wasmExports.memory;
+    if (mem) return new Uint8Array(mem.buffer);
+    throw new EditWorkerError("internal", "PDFium heap is not accessible");
+  }
+
+  private malloc(size: number): number {
+    const ptr = this.m.pdfium.wasmExports.malloc(Math.max(1, size));
+    if (!ptr) throw new EditWorkerError("internal", `Out of memory allocating ${size} bytes`);
+    return ptr;
+  }
+
+  private free(ptr: number): void {
+    if (ptr) this.m.pdfium.wasmExports.free(ptr);
+  }
+}
+
+function hasPdfHeader(bytes: Uint8Array): boolean {
+  const end = Math.min(bytes.length - 5, 1024);
+  for (let i = 0; i <= end; i++) {
+    if (bytes[i] === 0x25 && bytes[i + 1] === 0x50 && bytes[i + 2] === 0x44 && bytes[i + 3] === 0x46 && bytes[i + 4] === 0x2d) {
+      return true;
+    }
+  }
+  return false;
+}
