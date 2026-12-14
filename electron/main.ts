@@ -1,7 +1,7 @@
 // Bjorstrup-PDF Electron main process: lifecycle, window, protocol, security and IPC wiring.
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, session, shell } from "electron";
 import type { IpcMainEvent, IpcMainInvokeEvent, OpenDialogOptions, SaveDialogOptions, Session, WebContents } from "electron";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { APP_ORIGIN, IPC } from "../src/shared/api";
 import type { AppInfo, CloseReason, PathResult, ReadFileResult, SaveResult, Settings, ThemePreference, TitleBarTheme } from "../src/shared/api";
@@ -14,6 +14,7 @@ import { SettingsStore } from "./settings";
 import { sanitizeSettingsPatch } from "./settingsCore";
 import { FUSE_ENABLE_NODE_CLI_INSPECT, fuseEnabled, readFuseWireFromFile } from "./fuseCore";
 import { initStartLog, startLog, startLogError } from "./startLog";
+import { GROK_ROOT, MOVED_PATHS, testDataPaths, testDataRoot } from "./testDataCore";
 import { allowTestHooks, debugEnvNames, debugSwitchNames, hasDebugSwitch, isCompiledTestBuild, testSavePath } from "./testModeCore";
 import { UpdaterService } from "./updater";
 import {
@@ -38,6 +39,20 @@ const userDataOverride = allowTestHooks(app.isPackaged, process.env) ? process.e
 if (userDataOverride) {
   // Testoverstyringen vinder altid.
   app.setPath("userData", path.resolve(userDataOverride));
+} else if (isCompiledTestBuild() && app.isPackaged && process.platform === "win32") {
+  // v1.13 (Esters startkriterie): testbygningens profil, cache, logs, nedbrudsdumps og midlertidige filer
+  // ligger under D:\GoogleDrev\Grok\ – aldrig på C:. Findes Grok-mappen ikke, starter testbygningen ikke.
+  if (!existsSync(GROK_ROOT)) {
+    dialog.showErrorBox("Bjorstrup-PDF TEST", "The test build only runs when D:\\GoogleDrev\\Grok exists (test data must never be stored on C:).");
+    process.exit(1);
+  }
+  const paths = testDataPaths(testDataRoot(process.env));
+  for (const name of MOVED_PATHS) {
+    mkdirSync(paths[name], { recursive: true });
+    app.setPath(name, paths[name]);
+  }
+  process.env.TEMP = paths.temp;
+  process.env.TMP = paths.temp;
 } else {
   // B5: den portable udgave har sin egen datamappe og deler aldrig data med den installerede.
   // Enkeltinstans-låsen følger userData, så de to udgaver kan køre samtidig (tilsigtet).
