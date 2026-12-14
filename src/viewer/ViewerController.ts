@@ -759,18 +759,35 @@ export class ViewerController {
   private freezeEl: HTMLDivElement | null = null;
   private freezeTimer = 0;
   private freezeOff: (() => void) | null = null;
+  private frozenPages = new Set<number>();
 
   /** Fjerner stillbilledet (idempotent). */
   clearFreeze(): void {
     window.clearTimeout(this.freezeTimer);
     this.freezeOff?.();
     this.freezeOff = null;
-    this.freezeEl?.remove();
+    if (this.freezeEl) {
+      // Frigiv lærredernes hukommelse med det samme (som pdf.js selv gør).
+      for (const cv of Array.from(this.freezeEl.querySelectorAll("canvas"))) {
+        cv.width = 0;
+        cv.height = 0;
+      }
+      this.freezeEl.remove();
+    }
     this.freezeEl = null;
+    this.frozenPages = new Set();
   }
 
+  /**
+   * Lægger stillbilledet. Findes det allerede (hurtige redigeringer, flere genindlæsninger i træk), genbruges det: de nye
+   * sider er endnu ikke tegnet og må ikke fotograferes (review M1). Kun lærredet kopieres; HTML-lag (formularfelter,
+   * åbne tekstbokse) forsvinder kortvarigt (review L3, kendt og acceptabelt).
+   */
   private freezePages(): void {
-    this.clearFreeze();
+    if (this.freezeEl) {
+      this.armFreeze(this.freezeEl, new Set(this.frozenPages));
+      return;
+    }
     const c = this.containerEl;
     const cRect = c.getBoundingClientRect();
     const layer = document.createElement("div");
@@ -794,9 +811,15 @@ export class ViewerController {
       } catch {
         continue;
       }
-      if (c.classList.contains("folio-night")) copy.style.filter = "invert(0.92) hue-rotate(180deg)";
-      copy.style.cssText += "position:absolute;background:#fff;box-shadow:none;" +
-        "left:" + (cr.left - cRect.left + c.scrollLeft) + "px;top:" + (cr.top - cRect.top + c.scrollTop) + "px;" +
+      // Samme filter som det, siden faktisk har (fx nattelæsning) – samlet fra lærredet op til containeren (review M4).
+      const filters: string[] = [];
+      for (let el: HTMLElement | null = canvas; el && el !== c; el = el.parentElement) {
+        const f = getComputedStyle(el).filter;
+        if (f && f !== "none") filters.unshift(f);
+      }
+      copy.style.cssText = "position:absolute;background:#fff;box-shadow:none;" +
+        (filters.length ? "filter:" + filters.join(" ") + ";" : "") +
+        "left:" + (cr.left - cRect.left - c.clientLeft + c.scrollLeft) + "px;top:" + (cr.top - cRect.top - c.clientTop + c.scrollTop) + "px;" +
         "width:" + cr.width + "px;height:" + cr.height + "px;";
       layer.appendChild(copy);
       waiting.add(Number(page.dataset.pageNumber));
@@ -804,19 +827,45 @@ export class ViewerController {
     if (waiting.size === 0) return;
     c.appendChild(layer);
     this.freezeEl = layer;
-    const fn = (e: { pageNumber: number }): void => {
-      waiting.delete(e.pageNumber);
-      if (waiting.size > 0) return;
+    this.frozenPages = new Set(waiting);
+    this.armFreeze(layer, waiting);
+  }
+
+  private armFreeze(layer: HTMLDivElement, waiting: Set<number>): void {
+    window.clearTimeout(this.freezeTimer);
+    this.freezeOff?.();
+    const c = this.containerEl;
+    const release = (): void => {
       // To billedrammer, så den nye tegning er malet, før stillbilledet forsvinder.
       requestAnimationFrame(() => requestAnimationFrame(() => {
         if (this.freezeEl === layer) this.clearFreeze();
       }));
     };
-    this.bus.on("pagerendered", fn);
-    this.freezeOff = () => this.bus.off("pagerendered", fn);
+    const onRendered = (e: { pageNumber: number }): void => {
+      waiting.delete(e.pageNumber);
+      if (waiting.size === 0) release();
+    };
+    // Sider, der ikke findes i det nye dokument, kommer aldrig (review M3).
+    const onInit = (): void => {
+      const n = this.doc?.numPages ?? 0;
+      for (const p of Array.from(waiting)) if (p > n) waiting.delete(p);
+      if (waiting.size === 0) release();
+    };
+    // Brugeren må aldrig klikke i et billede, der ikke er sandt (review M3).
+    const onUser = (): void => this.clearFreeze();
+    this.bus.on("pagerendered", onRendered);
+    this.bus.on("pagesinit", onInit);
+    c.addEventListener("pointerdown", onUser, true);
+    c.addEventListener("keydown", onUser, true);
+    this.freezeOff = () => {
+      this.bus.off("pagerendered", onRendered);
+      this.bus.off("pagesinit", onInit);
+      c.removeEventListener("pointerdown", onUser, true);
+      c.removeEventListener("keydown", onUser, true);
+    };
     this.freezeTimer = window.setTimeout(() => {
       if (this.freezeEl === layer) this.clearFreeze();
-    }, 6000);
+    }, 8000);
   }
 
   /**
@@ -881,7 +930,12 @@ export class ViewerController {
     const rendered = this.waitForEvent<{ pageNumber: number }>("pagerendered", (e) => e.pageNumber === view.page, 10_000);
     detach(this.finder);
     this.freezePages();
-    this.viewer.setDocument(doc);
+    try {
+      this.viewer.setDocument(doc);
+    } catch (err) {
+      this.clearFreeze(); // review M2
+      throw err;
+    }
     this.link.setDocument(doc, null);
     void old.loadingTask.destroy();
     this.events.emit("documentchange", { doc });

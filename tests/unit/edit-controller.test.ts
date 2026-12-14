@@ -346,4 +346,17 @@ describe("EditController", () => {
     const annots = log.filter((l) => l.startsWith("annot:"));
     expect(annots[annots.length - 1]).toBe("annot:true");
   });
+
+  // Review H1: efter en dokumentlukning virker E igen (ingen hængende løfte).
+  it("toggle works again after the document was closed", async () => {
+    const { ctl } = setup();
+    await ctl.toggle();
+    expect(ctl.state().active).toBe(true);
+    await ctl.closeDocument();
+    expect(ctl.state().active).toBe(false);
+    await ctl.toggle();
+    expect(ctl.state().active).toBe(true);
+    await ctl.toggle();
+    expect(ctl.state().active).toBe(false);
+  });
 });

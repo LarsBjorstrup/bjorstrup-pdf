@@ -125,18 +125,24 @@ export class EditController {
   }
 
   private reconcile(): Promise<EnterResult | null> {
-    this.recon ??= (async () => {
+    if (this.recon) return this.recon;
+    // Review H1: ingen synkron gennemløb – ellers kører finally før tildelingen, og recon hænger fast.
+    if (this.want === this.st.active || this.closing) return Promise.resolve(null);
+    this.recon = (async () => {
       let last: EnterResult | null = null;
       try {
         while (this.want !== this.st.active && !this.closing) {
           if (this.want) {
             last = await this.enter();
-            if (!last.ok) this.want = false;
+            if (!last.ok || !this.st.active) this.want = false;
           } else {
             await this.exit();
             if (this.st.active) this.want = true; // Done kunne ikke gennemføres; Edit forbliver slået til
           }
         }
+      } catch (e) {
+        console.error(e);
+        this.want = this.st.active;
       } finally {
         this.recon = null;
       }
@@ -203,6 +209,13 @@ export class EditController {
       } catch (e) {
         // Visningen beholder noterne i pdf.js; kun note-genkendelsen ved klik kan mangle.
         console.error(e);
+      }
+      // Review H3: dokumentet kan være lukket eller motoren udskiftet, mens visningen blev indlæst.
+      if (this.closing || this.client !== client) {
+        await client.close(sid).catch(() => undefined);
+        await this.host.setAnnotationEditing(true).catch(() => undefined);
+        this.emit();
+        return { ok: false, refused: "The document changed while Edit was opening." };
       }
     }
     this.sid = sid;

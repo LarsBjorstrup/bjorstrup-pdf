@@ -791,7 +791,7 @@ export default function App({
     const ec = editRef.current;
     if (!ec || !ctrlRef.current?.pdfDocument) return;
     // v1.14 (A3): et tryk på E, mens Edit stadig åbner, skal lukke igen, når det er åbnet. exit() venter på åbningen.
-    if (!ec.state().active) setSignatureOpen(false);
+    setSignatureOpen(false); // review M5: altid lukket, også når et tryk vender en lukning til en åbning
     const hadUndo = ctrlRef.current?.editorState.canUndo ?? false;
     const r = await ec.toggle();
     if (r && !r.ok && r.refused && lastToast.current !== r.refused) notify(r.refused, "error");
