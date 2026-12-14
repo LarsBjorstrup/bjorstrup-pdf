@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { ANNOTATION_STATUS, EDIT_STATUS, EditController, INIT_FAILED, type EditHost } from "../../src/edit/EditController";
 import type { EditClient } from "../../src/edit/rpc";
-import type { ApplyResult, Bounds, ObjInfo, ProbeResult, Tx } from "../../src/edit/protocol";
+import { EditWorkerError, type ApplyResult, type Bounds, type ObjInfo, type ProbeResult, type Tx } from "../../src/edit/protocol";
 
 class FakeClient {
   calls: string[] = [];
   initError: Error | null = null;
+  applyError: Error | null = null;
+  dead = false;
   probeResult: ProbeResult = { pages: 1, signatures: 0, encrypted: false, secRev: 0, userPerm: 0xffffffff, ownerUnlocked: false, tagged: false, formType: 0 };
   objs: ObjInfo[] = [
     { id: "o1", page: 0, z: 0, type: "text", bounds: [10, 10, 50, 30], editable: true },
     { id: "o2", page: 0, z: 1, type: "shading", bounds: [60, 60, 80, 80], editable: false },
   ];
 
+  get isDead(): boolean {
+    return this.dead;
+  }
   init(): Promise<void> {
     this.calls.push("init");
     return this.initError ? Promise.reject(this.initError) : Promise.resolve();
@@ -30,6 +35,7 @@ class FakeClient {
   }
   apply(sessionId: string, tx: Tx): Promise<ApplyResult> {
     this.calls.push(`apply:${sessionId}:${tx.id}:${tx.dx}:${tx.dy}`);
+    if (this.applyError) return Promise.reject(this.applyError);
     const o = this.objs.find((x) => x.id === tx.id);
     if (!o) return Promise.reject(new Error("no such object"));
     const b = o.bounds;
@@ -52,21 +58,37 @@ class FakeClient {
 function setup(annotations: Bounds[] = []) {
   const log: string[] = [];
   const client = new FakeClient();
+  const ctrl = { reloadFailures: 0, version: 0 };
   const host: EditHost = {
-    getBaselineBytes: () => Promise.resolve(new Uint8Array([37, 80, 68, 70, 45])),
+    getBaselineBytes: () => {
+      log.push("baseline");
+      return Promise.resolve(new Uint8Array([37, 80, 68, 70, 45]));
+    },
     password: () => undefined,
     pageCount: () => 1,
     getPageView: () => null,
     reload: () => {
+      if (ctrl.reloadFailures > 0) {
+        ctrl.reloadFailures--;
+        log.push("reload-failed");
+        return Promise.reject(new Error("pdf.js failed"));
+      }
       log.push("reload");
       return Promise.resolve();
     },
+    contentVersion: () => ctrl.version,
     setAnnotationEditing: (enabled) => {
       log.push(`annot:${String(enabled)}`);
+      return Promise.resolve();
+    },
+    settleAnnotations: () => {
+      log.push("settle");
+      return Promise.resolve();
     },
     getAnnotationRects: () => Promise.resolve(annotations),
     onPageRendered: () => () => undefined,
     markContentDirty: () => {
+      ctrl.version++;
       log.push("dirty");
     },
     toast: (message, kind) => {
@@ -77,18 +99,18 @@ function setup(annotations: Bounds[] = []) {
     },
   };
   const ctl = new EditController(host, () => client as unknown as EditClient);
-  return { ctl, client, log };
+  return { ctl, client, log, ctrl };
 }
 
 describe("EditController", () => {
-  it("refuses entry for a signed document without opening a session", async () => {
+  it("refuses entry for a signed document without opening a session and re-enables annotations", async () => {
     const { ctl, client, log } = setup();
     client.probeResult = { ...client.probeResult, signatures: 1 };
     const r = await ctl.enter();
     expect(r.ok).toBe(false);
     expect(r.refused).toBe("This PDF is digitally signed. Editing signed PDFs is not available in this version.");
     expect(client.calls).not.toContain("open");
-    expect(log).not.toContain("annot:false");
+    expect(log.indexOf("annot:false")).toBeLessThan(log.indexOf("annot:true"));
     expect(ctl.state().active).toBe(false);
   });
 
@@ -98,7 +120,14 @@ describe("EditController", () => {
     const r = await ctl.enter();
     expect(r).toEqual({ ok: false, refused: INIT_FAILED });
     expect(log).toContain(`toast:error:${INIT_FAILED}`);
+    expect(ctl.state().lastError).toContain("wasm missing");
     expect(ctl.state().active).toBe(false);
+  });
+
+  it("disables annotation tools and settles annotations before taking the baseline", async () => {
+    const { ctl, log } = setup();
+    await ctl.enter();
+    expect(log.slice(0, 3)).toEqual(["annot:false", "settle", "baseline"]);
   });
 
   it("enters edit mode, disables annotation tools and shows the status", async () => {
@@ -174,5 +203,75 @@ describe("EditController", () => {
     expect(client.calls.filter((c) => c === "init")).toHaveLength(1);
     await ctl.closeDocument();
     expect(ctl.state().active).toBe(false);
+  });
+
+  it("flush retries a failed reload; Done stays in edit mode while it keeps failing", async () => {
+    const { ctl, log, ctrl } = setup();
+    await ctl.enter();
+    await ctl.selectAt(1, 20, 20);
+    ctrl.reloadFailures = 1;
+    await ctl.moveSelected(2, 0);
+    await ctl.waitIdle();
+    expect(log).toContain("reload-failed");
+    await ctl.flush();
+    expect(log).toContain("reload");
+    ctrl.reloadFailures = 2;
+    await ctl.moveSelected(2, 0);
+    await ctl.exit();
+    expect(ctl.state().active).toBe(true);
+    expect(log.filter((l) => l.startsWith("toast:error:")).length).toBeGreaterThan(0);
+    await expect(ctl.flush()).resolves.toBeUndefined();
+    await ctl.exit();
+    expect(ctl.state().active).toBe(false);
+  });
+
+  it("hold defers reloads until the write finished", async () => {
+    const { ctl, log } = setup();
+    await ctl.enter();
+    await ctl.selectAt(1, 20, 20);
+    const result = await ctl.hold(async () => {
+      await ctl.moveSelected(1, 0);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(log).not.toContain("reload");
+      return 7;
+    });
+    expect(result).toBe(7);
+    await ctl.waitIdle();
+    expect(log).toContain("reload");
+  });
+
+  it("a crashed worker ends the session and the next Edit starts a fresh engine", async () => {
+    const { ctl, client, log } = setup();
+    await ctl.enter();
+    await ctl.selectAt(1, 20, 20);
+    client.dead = true;
+    client.applyError = new EditWorkerError("crashed", "wasm OOM");
+    await ctl.moveSelected(1, 0);
+    expect(ctl.state().active).toBe(false);
+    expect(log).toContain("annot:true");
+    expect(log.some((l) => l.startsWith("toast:error:") && l.includes("wasm OOM"))).toBe(true);
+    client.dead = false;
+    client.applyError = null;
+    expect((await ctl.enter()).ok).toBe(true);
+    expect(client.calls.filter((c) => c === "init")).toHaveLength(2);
+  });
+
+  it("deselect reports whether a selection was cleared", async () => {
+    const { ctl } = setup();
+    await ctl.enter();
+    expect(ctl.deselect()).toBe(false);
+    await ctl.selectAt(1, 20, 20);
+    expect(ctl.deselect()).toBe(true);
+    expect(ctl.state().selectedId).toBeNull();
+  });
+
+  it("a slower earlier click does not override a newer selection", async () => {
+    const { ctl } = setup();
+    await ctl.enter();
+    const first = ctl.selectAt(1, 100, 100);
+    const second = ctl.selectAt(1, 20, 20);
+    expect(await second).toBe("o1");
+    expect(await first).toBeNull();
+    expect(ctl.state().selectedId).toBe("o1");
   });
 });

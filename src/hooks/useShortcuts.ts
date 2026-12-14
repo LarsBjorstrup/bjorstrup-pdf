@@ -28,7 +28,7 @@ export interface ShortcutHandlers {
   previousPage(): void;
   /** v1.13: Edit/Done (sideindhold). */
   toggleEdit(): void;
-  /** Returns true when Escape did something (close search, leave fullscreen). */
+  /** Returns true when Escape did something (deselect a page object, close search, leave fullscreen). */
   escape(): boolean;
 }
 

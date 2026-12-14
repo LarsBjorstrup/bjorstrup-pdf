@@ -88,7 +88,7 @@ export function installTestHooks({ isTest, platform, controller: c, actions, edi
   };
 
   const write = async (path: string, mode: "export" | "saveAs"): Promise<TestWriteOutcome> => {
-    await getEdit?.()?.waitIdle();
+    await getEdit?.()?.flush();
     const snap = await c.saveSnapshot();
     const seq = snap.seq;
     // v1.13 (RED-071): samme vej som App.getSnapshot – efter indholdsredigering skrives hele filen igen.

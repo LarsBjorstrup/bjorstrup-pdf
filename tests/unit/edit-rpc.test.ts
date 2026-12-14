@@ -83,26 +83,16 @@ describe("EditClient", () => {
     const listCheck = expect(list).rejects.toMatchObject({ code: "timeout" });
     const save = c.getViewerBytes("s1");
     const saveCheck = expect(save).rejects.toBeInstanceOf(EditWorkerError);
-    let saveSettled = false;
-    void save.catch(() => {
-      saveSettled = true;
-    });
-
     await vi.advanceTimersByTimeAsync(101);
     await listCheck;
     expect(w.sent.map((m) => m.method)).toEqual(["listPage", "getViewerBytes"]);
-    await vi.advanceTimersByTimeAsync(300);
-    expect(saveSettled).toBe(false);
-    await vi.advanceTimersByTimeAsync(200);
+    // v1.13 (review #4): timeouten afviser alle ventende kald og afslutter workeren.
     await saveCheck;
-    await expect(save).rejects.toMatchObject({ code: "timeout" });
-
-    w.reply(0, [obj("late")]); // late reply for a timed-out call is ignored
-    const next = c.apply("s1", tx(5));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(w.msg(2).method).toBe("apply");
-    w.reply(2, { changed: [] });
-    await expect(next).resolves.toEqual({ changed: [] });
+    expect(w.terminated ?? true).toBeTruthy();
+    // v1.13 (review #4): en timeout behandles som død worker – senere kald afvises straks, og
+    // EditController laver en ny klient (isDead).
+    expect(c.isDead).toBe(true);
+    await expect(c.apply("s1", tx(5))).rejects.toBeInstanceOf(EditWorkerError);
   });
 
   it("rejects all pending calls with 'crashed' when the worker errors", async () => {

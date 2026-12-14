@@ -19,15 +19,24 @@ export function createEditHost(viewer: ViewerController, opts: EditHostOptions):
     getBaselineBytes: () => (viewer.hasPendingAnnotations() ? viewer.saveBytes() : viewer.currentBytes()),
     password: () => opts.password(),
     pageCount: () => viewer.pagesCount,
+    // #15: geometri er tilgængelig, også mens siden tegnes; viewport læses levende.
     getPageView: (pageIndex: number): PageViewLike | null => {
       const v = viewer.getPageView(pageIndex);
-      if (!v || v.renderingState !== RENDERING_FINISHED) return null;
-      return { div: v.div, viewport: v.viewport };
+      if (!v) return null;
+      return {
+        div: v.div,
+        get viewport() {
+          return v.viewport;
+        },
+        get rendered() {
+          return v.renderingState === RENDERING_FINISHED;
+        },
+      };
     },
-    reload: (bytes: Uint8Array) => viewer.reloadBytes(bytes),
-    setAnnotationEditing: (enabled: boolean) => {
-      void viewer.setAnnotationEditing(enabled);
-    },
+    reload: (bytes: Uint8Array, version: number) => viewer.reloadBytes(bytes, version),
+    contentVersion: () => viewer.getContentVersion(),
+    setAnnotationEditing: (enabled: boolean) => viewer.setAnnotationEditing(enabled),
+    settleAnnotations: () => viewer.settleAnnotations(),
     getAnnotationRects: (pageIndex: number): Promise<Bounds[]> => viewer.getAnnotationRects(pageIndex),
     onPageRendered: (cb: (pageIndex: number) => void) => viewer.onPageRendered(cb),
     markContentDirty: () => {

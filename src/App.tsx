@@ -681,11 +681,16 @@ export default function App({
     writeQueue.current = run;
     return run;
   });
-  // v1.13: ventende indholdsændringer gøres færdige, før der gemmes, eksporteres eller udskrives.
-  const editIdle = (): Promise<void> => editRef.current?.waitIdle().catch(() => undefined) ?? Promise.resolve();
-  const saveAs = useStableCallback(() => enqueueWrite(async () => { await editIdle(); return saveAsInner(); }));
-  const save = useStableCallback(() => enqueueWrite(async () => { await editIdle(); return saveInner(); }));
-  const exportCopy = useStableCallback(() => enqueueWrite(async () => { await editIdle(); return exportCopyInner(); }));
+  // v1.13 (#1/#2): ventende indholdsændringer anvendes først (fejl gør skrivningen synligt mislykket, dirty bevares),
+  // og genindlæsning udskydes, mens der skrives, så pdf.js-dokumentet ikke udskiftes midt i en gemning.
+  const withEdit = <T,>(fn: () => Promise<T>): Promise<T> => (editRef.current ? editRef.current.hold(fn) : fn());
+  const editFailed = (err: unknown): false => {
+    notify(`The document could not be prepared for saving${err instanceof Error ? `: ${err.message}` : "."}`, "error");
+    return false;
+  };
+  const saveAs = useStableCallback(() => enqueueWrite(() => withEdit(saveAsInner).catch(editFailed)));
+  const save = useStableCallback(() => enqueueWrite(() => withEdit(saveInner).catch(editFailed)));
+  const exportCopy = useStableCallback(() => enqueueWrite(() => withEdit(exportCopyInner).catch((err: unknown) => { editFailed(err); })));
 
   // ---- unsaved-changes dialog (close, restart-to-update, switching documents) ----
   const resolvePending = useStableCallback(async (choice: "save" | "discard" | "cancel") => {
@@ -720,9 +725,9 @@ export default function App({
     printAbort.current = ac;
     setPrinting({ done: 0, total: doc.numPages });
     try {
-      await printDocument({ saveDocument: async () => { await editIdle(); return c.saveBytes(); } }, { password: c.password, signal: ac.signal, onProgress: (done, total) => setPrinting({ done, total }) });
+      await withEdit(() => printDocument({ saveDocument: () => c.saveBytes() }, { password: c.password, signal: ac.signal, onProgress: (done, total) => setPrinting({ done, total }) }));
     } catch (err) {
-      if (!isAbortError(err)) notify("The document could not be prepared for printing.", "error");
+      if (!isAbortError(err)) notify(`The document could not be prepared for printing${err instanceof Error ? `: ${err.message}` : "."}`, "error");
     } finally {
       printAbort.current = null;
       setPrinting(null);
@@ -790,8 +795,10 @@ export default function App({
       return;
     }
     setSignatureOpen(false);
+    const hadUndo = ctrlRef.current?.editorState.canUndo ?? false;
     const r = await ec.enter();
     if (!r.ok && r.refused && lastToast.current !== r.refused) notify(r.refused, "error");
+    if (r.ok && hadUndo) notify("Annotation undo history is cleared when you edit page content.", "info");
   });
   const setToolParam = useStableCallback(<K extends keyof ToolParams>(key: K, value: ToolParams[K]) => {
     const c = ctrlRef.current;
@@ -865,8 +872,9 @@ export default function App({
     },
     tool: selectTool,
     param: setToolParam,
-    undo: () => controller?.undo(),
-    redo: () => controller?.redo(),
+    // v1.13 (#8): ingen fortryd/gentag af noter under indholdsredigering (også Ctrl+Z/Ctrl+Y).
+    undo: () => { if (!editActive) controller?.undo(); },
+    redo: () => { if (!editActive) controller?.redo(); },
     toggleSearch: () => (searchOpen ? setSearchOpen(false) : openSearch()),
     toggleNight: () => void changeNight(!night),
     cycleTheme: () => void changeTheme(THEME_ORDER[(THEME_ORDER.indexOf(themePref) + 1) % THEME_ORDER.length] ?? "light"),
@@ -905,6 +913,9 @@ export default function App({
       nextPage: actions.nextPage,
       previousPage: actions.previousPage,
       escape: () => {
+        // v1.13 (#9): Esc fravælger først et markeret objekt (og kun det); dialoger har deres egen Esc.
+        if (document.querySelector('[aria-modal="true"]')) return false;
+        if (editRef.current?.deselect()) return true;
         if (searchOpen) {
           setSearchOpen(false);
           return true;

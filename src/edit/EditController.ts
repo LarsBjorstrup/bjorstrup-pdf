@@ -1,17 +1,20 @@
 import { EditClient } from "./rpc";
-import type { Bounds, ObjInfo } from "./protocol";
+import { EditWorkerError, type Bounds, type ObjInfo } from "./protocol";
 import { evaluateEntry } from "./entryRules";
 import { boundsContain, hitTest, isBackground } from "./hitTest";
 import { EditOverlay, TYPE_LABEL, type OverlayDelegate } from "./EditOverlay";
 
 export interface PageViewLike {
   div: HTMLDivElement;
-  viewport: {
+  /** Live: follows pdf.js re-layout (zoom, rotation). */
+  readonly viewport: {
     convertToPdfPoint(x: number, y: number): number[];
     convertToViewportPoint(x: number, y: number): number[];
     width: number;
     height: number;
   };
+  /** false while pdf.js (re)draws the page; the geometry is valid regardless. */
+  readonly rendered?: boolean;
 }
 
 export interface EditHost {
@@ -19,8 +22,12 @@ export interface EditHost {
   password(): string | undefined;
   pageCount(): number;
   getPageView(pageIndex: number): PageViewLike | null;
-  reload(bytes: Uint8Array): Promise<void>;
-  setAnnotationEditing(enabled: boolean): void;
+  /** `version`: the viewer's content version the bytes contain (read with contentVersion() before they were produced). */
+  reload(bytes: Uint8Array, version: number): Promise<void>;
+  contentVersion(): number;
+  setAnnotationEditing(enabled: boolean): Promise<void>;
+  /** Finishes stamps being inserted and commits free text, so pdf.js' annotation storage is complete. */
+  settleAnnotations(): Promise<void>;
   getAnnotationRects(pageIndex: number): Promise<Bounds[]>;
   onPageRendered(cb: (pageIndex: number) => void): () => void;
   markContentDirty(): void;
@@ -41,6 +48,8 @@ export const EDIT_STATUS = "Editing page content – click an object to select i
 export const ANNOTATION_STATUS = "This is an annotation – edit it with the annotation tools.";
 export const LOCKED_STATUS = "This element can't be edited.";
 export const INIT_FAILED = "The editing engine could not be loaded. Page content editing is unavailable.";
+export const NOT_APPLIED = "Your latest content edits could not be applied to the document.";
+export const ENGINE_STOPPED = "The editing engine stopped, so page content editing has ended. Moves that were not yet shown on the page are lost.";
 const RELOAD_DEBOUNCE_MS = 60;
 const RELOAD_MIN_GAP_MS = 250;
 const RELOAD_HISTORY = 20;
@@ -60,11 +69,6 @@ function describe(o: ObjInfo): string {
   return `${TYPE_LABEL[o.type]} · ${w} × ${h} pt`;
 }
 
-function isTyping(t: EventTarget | null): boolean {
-  if (!(t instanceof HTMLElement)) return false;
-  return t.isContentEditable || t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT";
-}
-
 export class EditController {
   private readonly host: EditHost;
   private readonly factory: () => EditClient;
@@ -75,6 +79,7 @@ export class EditController {
   private sid: string | null = null;
   private readonly st: EditState = { active: false, busy: false, selectedId: null, reloadMs: [], reloadCount: 0, lastError: null };
   private selPage = -1;
+  private selToken = 0;
   private readonly cache = new Map<number, ObjInfo[]>();
   private readonly loading = new Map<number, Promise<ObjInfo[]>>();
   private readonly listeners = new Set<() => void>();
@@ -85,8 +90,11 @@ export class EditController {
   private pending = 0;
   private reloadTimer: ReturnType<typeof setTimeout> | null = null;
   private reloading: Promise<void> | null = null;
-  private wanted = 0; // sequence of the newest commit needing a reload
-  private done = 0;   // sequence covered by the last finished reload attempt
+  private wanted = 0;  // sequence of the newest commit needing a reload
+  private done = 0;    // sequence covered by the last finished reload attempt
+  private applied = 0; // sequence of the newest commit the viewer actually shows (successful reload)
+  private holds = 0;   // writes in progress (hold): reloads wait unless forced
+  private forced = false;
   private commitAt = 0;
   private lastReloadStart = -Infinity;
   private closing = false;
@@ -96,13 +104,6 @@ export class EditController {
     this.host = host;
     this.factory = clientFactory ?? (() => EditClient.create());
   }
-
-  private readonly onKey = (e: KeyboardEvent): void => {
-    if (e.key !== "Escape" || !this.st.active || !this.st.selectedId) return;
-    if (isTyping(e.target) || isTyping(document.activeElement)) return;
-    e.preventDefault();
-    this.deselect();
-  };
 
   enter(): Promise<EnterResult> {
     if (this.st.active) return Promise.resolve({ ok: true });
@@ -122,26 +123,37 @@ export class EditController {
       this.emit();
       return { ok: false, refused: INIT_FAILED };
     }
-    let sid: string;
+    let sid: string | null = null;
     let notice: string | undefined;
+    let refused: string | null = null;
     try {
+      // #3: tools off and pending stamps/free text settled BEFORE the baseline is taken, so nothing exists
+      // only in pdf.js' annotation storage when the first reload replaces it.
+      await this.host.setAnnotationEditing(false);
+      await this.host.settleAnnotations();
       const baseline = await this.host.getBaselineBytes();
       const pw = this.host.password();
-      const verdict = evaluateEntry(await client.probe(baseline.slice(), pw));
-      if (!verdict.allow) return { ok: false, refused: verdict.message ?? "Editing is not available for this document." };
-      notice = verdict.notice;
-      sid = await client.open(baseline.slice(), pw);
+      const verdict = evaluateEntry(await client.probe(baseline, pw));
+      if (!verdict.allow) {
+        refused = verdict.message ?? "Editing is not available for this document.";
+      } else {
+        notice = verdict.notice;
+        // #17: probe copied the baseline; open takes over its buffer instead of copying again.
+        sid = await client.open(baseline, pw, true);
+      }
     } catch (e) {
-      const msg = `The document could not be opened for editing: ${errText(e)}`;
-      this.st.lastError = msg;
-      this.host.toast(msg, "error");
+      refused = `The document could not be opened for editing: ${errText(e)}`;
+      this.st.lastError = refused;
+      this.host.toast(refused, "error");
+    }
+    if (refused !== null || sid === null) {
+      await this.host.setAnnotationEditing(true).catch(() => undefined);
       this.emit();
-      return { ok: false, refused: msg };
+      return { ok: false, refused: refused ?? "Editing is not available for this document." };
     }
     this.sid = sid;
     this.cache.clear();
     this.loading.clear();
-    this.host.setAnnotationEditing(false);
     this.st.active = true;
     this.st.selectedId = null;
     this.selPage = -1;
@@ -149,7 +161,6 @@ export class EditController {
     const n = this.host.pageCount();
     for (let i = 0; i < n; i++) this.overlay.attach(i);
     this.unsubRendered = this.host.onPageRendered((i) => this.overlay?.attach(i));
-    if (typeof window !== "undefined") window.addEventListener("keydown", this.onKey);
     this.host.setStatus(EDIT_STATUS);
     if (notice) this.host.toast(notice, "info");
     this.emit();
@@ -157,13 +168,22 @@ export class EditController {
   }
 
   private ensureClient(): Promise<EditClient> {
+    // #5: a crashed or timed-out worker is replaced instead of failing every later call.
+    if (this.client?.isDead) {
+      this.client = null;
+      this.clientP = null;
+    }
     this.clientP ??= (async () => {
       const c = this.factory();
+      const url = wasmUrl();
       try {
-        await c.init(wasmUrl());
+        await c.init(url);
       } catch (e) {
         c.dispose();
-        throw e;
+        // #11: name the asset, so a packaging/protocol problem is visible in lastError and the console.
+        const err = new Error(`The PDFium engine could not be loaded from ${url}: ${errText(e)}`);
+        console.error(err);
+        throw err;
       }
       this.client = c;
       return c;
@@ -178,8 +198,40 @@ export class EditController {
   async exit(): Promise<void> {
     if (this.entering) await this.entering;
     if (!this.st.active) return;
-    await this.waitIdle();
+    try {
+      await this.flush();
+    } catch (e) {
+      // #1: never close the session while the view lacks an edit – it would be lost for good.
+      this.st.lastError = errText(e);
+      this.host.toast(`${NOT_APPLIED} Editing stays on – choose Done to try again.`, "error");
+      this.emit();
+      return;
+    }
+    if (!this.st.active) return; // abandoned meanwhile
     await this.leave();
+  }
+
+  /**
+   * Waits for pending moves and makes sure the viewer shows all of them (one forced retry of a failed reload).
+   * Throws when it does not. Inside hold() it only waits: the hold flushed on entry and later moves wait for it.
+   */
+  async flush(): Promise<void> {
+    await this.waitIdle();
+    if (this.holds > 0 || this.applied >= this.wanted) return;
+    this.armReload(true);
+    await this.waitIdle();
+    if (this.applied < this.wanted) throw new Error(NOT_APPLIED);
+  }
+
+  /** #2: runs a write (save, print) with all edits applied; reloads are deferred until it finished. */
+  async hold<T>(fn: () => Promise<T>): Promise<T> {
+    await this.flush();
+    this.holds++;
+    try {
+      return await fn();
+    } finally {
+      if (--this.holds === 0 && this.wanted > this.applied) this.armReload();
+    }
   }
 
   /**
@@ -187,14 +239,13 @@ export class EditController {
    * så fjernet eller flyttet indhold ikke ligger tilbage i filen. Uden indholdsændringer returneres bytes uændret.
    */
   async prepareSave(bytes: Uint8Array): Promise<Uint8Array> {
+    await this.flush();
     if (!this.contentEdited) return bytes;
-    await this.waitIdle();
     const c = await this.ensureClient();
     return c.rewrite(bytes, this.host.password());
   }
 
   async closeDocument(): Promise<void> {
-    this.contentEdited = false;
     if (this.entering) await this.entering;
     this.closing = true;
     this.clearTimer();
@@ -204,7 +255,8 @@ export class EditController {
       if (this.st.active || this.sid) await this.leave();
     } finally {
       this.closing = false;
-      this.done = this.wanted;
+      this.contentEdited = false;
+      this.applied = this.done = this.wanted;
       this.syncBusy();
     }
   }
@@ -233,12 +285,17 @@ export class EditController {
 
   async selectAt(page1: number, x: number, y: number): Promise<string | null> {
     if (!this.st.active) return null;
+    // #13: only the newest click may set the selection, and never after exit.
+    const t = ++this.selToken;
+    const stale = (): boolean => t !== this.selToken || !this.st.active;
     const i = page1 - 1;
     const objs = await this.listObjects(page1);
+    if (stale()) return null;
     const area = this.pageArea(i);
     const hit = hitTest(objs, x, y, area);
     if (!hit || isBackground(hit, area)) {
       const rects = await this.host.getAnnotationRects(i).catch((): Bounds[] => []);
+      if (stale()) return null;
       if (rects.some((r) => boundsContain(r, x, y))) {
         this.setSel(null, -1, ANNOTATION_STATUS);
         return null;
@@ -261,22 +318,28 @@ export class EditController {
     if (!this.st.active || !id || !this.sid) return;
     if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
     const t0 = performance.now();
+    // #16: optimistic, so closing the window while the worker applies the move still asks to save.
+    this.host.markContentDirty();
     await this.enqueue(async () => {
       const sid = this.sid;
       const c = this.client;
       if (!sid || !c) return;
       const res = await c.apply(sid, { op: "translate", id, dx, dy });
+      if (this.sid !== sid) return; // the session ended while the worker applied the move
       this.contentEdited = true;
-      this.host.markContentDirty();
+      this.host.markContentDirty(); // again after the fact: a reload fetched before the move must not count it
       this.merge(res.changed);
       this.scheduleReload(t0);
       this.emit();
     });
   }
 
-  deselect(): void {
-    if (!this.st.selectedId) return;
+  /** Returns true when a selection was cleared (Esc then does nothing else). */
+  deselect(): boolean {
+    this.selToken++;
+    if (!this.st.selectedId) return false;
     this.setSel(null, -1, this.st.active ? EDIT_STATUS : null);
+    return true;
   }
 
   state(): EditState {
@@ -301,7 +364,7 @@ export class EditController {
     this.sid = null;
     this.cache.clear();
     if (wasActive) {
-      this.host.setAnnotationEditing(true);
+      void this.host.setAnnotationEditing(true).catch(() => undefined);
       this.host.setStatus(null);
     }
     this.listeners.clear();
@@ -335,11 +398,14 @@ export class EditController {
 
   private async leave(): Promise<void> {
     this.teardownUi();
+    this.clearTimer();
     const sid = this.sid;
     const c = this.client;
     this.sid = null;
     this.cache.clear();
     this.loading.clear();
+    this.applied = this.done = this.wanted; // the session ends here; exit() flushed it first
+    this.syncBusy();
     if (sid && c) {
       try {
         await c.close(sid);
@@ -347,20 +413,39 @@ export class EditController {
         this.fail(e, false);
       }
     }
-    this.host.setAnnotationEditing(true);
+    await this.host.setAnnotationEditing(true).catch(() => undefined);
     this.host.setStatus(null);
     this.emit();
+  }
+
+  /** #5: the worker died (crash/timeout): end the session visibly and let the next Edit start a fresh engine. */
+  private abandon(reason: string): void {
+    const had = this.st.active || this.sid !== null;
+    this.teardownUi();
+    this.clearTimer();
+    this.sid = null;
+    this.cache.clear();
+    this.loading.clear();
+    this.client?.dispose();
+    this.client = null;
+    this.clientP = null;
+    this.applied = this.done = this.wanted;
+    this.syncBusy();
+    if (!had) return;
+    void this.host.setAnnotationEditing(true).catch(() => undefined);
+    this.host.setStatus(null);
+    this.host.toast(`${ENGINE_STOPPED} (${reason})`, "error");
   }
 
   private teardownUi(): void {
     this.st.active = false;
     this.st.selectedId = null;
     this.selPage = -1;
+    this.selToken++;
     this.overlay?.destroy();
     this.overlay = null;
     this.unsubRendered?.();
     this.unsubRendered = null;
-    if (typeof window !== "undefined") window.removeEventListener("keydown", this.onKey);
   }
 
   private setSel(id: string | null, page: number, status: string | null): void {
@@ -409,8 +494,11 @@ export class EditController {
     this.armReload();
   }
 
-  private armReload(): void {
+  /** `force` (flush only) reloads even while a write holds reloads back. */
+  private armReload(force = false): void {
     if (this.closing) return;
+    if (this.holds > 0 && !force) return; // re-armed when the last hold ends
+    if (force) this.forced = true;
     this.clearTimer();
     const wait = Math.max(RELOAD_DEBOUNCE_MS, this.lastReloadStart + RELOAD_MIN_GAP_MS - performance.now());
     this.reloadTimer = setTimeout(() => this.startReload(), wait);
@@ -425,6 +513,11 @@ export class EditController {
   private startReload(): void {
     this.reloadTimer = null;
     if (this.reloading) return; // re-armed when the running reload finishes
+    if (this.holds > 0 && !this.forced) {
+      this.syncBusy();
+      return;
+    }
+    this.forced = false;
     this.reloading = this.runReload().finally(() => {
       this.reloading = null;
       if (this.wanted > this.done) this.armReload();
@@ -440,16 +533,18 @@ export class EditController {
       const sid = this.sid;
       const c = this.client;
       if (!sid || !c || this.closing) return;
+      const version = this.host.contentVersion();
       const bytes = await c.getViewerBytes(sid);
-      if (seq !== this.wanted || this.closing) return; // superseded by a newer commit
-      await this.host.reload(bytes);
+      if (seq !== this.wanted || this.closing || this.sid !== sid) return; // superseded by a newer commit
+      await this.host.reload(bytes, version);
+      this.applied = Math.max(this.applied, seq);
       this.st.reloadMs = [...this.st.reloadMs, performance.now() - t0].slice(-RELOAD_HISTORY);
       this.st.reloadCount++;
       this.emit();
     } catch (e) {
       this.fail(e);
     } finally {
-      this.done = seq;
+      this.done = Math.max(this.done, seq);
     }
   }
 
@@ -473,7 +568,9 @@ export class EditController {
   private fail(e: unknown, toast = true): void {
     const msg = errText(e);
     this.st.lastError = msg;
-    if (toast) this.host.toast(`Editing failed: ${msg}`, "error");
+    const code = e instanceof EditWorkerError ? e.code : null;
+    if (code === "crashed" || code === "timeout") this.abandon(msg);
+    else if (toast) this.host.toast(`Editing failed: ${msg}`, "error");
     this.emit();
   }
 

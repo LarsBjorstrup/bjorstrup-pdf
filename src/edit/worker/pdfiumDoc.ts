@@ -26,6 +26,8 @@ export interface PdfiumModule {
   FPDFPageObj_GetType(obj: number): number;
   FPDFPageObj_GetBounds(obj: number, left: number, bottom: number, right: number, top: number): number;
   FPDFPageObj_Transform(obj: number, a: number, b: number, c: number, d: number, e: number, f: number): void;
+  FPDFPageObj_GetClipPath(obj: number): number;
+  FPDFPageObj_TransformClipPath(obj: number, a: number, b: number, c: number, d: number, e: number, f: number): void;
   FPDFPage_GenerateContent(page: number): number;
   PDFiumExt_OpenFileWriter(): number;
   FPDF_SaveAsCopy(doc: number, writer: number, flags: number): number;
@@ -37,15 +39,24 @@ export interface PdfiumModule {
 interface Session {
   doc: number;
   buf: number;
+  /** Loaded pages, least recently used first. */
   pages: Map<number, number>;
-  ids: Map<number, string>; // object handle -> id
-  objs: Map<string, { page: number; handle: number }>;
-  serial: number;
+  /** Pages whose content was regenerated: their handles must stay valid, so they are never closed. */
+  edited: Set<number>;
 }
 
 const FPDF_INCREMENTAL = 1;
 /** RED-071 (Bossman 14.12.2026): Gem og Gem som skriver hele filen igen, så fjernet indhold er fysisk væk. */
 const FPDF_NO_INCREMENTAL = 2;
+/** #12: unedited pages beyond this many are closed again (wasm memory otherwise grows with every page listed). */
+const MAX_LOADED_PAGES = 32;
+
+/**
+ * Object ids are `p<page>-o<index in the page object list>`. Moves never reorder the list and edited pages stay
+ * loaded; an unedited page parses identically when loaded again, so ids stay valid after its page was closed.
+ */
+const ID_RE = /^p(\d+)-o(\d+)$/;
+const objId = (page: number, z: number): string => `p${page}-o${z}`;
 
 function objType(code: number): ObjType {
   switch (code) {
@@ -113,7 +124,7 @@ export class PdfiumEngine {
   open(bytes: Uint8Array, password?: string): string {
     const { doc, buf } = this.load(bytes, password);
     const id = `s${++this.sessionSerial}`;
-    this.sessions.set(id, { doc, buf, pages: new Map(), ids: new Map(), objs: new Map(), serial: 0 });
+    this.sessions.set(id, { doc, buf, pages: new Map(), edited: new Set() });
     return id;
   }
 
@@ -125,7 +136,7 @@ export class PdfiumEngine {
     const out: ObjInfo[] = [];
     for (let z = 0; z < n; z++) {
       const h = this.m.FPDFPage_GetObject(pg, z);
-      if (h) out.push(this.describe(s, page, h, z));
+      if (h) out.push(this.describe(page, h, z));
     }
     return out;
   }
@@ -133,24 +144,34 @@ export class PdfiumEngine {
   translate(sessionId: string, id: string, dx: number, dy: number): ApplyResult {
     const m = this.m;
     const s = this.session(sessionId);
-    const ref = s.objs.get(id);
+    const ref = ID_RE.exec(id);
     if (!ref) throw new EditWorkerError("internal", `Unknown object ${id}`);
-    const pg = this.page(s, ref.page);
-    const z = this.indexOf(pg, ref.handle);
-    if (z < 0) throw new EditWorkerError("internal", `Object ${id} is no longer on page ${ref.page + 1}`);
-    const before = this.bounds(ref.handle);
+    const page = Number(ref[1]);
+    const z = Number(ref[2]);
+    const pg = this.page(s, page);
+    const n = m.FPDFPage_CountObjects(pg);
+    const h = z < n ? m.FPDFPage_GetObject(pg, z) : 0;
+    if (!h) throw new EditWorkerError("internal", `Object ${id} is no longer on page ${page + 1}`);
+    // #6: FPDFPageObj_Transform leaves the clip path in place; move it too, or the object is cut off.
+    const clipped = !!m.FPDFPageObj_GetClipPath(h);
+    const shift = (x: number, y: number): void => {
+      m.FPDFPageObj_Transform(h, 1, 0, 0, 1, x, y);
+      if (clipped) m.FPDFPageObj_TransformClipPath(h, 1, 0, 0, 1, x, y);
+    };
+    const before = this.bounds(h);
     // FPDFPageObj_Transform returns void; verify the move through the object bounds instead.
-    m.FPDFPageObj_Transform(ref.handle, 1, 0, 0, 1, dx, dy);
-    const after = this.bounds(ref.handle);
+    shift(dx, dy);
+    const after = this.bounds(h);
     if (before && (!after || !near(after[0], before[0] + dx) || !near(after[1], before[1] + dy))) {
-      m.FPDFPageObj_Transform(ref.handle, 1, 0, 0, 1, -dx, -dy);
+      shift(-dx, -dy);
       throw this.fail("internal", "FPDFPageObj_Transform did not move the object");
     }
     if (!m.FPDFPage_GenerateContent(pg)) {
-      m.FPDFPageObj_Transform(ref.handle, 1, 0, 0, 1, -dx, -dy);
+      shift(-dx, -dy);
       throw this.fail("internal", "FPDFPage_GenerateContent failed");
     }
-    return { changed: [this.describe(s, ref.page, ref.handle, z)] };
+    s.edited.add(page);
+    return { changed: [this.describe(page, h, z)] };
   }
 
   save(sessionId: string): ArrayBuffer {
@@ -201,6 +222,7 @@ export class PdfiumEngine {
     this.sessions.delete(sessionId);
     for (const pg of s.pages.values()) this.m.FPDF_ClosePage(pg);
     s.pages.clear();
+    s.edited.clear();
     this.m.FPDF_CloseDocument(s.doc);
     this.free(s.buf);
   }
@@ -225,7 +247,12 @@ export class PdfiumEngine {
 
   private page(s: Session, index: number): number {
     const cached = s.pages.get(index);
-    if (cached) return cached;
+    if (cached) {
+      // Most recently used goes last.
+      s.pages.delete(index);
+      s.pages.set(index, cached);
+      return cached;
+    }
     const count = this.m.FPDF_GetPageCount(s.doc);
     if (!Number.isInteger(index) || index < 0 || index >= count) {
       throw new EditWorkerError("internal", `Page index ${index} is out of range (0..${count - 1})`);
@@ -233,36 +260,31 @@ export class PdfiumEngine {
     const pg = this.m.FPDF_LoadPage(s.doc, index);
     if (!pg) throw this.fail("internal", `FPDF_LoadPage(${index}) failed`);
     s.pages.set(index, pg);
+    this.evict(s, index);
     return pg;
   }
 
-  private indexOf(pg: number, handle: number): number {
-    const n = this.m.FPDFPage_CountObjects(pg);
-    for (let i = 0; i < n; i++) if (this.m.FPDFPage_GetObject(pg, i) === handle) return i;
-    return -1;
+  /** Closes the least recently used unedited pages above MAX_LOADED_PAGES (never `keep`). */
+  private evict(s: Session, keep: number): void {
+    for (const [i, pg] of s.pages) {
+      if (s.pages.size <= MAX_LOADED_PAGES) return;
+      if (i === keep || s.edited.has(i)) continue;
+      this.m.FPDF_ClosePage(pg);
+      s.pages.delete(i);
+    }
   }
 
-  private describe(s: Session, page: number, h: number, z: number): ObjInfo {
+  private describe(page: number, h: number, z: number): ObjInfo {
     const type = objType(this.m.FPDFPageObj_GetType(h));
     const bounds = this.bounds(h);
     return {
-      id: this.idFor(s, page, h),
+      id: objId(page, z),
       page,
       z,
       type,
       bounds: bounds ?? [0, 0, 0, 0],
       editable: bounds !== null && type !== "shading" && type !== "unknown",
     };
-  }
-
-  private idFor(s: Session, page: number, h: number): string {
-    let id = s.ids.get(h);
-    if (id === undefined) {
-      id = `p${page}-o${++s.serial}`;
-      s.ids.set(h, id);
-      s.objs.set(id, { page, handle: h });
-    }
-    return id;
   }
 
   private bounds(h: number): Bounds | null {

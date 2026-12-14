@@ -61,6 +61,11 @@ export class EditClient {
     });
   }
 
+  /** True after a crash, timeout or dispose: every call fails, a new client is needed. */
+  get isDead(): boolean {
+    return this.dead !== null;
+  }
+
   init(wasmUrl: string): Promise<void> {
     return this.call<unknown>("init", [wasmUrl]).then(() => undefined);
   }
@@ -70,7 +75,12 @@ export class EditClient {
     return this.call<ProbeResult>("probe", [copy, password], [buffer]);
   }
 
-  open(bytes: Uint8Array, password?: string): Promise<string> {
+  /** With `transferOwnership` the caller's buffer is handed to the worker without a copy (it becomes detached). */
+  open(bytes: Uint8Array, password?: string, transferOwnership = false): Promise<string> {
+    const own = bytes.buffer;
+    if (transferOwnership && own instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === own.byteLength) {
+      return this.call<string>("open", [bytes, password], [own]);
+    }
     const { copy, buffer } = copyForTransfer(bytes);
     return this.call<string>("open", [copy, password], [buffer]);
   }
@@ -153,8 +163,10 @@ export class EditClient {
     const seq = ++this.seq;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(seq);
-        reject(new EditWorkerError("timeout", `Edit worker did not answer ${method} within ${timeoutMs} ms`));
+        // #4: the worker keeps running the call (a move may still land, a session may leak), so its state is
+        // unknown: treat it as dead and fail every pending call.
+        this.failAll("timeout", `Edit worker did not answer ${method} within ${timeoutMs} ms`);
+        this.worker.terminate();
       }, timeoutMs);
       this.pending.set(seq, { resolve: resolve as (value: unknown) => void, reject, timer });
       try {
@@ -171,7 +183,7 @@ export class EditClient {
     const data: unknown = "data" in e ? e.data : undefined;
     if (!isReply(data)) return;
     const p = this.pending.get(data.seq);
-    if (!p) return; // timed out or already failed
+    if (!p) return; // already failed
     this.pending.delete(data.seq);
     clearTimeout(p.timer);
     if (data.ok) p.resolve(data.result);

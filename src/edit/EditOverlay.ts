@@ -39,6 +39,8 @@ interface PageLayer {
 }
 
 const DRAG_THRESHOLD_PX = 3;
+/** #7: this much of a moved object (PDF points) always stays on the page, so it can be hit again. */
+const KEEP_ON_PAGE_PT = 8;
 
 function div(className: string): HTMLDivElement {
   const el = document.createElement("div");
@@ -58,6 +60,8 @@ function place(el: HTMLElement, b: Box | null, v: PageViewLike["viewport"]): voi
   el.style.height = `${(Math.max(b.h, 1) / v.height) * 100}%`;
 }
 
+const shift = (b: Bounds, dx: number, dy: number): Bounds => [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy];
+
 /** Plain DOM overlay: one layer per rendered page, hover/selection frames and drag-to-move. */
 export class EditOverlay {
   private readonly pages = new Map<number, PageLayer>();
@@ -71,8 +75,9 @@ export class EditOverlay {
 
   /** Attach (or re-attach after PDF.js re-rendered the page) and reposition. */
   attach(pageIndex: number): void {
+    this.prune();
     const view = this.getView(pageIndex);
-    if (!view) return;
+    if (!view || view.rendered === false) return;
     let p = this.pages.get(pageIndex);
     if (!p) {
       p = this.build(pageIndex, view);
@@ -82,6 +87,15 @@ export class EditOverlay {
     if (p.root.parentElement !== view.div) view.div.appendChild(p.root);
     this.render(pageIndex);
     void this.d.ensureObjects(pageIndex).then(() => this.render(pageIndex));
+  }
+
+  /** #14: drops layers of page views pdf.js has replaced (e.g. after a reload), so old views and canvases can be freed. */
+  prune(): void {
+    for (const [i, p] of this.pages) {
+      if (p.view.div.isConnected) continue;
+      p.root.remove();
+      this.pages.delete(i);
+    }
   }
 
   renderAll(): void {
@@ -134,13 +148,36 @@ export class EditOverlay {
     return this.d.objects(i)?.find((o) => o.id === s.id) ?? null;
   }
 
+  /** Where the object is (or will be, while a move is being applied). */
+  private baseBounds(p: PageLayer, o: ObjInfo): Bounds {
+    return p.expected?.id === o.id ? p.expected.bounds : o.bounds;
+  }
+
+  /** Drag offset in PDF points, limited so the object keeps KEEP_ON_PAGE_PT on the page. */
+  private dragDelta(p: PageLayer, drag: Drag, b: Bounds | null): [number, number] {
+    const a = this.toPdf(p, drag.vsx, drag.vsy);
+    const c = this.toPdf(p, drag.vx, drag.vy);
+    let dx = c[0] - a[0];
+    let dy = c[1] - a[1];
+    if (!b) return [dx, dy];
+    const v = p.view.viewport;
+    const [ax, ay] = this.toPdf(p, 0, 0);
+    const [bx, by] = this.toPdf(p, v.width, v.height);
+    const x0 = Math.min(ax, bx), x1 = Math.max(ax, bx), y0 = Math.min(ay, by), y1 = Math.max(ay, by);
+    const L = Math.min(b[0], b[2]), R = Math.max(b[0], b[2]), B = Math.min(b[1], b[3]), T = Math.max(b[1], b[3]);
+    const k = KEEP_ON_PAGE_PT;
+    dx = Math.min(Math.max(dx, x0 + k - R), x1 - k - L);
+    dy = Math.min(Math.max(dy, y0 + k - T), y1 - k - B);
+    return [dx, dy];
+  }
+
   private onDown(i: number, p: PageLayer, e: PointerEvent): void {
     if (e.button !== 0) return;
     e.preventDefault();
     const [vx, vy] = this.local(p, e);
     const o = this.selectedObj(i);
     const [x, y] = this.toPdf(p, vx, vy);
-    if (!o || !boundsContain(o.bounds, x, y, 1)) return;
+    if (!o || !boundsContain(this.baseBounds(p, o), x, y, 1)) return;
     p.drag = { pointerId: e.pointerId, csx: e.clientX, csy: e.clientY, vsx: vx, vsy: vy, vx, vy, moving: false };
     try {
       p.root.setPointerCapture(e.pointerId);
@@ -161,7 +198,7 @@ export class EditOverlay {
     }
     const [x, y] = this.toPdf(p, vx, vy);
     const sel = this.selectedObj(i);
-    p.root.classList.toggle("is-over-selection", !!sel && boundsContain(sel.bounds, x, y, 1));
+    p.root.classList.toggle("is-over-selection", !!sel && boundsContain(this.baseBounds(p, sel), x, y, 1));
     const id = this.d.hover(i, x, y)?.id ?? null;
     if (id !== p.hoverId) {
       p.hoverId = id;
@@ -174,15 +211,12 @@ export class EditOverlay {
     const drag = p.drag;
     p.drag = null;
     if (drag?.moving) {
-      const a = this.toPdf(p, drag.vsx, drag.vsy);
-      const b = this.toPdf(p, vx, vy);
-      const dx = b[0] - a[0];
-      const dy = b[1] - a[1];
+      drag.vx = vx;
+      drag.vy = vy;
       const o = this.selectedObj(i);
-      if (o) {
-        const ob = o.bounds;
-        p.expected = { id: o.id, bounds: [ob[0] + dx, ob[1] + dy, ob[2] + dx, ob[3] + dy] };
-      }
+      const base = o ? this.baseBounds(p, o) : null;
+      const [dx, dy] = this.dragDelta(p, drag, base);
+      if (o && base) p.expected = { id: o.id, bounds: shift(base, dx, dy) };
       this.render(i);
       void this.d.move(dx, dy).finally(() => {
         p.expected = null;
@@ -208,13 +242,13 @@ export class EditOverlay {
     if (!p) return;
     const v = p.view.viewport;
     const sel = this.selectedObj(i);
-    let selBox: Box | null = null;
-    if (sel) selBox = this.box(p, p.expected?.id === sel.id ? p.expected.bounds : sel.bounds);
     const moving = !!p.drag?.moving;
-    if (selBox && p.drag && moving) {
-      selBox = { ...selBox, x: selBox.x + p.drag.vx - p.drag.vsx, y: selBox.y + p.drag.vy - p.drag.vsy };
+    let selBounds: Bounds | null = sel ? this.baseBounds(p, sel) : null;
+    if (selBounds && p.drag && moving) {
+      const [dx, dy] = this.dragDelta(p, p.drag, selBounds);
+      selBounds = shift(selBounds, dx, dy);
     }
-    place(p.sel, selBox, v);
+    place(p.sel, selBounds ? this.box(p, selBounds) : null, v);
     p.sel.classList.toggle("is-ghost", moving || !!p.expected);
     const hov = !p.drag && p.hoverId && p.hoverId !== sel?.id ? this.d.objects(i)?.find((o) => o.id === p.hoverId) : undefined;
     place(p.hover, hov ? this.box(p, hov.bounds) : null, v);

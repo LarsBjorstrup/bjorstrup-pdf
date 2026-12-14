@@ -294,6 +294,8 @@ export class ViewerController {
   private contentVersion = 0;
   /** v1.13: indholdsversion pr. øjebliksbillede (seq -> contentVersion). */
   private readonly snapshotContent = new Map<number, number>();
+  /** v1.13 (#1): den indholdsversion, de indlæste bytes faktisk indeholder (gem bruger den). */
+  private loadedContentVersion = 0;
   /** v1.13: noteværktøjer slået fra, mens sideindhold redigeres. */
   private annotationEditingOff = false;
   private params: ToolParams = { highlightColor: "#F2D57E", inkColor: "#1F1D1A", inkThickness: 2, textColor: "#1F1D1A", textSize: 14 };
@@ -625,6 +627,7 @@ export class ViewerController {
     this.state = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
     this.savedHash = "";
     this.snapshotHashes.clear();
+    this.loadedContentVersion = this.contentVersion;
     const storage = doc.annotationStorage as unknown as ModifiedHooks;
     // modSeq bruges stadig til gem-konflikter (review-fund 1); gem-status afgøres af fingeraftrykket (A2).
     storage.onSetModified = () => {
@@ -664,6 +667,7 @@ export class ViewerController {
     this.dirtyCheckModified = false;
     this.contentDirty = false;
     this.snapshotContent.clear();
+    this.loadedContentVersion = this.contentVersion;
     this.annotationEditingOff = false;
     const doc = this.doc;
     if (!doc) return;
@@ -704,6 +708,19 @@ export class ViewerController {
     this.modSeq++;
     if (!this.state.dirty) this.setState({ dirty: true });
   }
+  /** v1.13 (#1): tæller for indholdsændringer; EditController læser den, før bytes til genindlæsning hentes. */
+  getContentVersion(): number {
+    return this.contentVersion;
+  }
+  /** v1.13 (#3): venter på stempler, der er ved at blive indsat, og committer fritekst, så alt ligger i annotationStorage. */
+  async settleAnnotations(): Promise<void> {
+    const doc = this.doc;
+    if (!doc) return;
+    await this.waitForStampImages(doc);
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && this.containerEl.contains(active)) active.blur(); // commit free text
+    this.unselectEditors();
+  }
   /** false = pdf.js' redigeringstilstand NONE, og noteværktøjer kan ikke vælges. */
   async setAnnotationEditing(enabled: boolean): Promise<void> {
     this.annotationEditingOff = !enabled;
@@ -736,7 +753,7 @@ export class ViewerController {
    * Ugemt-status bevares; søgning genudsendes efter første tegning, så FindController kun får dokumentet
    * én gang (af PDFViewer). Afgøres, når den aktuelle side er tegnet (højst 10 s).
    */
-  async reloadBytes(bytes: Uint8Array): Promise<void> {
+  async reloadBytes(bytes: Uint8Array, version?: number): Promise<void> {
     const old = this.requireDoc();
     const gen = this.generation;
     const task = pdfjsLib.getDocument({
@@ -756,11 +773,14 @@ export class ViewerController {
     const view = this.getViewState();
     const query = this.findStatus.query;
     // Ugemte noter er nu bagt ind i bytes: de tæller fremover som ugemt indhold.
+    const preVersion = this.contentVersion;
     if (this.state.dirty && !this.contentDirty) {
       this.contentDirty = true;
       this.contentVersion++;
       this.modSeq++;
     }
+    // #1: `version` er den version, bytes blev hentet for; nyere ændringer er endnu ikke i visningen.
+    this.loadedContentVersion = version === undefined || version === preVersion ? this.contentVersion : version;
     const nextGen = ++this.generation;
     this.earlyTextClick?.clear();
     this.stampQueue = Promise.resolve();
@@ -880,8 +900,9 @@ export class ViewerController {
     this.pushParam(key);
   }
 
-  undo(): void { this.editingAction("undo"); }
-  redo(): void { this.editingAction("redo"); }
+  // v1.13 (#8): under indholdsredigering er noterne bagt ind i PDFium-baseline; fortryd ville skille visning og fil ad.
+  undo(): void { if (!this.annotationEditingOff) this.editingAction("undo"); }
+  redo(): void { if (!this.annotationEditingOff) this.editingAction("redo"); }
   deleteSelected(): void { this.editingAction("delete"); }
   selectAll(): void { this.editingAction("selectAll"); }
   /** D6: fjerner markeringen af editorer og flytter fokus ud af redigeringslaget; sletter aldrig noget. */
@@ -910,6 +931,8 @@ export class ViewerController {
    * Kald udføres efter hinanden, og saveSnapshot venter på igangværende kald (D2).
    */
   addStampFromDataUrl(request: StampRequest): Promise<void> {
+    // v1.13 (#3): nye stempler, mens sideindhold redigeres, ville gå tabt ved næste genindlæsning.
+    if (this.annotationEditingOff) return Promise.reject(new Error("Annotations can't be added while page content is being edited."));
     const gen = this.generation;
     const job = this.stampQueue.then(() => this.insertStamp(request, gen));
     const settled = job.then(
@@ -1046,7 +1069,7 @@ export class ViewerController {
     doc.annotationStorage.resetModified(); // genaktiverer onSetModified: senere ændringer tæller modSeq op
     const seq = this.modSeq;
     this.rememberSnapshot(seq, this.fingerprint());
-    this.snapshotContent.set(seq, this.contentVersion);
+    this.snapshotContent.set(seq, this.loadedContentVersion);
     if (this.snapshotContent.size > SNAPSHOT_HASHES_KEPT) {
       const oldest = this.snapshotContent.keys().next().value;
       if (oldest !== undefined) this.snapshotContent.delete(oldest);
@@ -1070,7 +1093,7 @@ export class ViewerController {
   markSaved(seq: number = this.modSeq): void {
     if (!this.doc) return;
     // v1.13: indholdsændringer er gemt, når øjebliksbilledet havde den nuværende indholdsversion.
-    const content = this.snapshotContent.get(seq) ?? (seq === this.modSeq ? this.contentVersion : -1);
+    const content = this.snapshotContent.get(seq) ?? (seq === this.modSeq ? this.loadedContentVersion : -1);
     if (content === this.contentVersion) this.contentDirty = false;
     const hash = this.snapshotHashes.has(seq) ? (this.snapshotHashes.get(seq) ?? null) : seq === this.modSeq ? this.fingerprint() : null;
     for (const key of [...this.snapshotHashes.keys()]) if (key < seq) this.snapshotHashes.delete(key);
