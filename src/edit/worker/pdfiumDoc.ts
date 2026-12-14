@@ -44,6 +44,8 @@ interface Session {
 }
 
 const FPDF_INCREMENTAL = 1;
+/** RED-071 (Bossman 14.12.2026): Gem og Gem som skriver hele filen igen, så fjernet indhold er fysisk væk. */
+const FPDF_NO_INCREMENTAL = 2;
 
 function objType(code: number): ObjType {
   switch (code) {
@@ -152,12 +154,27 @@ export class PdfiumEngine {
   }
 
   save(sessionId: string): ArrayBuffer {
+    return this.saveDoc(this.session(sessionId).doc, FPDF_INCREMENTAL);
+  }
+
+  /** v1.13 (RED-071): fuld omskrivning af et færdigt dokument (fx PDF.js' gemte udgave) til disk. */
+  rewrite(bytes: Uint8Array, password?: string): ArrayBuffer {
     const m = this.m;
-    const s = this.session(sessionId);
+    const { doc, buf } = this.load(bytes, password);
+    try {
+      return this.saveDoc(doc, FPDF_NO_INCREMENTAL);
+    } finally {
+      m.FPDF_CloseDocument(doc);
+      this.free(buf);
+    }
+  }
+
+  private saveDoc(doc: number, flags: number): ArrayBuffer {
+    const m = this.m;
     const w = m.PDFiumExt_OpenFileWriter();
     if (!w) throw this.fail("internal", "PDFiumExt_OpenFileWriter failed");
     try {
-      if (!m.FPDF_SaveAsCopy(s.doc, w, FPDF_INCREMENTAL)) throw this.fail("internal", "FPDF_SaveAsCopy failed");
+      if (!m.FPDF_SaveAsCopy(doc, w, flags)) throw this.fail("internal", "FPDF_SaveAsCopy failed");
       const size = m.PDFiumExt_GetFileWriterSize(w);
       if (!(size > 0)) throw this.fail("internal", "FPDF_SaveAsCopy produced an empty file");
       const ptr = this.malloc(size);

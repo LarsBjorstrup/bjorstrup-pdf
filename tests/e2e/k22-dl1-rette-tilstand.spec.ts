@@ -36,7 +36,7 @@ test("(a) enter and exit without changes leaves the file untouched", async () =>
   expect(sha256File(file)).toBe(before);
 });
 
-test("(b) moving an image is saved incrementally", async () => {
+test("(b) moving an image is saved as a full rewrite (RED-071)", async () => {
   const dir = tmpDir();
   const file = copyFixture("korpus/06-billeder-figurer.pdf", dir);
   const original = readFileSync(file);
@@ -55,8 +55,10 @@ test("(b) moving an image is saved incrementally", async () => {
   const out = await l.page.evaluate((p) => window.__folioTest!.saveAs(p), file);
   expect(out.result.ok).toBe(true);
   const saved = readFileSync(file);
-  expect(saved.length).toBeGreaterThan(original.length);
-  expect(saved.subarray(0, original.length).equals(original)).toBe(true);
+  // RED-071 (Bossman 14.12.2026): hele filen skrives igen – ingen inkrementel opdatering oven på originalen.
+  expect(saved.subarray(0, original.length).equals(original)).toBe(false);
+  expect(saved.toString("latin1").match(/%%EOF/g)?.length).toBe(1);
+  expect(saved.toString("latin1").match(/startxref/g)?.length).toBe(1);
 
   await exit(l);
   await openDoc(l, file);

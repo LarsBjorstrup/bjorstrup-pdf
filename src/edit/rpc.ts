@@ -97,6 +97,17 @@ export class EditClient {
     });
   }
 
+  /** v1.13 (RED-071): hele filen skrives igen (FPDF_NO_INCREMENTAL). Kopierer input; står i mutationskøen. */
+  rewrite(bytes: Uint8Array, password?: string): Promise<Uint8Array> {
+    const copy = bytes.slice();
+    return this.enqueue(async () => {
+      const args: unknown[] = password === undefined ? [copy] : [copy, password];
+      const result = await this.call<unknown>("rewrite", args, [copy.buffer], this.saveTimeoutMs);
+      if (!(result instanceof Uint8Array)) throw new EditWorkerError("internal", "Edit worker returned no PDF bytes");
+      return result;
+    });
+  }
+
   close(sessionId: string): Promise<void> {
     const prefix = `${sessionId}\u0000`;
     for (const key of [...this.lists.keys()]) if (key.startsWith(prefix)) this.lists.delete(key);

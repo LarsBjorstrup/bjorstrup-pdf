@@ -90,6 +90,10 @@ async function dispatch(method: string, args: unknown[]): Promise<Outcome> {
       const buf = e.save(str(args[0], "sessionId"));
       return { result: new Uint8Array(buf), transfer: [buf] };
     }
+    case "rewrite": {
+      const buf = e.rewrite(bytes(args[0]), optStr(args[1], "password"));
+      return { result: new Uint8Array(buf), transfer: [buf] };
+    }
     case "close":
       e.close(str(args[0], "sessionId"));
       return { result: null };

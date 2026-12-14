@@ -566,7 +566,10 @@ export default function App({
   // ---- save / save as / export ----
   const getSnapshot = async (): Promise<{ bytes: Uint8Array; seq: number } | null> => {
     try {
-      return (await ctrlRef.current?.saveSnapshot()) ?? null;
+      const snap = (await ctrlRef.current?.saveSnapshot()) ?? null;
+      // v1.13 (RED-071): efter indholdsredigering skrives hele filen igen.
+      if (snap && editRef.current) return { ...snap, bytes: await editRef.current.prepareSave(snap.bytes) };
+      return snap;
     } catch (err) {
       notify(`The document could not be prepared for saving${err instanceof Error ? `: ${err.message}` : "."}`, "error");
       return null;

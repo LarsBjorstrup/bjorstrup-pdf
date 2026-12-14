@@ -70,6 +70,8 @@ export class EditController {
   private readonly factory: () => EditClient;
   private clientP: Promise<EditClient> | null = null;
   private client: EditClient | null = null;
+  /** v1.13 (RED-071): sideindhold er ændret i dette dokument, så Gem skriver hele filen igen. */
+  private contentEdited = false;
   private sid: string | null = null;
   private readonly st: EditState = { active: false, busy: false, selectedId: null, reloadMs: [], reloadCount: 0, lastError: null };
   private selPage = -1;
@@ -180,7 +182,19 @@ export class EditController {
     await this.leave();
   }
 
+  /**
+   * v1.13 (RED-071, Bossman 14.12.2026): er sideindhold ændret, skrives hele filen igen (ikke inkrementelt),
+   * så fjernet eller flyttet indhold ikke ligger tilbage i filen. Uden indholdsændringer returneres bytes uændret.
+   */
+  async prepareSave(bytes: Uint8Array): Promise<Uint8Array> {
+    if (!this.contentEdited) return bytes;
+    await this.waitIdle();
+    const c = await this.ensureClient();
+    return c.rewrite(bytes, this.host.password());
+  }
+
   async closeDocument(): Promise<void> {
+    this.contentEdited = false;
     if (this.entering) await this.entering;
     this.closing = true;
     this.clearTimer();
@@ -252,6 +266,7 @@ export class EditController {
       const c = this.client;
       if (!sid || !c) return;
       const res = await c.apply(sid, { op: "translate", id, dx, dy });
+      this.contentEdited = true;
       this.host.markContentDirty();
       this.merge(res.changed);
       this.scheduleReload(t0);
