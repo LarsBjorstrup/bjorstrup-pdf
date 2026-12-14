@@ -14,7 +14,7 @@ import { SettingsStore } from "./settings";
 import { sanitizeSettingsPatch } from "./settingsCore";
 import { FUSE_ENABLE_NODE_CLI_INSPECT, fuseEnabled, readFuseWireFromFile } from "./fuseCore";
 import { initStartLog, startLog, startLogError } from "./startLog";
-import { GROK_ROOT, MOVED_PATHS, testDataPaths, testDataRoot } from "./testDataCore";
+import { GROK_ROOT, MOVED_PATHS, isOnC, testDataPaths, testDataRoot } from "./testDataCore";
 import { allowTestHooks, debugEnvNames, debugSwitchNames, hasDebugSwitch, isCompiledTestBuild, testSavePath } from "./testModeCore";
 import { UpdaterService } from "./updater";
 import {
@@ -36,23 +36,34 @@ const edition = detectEdition({ isPackaged: app.isPackaged, env: process.env });
 // Kontrolvarianten «STYRBAR» genkendes på exe-navnet: egen datamappe og (sammen med sikringen) N7-tilladelse.
 const styrbar = app.isPackaged && !isCompiledTestBuild() && /STYRBAR/i.test(path.basename(process.execPath));
 const userDataOverride = allowTestHooks(app.isPackaged, process.env) ? process.env.BJPDF_TEST_USER_DATA : undefined;
-if (userDataOverride) {
-  // Testoverstyringen vinder altid.
-  app.setPath("userData", path.resolve(userDataOverride));
-} else if (isCompiledTestBuild() && app.isPackaged && process.platform === "win32") {
+if (isCompiledTestBuild() && app.isPackaged && process.platform === "win32") {
   // v1.13 (Esters startkriterie): testbygningens profil, cache, logs, nedbrudsdumps og midlertidige filer
-  // ligger under D:\GoogleDrev\Grok\ – aldrig på C:. Findes Grok-mappen ikke, starter testbygningen ikke.
-  if (!existsSync(GROK_ROOT)) {
-    dialog.showErrorBox("Bjorstrup-PDF TEST", "The test build only runs when D:\\GoogleDrev\\Grok exists (test data must never be stored on C:).");
+  // ligger altid under D:\GoogleDrev\Grok\ – aldrig på C:. Findes Grok-mappen ikke, starter testbygningen ikke.
+  // En testoverstyring (BJPDF_TEST_USER_DATA) må kun flytte userData og aldrig til C:.
+  const stop = (msg: string): never => {
+    dialog.showErrorBox("Bjorstrup-PDF TEST", msg);
     process.exit(1);
+  };
+  if (!existsSync(GROK_ROOT)) stop("The test build only runs when D:\\GoogleDrev\\Grok exists (test data must never be stored on C:).");
+  if (userDataOverride && isOnC(path.resolve(userDataOverride))) stop("BJPDF_TEST_USER_DATA must not point to drive C:.");
+  try {
+    const paths = testDataPaths(testDataRoot(process.env));
+    for (const name of MOVED_PATHS) {
+      mkdirSync(paths[name], { recursive: true });
+      app.setPath(name, paths[name]);
+    }
+    if (userDataOverride) {
+      mkdirSync(path.resolve(userDataOverride), { recursive: true });
+      app.setPath("userData", path.resolve(userDataOverride));
+    }
+    process.env.TEMP = paths.temp;
+    process.env.TMP = paths.temp;
+  } catch (e) {
+    stop("Could not create the test data folders under D:\\GoogleDrev\\Grok: " + (e instanceof Error ? e.message : String(e)));
   }
-  const paths = testDataPaths(testDataRoot(process.env));
-  for (const name of MOVED_PATHS) {
-    mkdirSync(paths[name], { recursive: true });
-    app.setPath(name, paths[name]);
-  }
-  process.env.TEMP = paths.temp;
-  process.env.TMP = paths.temp;
+} else if (userDataOverride) {
+  // Testoverstyringen (udvikling og e2e på Linux).
+  app.setPath("userData", path.resolve(userDataOverride));
 } else {
   // B5: den portable udgave har sin egen datamappe og deler aldrig data med den installerede.
   // Enkeltinstans-låsen følger userData, så de to udgaver kan køre samtidig (tilsigtet).

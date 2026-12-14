@@ -1,3 +1,4 @@
+// v1.13 (RED-107): én kopi af pdfium.wasm – Vite udsender den som asset (samme fil som bibliotekets egen henvisning).
 import { EditClient } from "./rpc";
 import { EditWorkerError, type Bounds, type ObjInfo } from "./protocol";
 import { evaluateEntry } from "./entryRules";
@@ -59,8 +60,8 @@ type EnterResult = { ok: boolean; refused?: string };
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 function wasmUrl(): string {
-  const base = typeof document !== "undefined" ? document.baseURI : "file:///";
-  return new URL("pdfium/pdfium.wasm", base).href;
+  // Vite udsender filen som asset (new URL med import.meta.url) – samme fil som bibliotekets egen henvisning.
+  return new URL("../../node_modules/@embedpdf/pdfium/dist/pdfium.wasm", import.meta.url).href;
 }
 
 function describe(o: ObjInfo): string {
@@ -239,7 +240,8 @@ export class EditController {
    * så fjernet eller flyttet indhold ikke ligger tilbage i filen. Uden indholdsændringer returneres bytes uændret.
    */
   async prepareSave(bytes: Uint8Array): Promise<Uint8Array> {
-    await this.flush();
+    // Review N2: inde i hold() er der allerede flushet; et nyt flush her kan vente på en udskudt genindlæsning.
+    if (this.holds === 0) await this.flush();
     if (!this.contentEdited) return bytes;
     const c = await this.ensureClient();
     return c.rewrite(bytes, this.host.password());

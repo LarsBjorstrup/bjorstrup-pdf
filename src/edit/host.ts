@@ -16,7 +16,8 @@ const RENDERING_FINISHED = 3;
 export function createEditHost(viewer: ViewerController, opts: EditHostOptions): EditHost {
   return {
     // Noter, der kun findes i pdf.js (også gemte, men ikke genindlæste), bages ind, ellers bruges de indlæste bytes.
-    getBaselineBytes: () => (viewer.hasPendingAnnotations() ? viewer.saveBytes() : viewer.currentBytes()),
+    // Review N1: workeren overtager bufferen, så viewerens egne bytes må aldrig sendes direkte.
+    getBaselineBytes: async () => (viewer.hasPendingAnnotations() ? viewer.saveBytes() : (await viewer.currentBytes()).slice()),
     password: () => opts.password(),
     pageCount: () => viewer.pagesCount,
     // #15: geometri er tilgængelig, også mens siden tegnes; viewport læses levende.

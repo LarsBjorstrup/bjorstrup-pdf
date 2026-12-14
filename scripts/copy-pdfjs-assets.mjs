@@ -1,6 +1,6 @@
 // Copies the pdf.js runtime assets (CMaps, standard fonts, wasm decoders, ICC profiles)
 // into public/pdfjs so they are served locally from the app origin.
-import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,13 +26,4 @@ for (const dir of ["cmaps", "standard_fonts", "wasm", "iccs"]) {
   console.log(`Copied pdfjs-dist/${dir} -> public/pdfjs/${dir}`);
 }
 
-// PDFium wasm for the content-editing worker, served locally from public/pdfium.
-const pdfiumWasm = path.join(root, "node_modules", "@embedpdf", "pdfium", "dist", "pdfium.wasm");
-const pdfiumTarget = path.join(root, "public", "pdfium");
-if (!existsSync(pdfiumWasm)) {
-  console.error("@embedpdf/pdfium is not installed (dist/pdfium.wasm missing). Run npm install first.");
-  process.exit(1);
-}
-mkdirSync(pdfiumTarget, { recursive: true });
-copyFileSync(pdfiumWasm, path.join(pdfiumTarget, "pdfium.wasm"));
-console.log("Copied @embedpdf/pdfium/dist/pdfium.wasm -> public/pdfium/pdfium.wasm");
+// v1.13 (RED-107): pdfium.wasm kopieres ikke længere hertil; Vite udsender den én gang som asset (EditController).

@@ -14,6 +14,8 @@ files:
   - "!**/node_modules/scheduler/**"
   # v1.04: pdf.js' valgfri Node-canvas (Linux-binær, 35 MB) bruges aldrig i Electron-rendereren.
   - "!**/node_modules/@napi-rs/**"
+  # v1.13 (RED-107): PDFium (wasm og JS) er bundtet af Vite i dist; node_modules-kopien skal ikke med.
+  - "!**/node_modules/@embedpdf/**"
 asar: true
 linux:
   icon: build/icon.png
