@@ -210,13 +210,13 @@ export class EditController {
         // Visningen beholder noterne i pdf.js; kun note-genkendelsen ved klik kan mangle.
         console.error(e);
       }
-      // Review H3: dokumentet kan være lukket eller motoren udskiftet, mens visningen blev indlæst.
-      if (this.closing || this.client !== client) {
-        await client.close(sid).catch(() => undefined);
-        await this.host.setAnnotationEditing(true).catch(() => undefined);
-        this.emit();
-        return { ok: false, refused: "The document changed while Edit was opening." };
-      }
+    }
+    // Review H3: dokumentet kan være lukket eller motoren udskiftet, mens visningen blev indlæst.
+    if (this.closing || this.client !== client) {
+      await client.close(sid).catch(() => undefined);
+      await this.host.setAnnotationEditing(true).catch(() => undefined);
+      this.emit();
+      return this.closing ? { ok: false } : { ok: false, refused: "The document changed while Edit was opening." };
     }
     this.sid = sid;
     this.cache.clear();

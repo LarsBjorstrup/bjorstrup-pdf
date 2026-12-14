@@ -798,6 +798,7 @@ export class ViewerController {
     for (const page of Array.from(c.querySelectorAll<HTMLElement>(".page[data-page-number]"))) {
       const canvas = page.querySelector<HTMLCanvasElement>("canvas");
       if (!canvas || canvas.width === 0 || canvas.height === 0) continue;
+      if (page.classList.contains("loadingIcon") || page.querySelector(".loadingIcon") || canvas.hidden) continue; // kun færdigtegnede sider (review 1)
       const r = page.getBoundingClientRect();
       if (r.bottom < cRect.top || r.top > cRect.bottom) continue; // kun synlige sider
       const cr = canvas.getBoundingClientRect();
@@ -815,7 +816,7 @@ export class ViewerController {
       const filters: string[] = [];
       for (let el: HTMLElement | null = canvas; el && el !== c; el = el.parentElement) {
         const f = getComputedStyle(el).filter;
-        if (f && f !== "none") filters.unshift(f);
+        if (f && f !== "none") filters.push(f); // inderste først, som CSS anvender dem
       }
       copy.style.cssText = "position:absolute;background:#fff;box-shadow:none;" +
         (filters.length ? "filter:" + filters.join(" ") + ";" : "") +
@@ -847,12 +848,16 @@ export class ViewerController {
     };
     // Sider, der ikke findes i det nye dokument, kommer aldrig (review M3).
     const onInit = (): void => {
-      const n = this.doc?.numPages ?? 0;
+      const n = this.pagesCount;
+      if (n <= 0) return;
       for (const p of Array.from(waiting)) if (p > n) waiting.delete(p);
       if (waiting.size === 0) release();
     };
     // Brugeren må aldrig klikke i et billede, der ikke er sandt (review M3).
-    const onUser = (): void => this.clearFreeze();
+    const onUser = (e: Event): void => {
+      if (e instanceof KeyboardEvent && ["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
+      this.clearFreeze();
+    };
     this.bus.on("pagerendered", onRendered);
     this.bus.on("pagesinit", onInit);
     c.addEventListener("pointerdown", onUser, true);
