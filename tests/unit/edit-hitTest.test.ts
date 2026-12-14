@@ -31,4 +31,17 @@ describe("hitTest", () => {
     expect(hitTest([a, b], 500, 50, PAGE_AREA)).toBeNull();
     expect(hitTest([], 1, 1, PAGE_AREA)).toBeNull();
   });
+
+  // v1.14 (A4): objekter uden areal kan ikke vælges.
+  it("ignores objects without area (an invisible 0 x 0 text object)", () => {
+    const zero: ObjInfo = { id: "z", page: 0, z: 9, type: "text", bounds: [100, 100, 100, 100], editable: true };
+    const real: ObjInfo = { id: "r", page: 0, z: 1, type: "text", bounds: [90, 90, 120, 110], editable: true };
+    expect(hitTest([zero, real], 100, 100, 10000)?.id).toBe("r");
+    expect(hitTest([zero], 100, 100, 10000)).toBeNull();
+  });
+
+  it("still selects a thin line (path with height 0)", () => {
+    const line: ObjInfo = { id: "l", page: 0, z: 1, type: "path", bounds: [10, 50, 200, 50], editable: true };
+    expect(hitTest([line], 100, 50, 10000)?.id).toBe("l");
+  });
 });

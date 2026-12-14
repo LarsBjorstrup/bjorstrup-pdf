@@ -2,7 +2,7 @@
 import { EditClient } from "./rpc";
 import { EditWorkerError, type Bounds, type ObjInfo } from "./protocol";
 import { evaluateEntry } from "./entryRules";
-import { boundsContain, hitTest, isBackground } from "./hitTest";
+import { boundsContain, hitTest } from "./hitTest";
 import { EditOverlay, TYPE_LABEL, type OverlayDelegate } from "./EditOverlay";
 
 export interface PageViewLike {
@@ -29,6 +29,8 @@ export interface EditHost {
   setAnnotationEditing(enabled: boolean): Promise<void>;
   /** Finishes stamps being inserted and commits free text, so pdf.js' annotation storage is complete. */
   settleAnnotations(): Promise<void>;
+  /** v1.14: noter, der kun findes i pdf.js (ikke i de indlæste bytes). */
+  hasPendingAnnotations?(): boolean;
   getAnnotationRects(pageIndex: number): Promise<Bounds[]>;
   onPageRendered(cb: (pageIndex: number) => void): () => void;
   markContentDirty(): void;
@@ -106,6 +108,43 @@ export class EditController {
     this.factory = clientFactory ?? (() => EditClient.create());
   }
 
+  isEntering(): boolean {
+    return this.entering !== null;
+  }
+
+  // v1.14 (A3): Edit/Done som ønsket tilstand. Hvert tryk på E vender det ønskede; en enkelt løkke får virkeligheden til at
+  // stemme, uden at to åbninger eller lukninger overlapper. Før kunne et tryk, mens Edit stadig åbnede, blive væk
+  // (eller to hurtige tryk ende i Edit), og noteværktøjerne stod så slået fra.
+  private want = false;
+  private recon: Promise<EnterResult | null> | null = null;
+
+  toggle(): Promise<EnterResult | null> {
+    if (!this.recon) this.want = this.st.active;
+    this.want = !this.want;
+    return this.reconcile();
+  }
+
+  private reconcile(): Promise<EnterResult | null> {
+    this.recon ??= (async () => {
+      let last: EnterResult | null = null;
+      try {
+        while (this.want !== this.st.active && !this.closing) {
+          if (this.want) {
+            last = await this.enter();
+            if (!last.ok) this.want = false;
+          } else {
+            await this.exit();
+            if (this.st.active) this.want = true; // Done kunne ikke gennemføres; Edit forbliver slået til
+          }
+        }
+      } finally {
+        this.recon = null;
+      }
+      return last;
+    })();
+    return this.recon;
+  }
+
   enter(): Promise<EnterResult> {
     if (this.st.active) return Promise.resolve({ ok: true });
     this.entering ??= this.doEnter().finally(() => {
@@ -127,12 +166,18 @@ export class EditController {
     let sid: string | null = null;
     let notice: string | undefined;
     let refused: string | null = null;
+    let viewCopy: Uint8Array | null = null;
+    let baselineVersion = 0;
     try {
       // #3: tools off and pending stamps/free text settled BEFORE the baseline is taken, so nothing exists
       // only in pdf.js' annotation storage when the first reload replaces it.
       await this.host.setAnnotationEditing(false);
       await this.host.settleAnnotations();
+      // v1.14 (A2): findes nye noter kun i pdf.js, indlæses baseline i visningen, så noternes rammer kendes.
+      const needsViewReload = this.host.hasPendingAnnotations?.() ?? false;
+      baselineVersion = this.host.contentVersion();
       const baseline = await this.host.getBaselineBytes();
+      if (needsViewReload) viewCopy = baseline.slice();
       const pw = this.host.password();
       const verdict = evaluateEntry(await client.probe(baseline, pw));
       if (!verdict.allow) {
@@ -151,6 +196,14 @@ export class EditController {
       await this.host.setAnnotationEditing(true).catch(() => undefined);
       this.emit();
       return { ok: false, refused: refused ?? "Editing is not available for this document." };
+    }
+    if (viewCopy) {
+      try {
+        await this.host.reload(viewCopy, baselineVersion);
+      } catch (e) {
+        // Visningen beholder noterne i pdf.js; kun note-genkendelsen ved klik kan mangle.
+        console.error(e);
+      }
     }
     this.sid = sid;
     this.cache.clear();
@@ -294,15 +347,14 @@ export class EditController {
     const objs = await this.listObjects(page1);
     if (stale()) return null;
     const area = this.pageArea(i);
-    const hit = hitTest(objs, x, y, area);
-    if (!hit || isBackground(hit, area)) {
-      const rects = await this.host.getAnnotationRects(i).catch((): Bounds[] => []);
-      if (stale()) return null;
-      if (rects.some((r) => boundsContain(r, x, y))) {
-        this.setSel(null, -1, ANNOTATION_STATUS);
-        return null;
-      }
+    // v1.14 (A2): en note vinder altid over indholdet under den, så teksten ikke vælges eller flyttes ved en fejl.
+    const rects = await this.host.getAnnotationRects(i).catch((): Bounds[] => []);
+    if (stale()) return null;
+    if (rects.some((r) => boundsContain(r, x, y))) {
+      this.setSel(null, -1, ANNOTATION_STATUS);
+      return null;
     }
+    const hit = hitTest(objs, x, y, area);
     if (!hit) {
       this.setSel(null, -1, EDIT_STATUS);
       return null;

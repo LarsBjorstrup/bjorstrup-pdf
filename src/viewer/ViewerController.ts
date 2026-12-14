@@ -252,6 +252,9 @@ export async function requiresPassword(bytes: Uint8Array): Promise<boolean> {
 /** pdf.js-typningerne erklærer callbacks som null; de er reelt skrivbare. */
 interface ModifiedHooks { onSetModified: (() => void) | null; onResetModified: (() => void) | null }
 
+/** pdf.js AnnotationType: tekst, fritekst, linje, firkant, cirkel, polygon, polylinje, markering, understreg, bølget, gennemstreg, stempel, indsæt, frihånd, filvedhæftning. */
+const NOTE_ANNOTATION_TYPES = new Set([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17]);
+
 export class ViewerController {
   readonly events = new Emitter<ViewerEvents>();
   private readonly bus = new EventBus();
@@ -656,6 +659,7 @@ export class ViewerController {
 
   /** Closes the document; cancels in-flight opens and async work of the previous generation. */
   async close(): Promise<void> {
+    this.clearFreeze();
     this.generation++;
     this.earlyTextClick?.clear();
     // Review D1/D2 fund 5: et hængende stempeljob fra det gamle dokument må ikke blokere det nye.
@@ -731,9 +735,11 @@ export class ViewerController {
   /** Noternes rektangler (PDF-brugerrum, normaliseret til venstre, bund, højre, top). */
   async getAnnotationRects(pageIndex: number): Promise<Array<[number, number, number, number]>> {
     const page = await this.requireDoc().getPage(pageIndex + 1);
-    const annots = (await page.getAnnotations()) as Array<{ rect?: number[] }>;
+    const annots = (await page.getAnnotations()) as Array<{ rect?: number[]; annotationType?: number }>;
     const out: Array<[number, number, number, number]> = [];
     for (const a of annots) {
+      // v1.14: kun egentlige noter. Links, pop-ups og formularfelter ligger ofte oven på tekst og er ikke noter.
+      if (a.annotationType !== undefined && !NOTE_ANNOTATION_TYPES.has(a.annotationType)) continue;
       const r = a.rect;
       if (!r || r.length !== 4 || !r.every(Number.isFinite)) continue;
       const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = r;
@@ -746,6 +752,71 @@ export class ViewerController {
     const fn = (e: { pageNumber: number }): void => cb(e.pageNumber - 1);
     this.bus.on("pagerendered", fn);
     return () => this.bus.off("pagerendered", fn);
+  }
+
+  // v1.14 (RED-042, A1): dobbeltbuffer ved genindlæsning. Før PDF.js skifter dokument, lægges et stillbillede af de
+  // tegnede sider oven på visningen; det fjernes, når de nye sider er tegnet. Så blinker siden ikke hvidt.
+  private freezeEl: HTMLDivElement | null = null;
+  private freezeTimer = 0;
+  private freezeOff: (() => void) | null = null;
+
+  /** Fjerner stillbilledet (idempotent). */
+  clearFreeze(): void {
+    window.clearTimeout(this.freezeTimer);
+    this.freezeOff?.();
+    this.freezeOff = null;
+    this.freezeEl?.remove();
+    this.freezeEl = null;
+  }
+
+  private freezePages(): void {
+    this.clearFreeze();
+    const c = this.containerEl;
+    const cRect = c.getBoundingClientRect();
+    const layer = document.createElement("div");
+    layer.className = "bj-freeze";
+    layer.setAttribute("aria-hidden", "true");
+    layer.style.cssText = "position:absolute;left:0;top:0;width:100%;height:0;pointer-events:none;z-index:50;";
+    const waiting = new Set<number>();
+    for (const page of Array.from(c.querySelectorAll<HTMLElement>(".page[data-page-number]"))) {
+      const canvas = page.querySelector<HTMLCanvasElement>("canvas");
+      if (!canvas || canvas.width === 0 || canvas.height === 0) continue;
+      const r = page.getBoundingClientRect();
+      if (r.bottom < cRect.top || r.top > cRect.bottom) continue; // kun synlige sider
+      const cr = canvas.getBoundingClientRect();
+      const copy = document.createElement("canvas");
+      copy.width = canvas.width;
+      copy.height = canvas.height;
+      const g = copy.getContext("2d");
+      if (!g) continue;
+      try {
+        g.drawImage(canvas, 0, 0);
+      } catch {
+        continue;
+      }
+      if (c.classList.contains("folio-night")) copy.style.filter = "invert(0.92) hue-rotate(180deg)";
+      copy.style.cssText += "position:absolute;background:#fff;box-shadow:none;" +
+        "left:" + (cr.left - cRect.left + c.scrollLeft) + "px;top:" + (cr.top - cRect.top + c.scrollTop) + "px;" +
+        "width:" + cr.width + "px;height:" + cr.height + "px;";
+      layer.appendChild(copy);
+      waiting.add(Number(page.dataset.pageNumber));
+    }
+    if (waiting.size === 0) return;
+    c.appendChild(layer);
+    this.freezeEl = layer;
+    const fn = (e: { pageNumber: number }): void => {
+      waiting.delete(e.pageNumber);
+      if (waiting.size > 0) return;
+      // To billedrammer, så den nye tegning er malet, før stillbilledet forsvinder.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (this.freezeEl === layer) this.clearFreeze();
+      }));
+    };
+    this.bus.on("pagerendered", fn);
+    this.freezeOff = () => this.bus.off("pagerendered", fn);
+    this.freezeTimer = window.setTimeout(() => {
+      if (this.freezeEl === layer) this.clearFreeze();
+    }, 6000);
   }
 
   /**
@@ -809,6 +880,7 @@ export class ViewerController {
     const inited = this.waitForEvent<unknown>("pagesinit", () => true, 30_000);
     const rendered = this.waitForEvent<{ pageNumber: number }>("pagerendered", (e) => e.pageNumber === view.page, 10_000);
     detach(this.finder);
+    this.freezePages();
     this.viewer.setDocument(doc);
     this.link.setDocument(doc, null);
     void old.loadingTask.destroy();

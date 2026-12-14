@@ -790,15 +790,12 @@ export default function App({
   const toggleEdit = useStableCallback(async () => {
     const ec = editRef.current;
     if (!ec || !ctrlRef.current?.pdfDocument) return;
-    if (ec.state().active) {
-      await ec.exit();
-      return;
-    }
-    setSignatureOpen(false);
+    // v1.14 (A3): et tryk på E, mens Edit stadig åbner, skal lukke igen, når det er åbnet. exit() venter på åbningen.
+    if (!ec.state().active) setSignatureOpen(false);
     const hadUndo = ctrlRef.current?.editorState.canUndo ?? false;
-    const r = await ec.enter();
-    if (!r.ok && r.refused && lastToast.current !== r.refused) notify(r.refused, "error");
-    if (r.ok && hadUndo) notify("Annotation undo history is cleared when you edit page content.", "info");
+    const r = await ec.toggle();
+    if (r && !r.ok && r.refused && lastToast.current !== r.refused) notify(r.refused, "error");
+    if (r?.ok && hadUndo && ec.state().active) notify("Annotation undo history is cleared when you edit page content.", "info");
   });
   const setToolParam = useStableCallback(<K extends keyof ToolParams>(key: K, value: ToolParams[K]) => {
     const c = ctrlRef.current;

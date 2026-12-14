@@ -55,7 +55,7 @@ class FakeClient {
   }
 }
 
-function setup(annotations: Bounds[] = []) {
+function setup(annotations: Bounds[] = [], extra: Partial<EditHost> = {}) {
   const log: string[] = [];
   const client = new FakeClient();
   const ctrl = { reloadFailures: 0, version: 0 };
@@ -97,6 +97,7 @@ function setup(annotations: Bounds[] = []) {
     setStatus: (message) => {
       log.push(`status:${message ?? "null"}`);
     },
+    ...extra,
   };
   const ctl = new EditController(host, () => client as unknown as EditClient);
   return { ctl, client, log, ctrl };
@@ -273,5 +274,76 @@ describe("EditController", () => {
     expect(await second).toBe("o1");
     expect(await first).toBeNull();
     expect(ctl.state().selectedId).toBe("o1");
+  });
+
+  // v1.14 (A2): en note vinder over indholdet under den.
+  it("an annotation wins over the text under it", async () => {
+    const { ctl, log } = setup([[5, 5, 55, 35]]);
+    await ctl.enter();
+    const id = await ctl.selectAt(1, 20, 20); // o1 (text) ligger under noten
+    expect(id).toBeNull();
+    expect(ctl.state().selectedId).toBeNull();
+    expect(log).toContain("status:" + ANNOTATION_STATUS);
+  });
+
+  it("content outside every annotation is still selectable", async () => {
+    const { ctl } = setup([[200, 200, 220, 220]]);
+    await ctl.enter();
+    expect(await ctl.selectAt(1, 20, 20)).toBe("o1");
+  });
+
+  // v1.14 (A2): noter, der kun findes i pdf.js, indlæses i visningen, så deres rammer kendes.
+  it("reloads the view on entry when notes only exist in pdf.js", async () => {
+    const { ctl, log } = setup([], { hasPendingAnnotations: () => true });
+    await ctl.enter();
+    expect(log.indexOf("reload")).toBeGreaterThan(log.indexOf("baseline"));
+    const none = setup([], { hasPendingAnnotations: () => false });
+    await none.ctl.enter();
+    expect(none.log).not.toContain("reload");
+  });
+
+  // v1.14 (A3): E, mens Edit stadig åbner, skal lukke igen og efterlade noteværktøjerne slået til.
+  it("exit during entry waits for the entry, leaves, and re-enables the annotation tools last", async () => {
+    const { ctl, log } = setup();
+    const entering = ctl.enter();
+    expect(ctl.isEntering()).toBe(true);
+    const exiting = ctl.exit();
+    await Promise.all([entering, exiting]);
+    expect(ctl.state().active).toBe(false);
+    const annots = log.filter((l) => l.startsWith("annot:"));
+    expect(annots[annots.length - 1]).toBe("annot:true");
+  });
+
+  it("toggle follows the number of presses, even when pressed while Edit is still opening", async () => {
+    for (const n of [1, 2, 3, 4, 5, 6]) {
+      const { ctl, log } = setup();
+      const all = Array.from({ length: n }, () => ctl.toggle());
+      await Promise.all(all);
+      expect(ctl.state().active, "tryk: " + n).toBe(n % 2 === 1);
+      if (n % 2 === 0) {
+        const annots = log.filter((l) => l.startsWith("annot:"));
+        expect(annots[annots.length - 1]).toBe("annot:true");
+      }
+    }
+  });
+
+  it("toggle after the previous toggle finished starts from the real state", async () => {
+    const { ctl } = setup();
+    await ctl.toggle();
+    expect(ctl.state().active).toBe(true);
+    await ctl.toggle();
+    expect(ctl.state().active).toBe(false);
+    await Promise.all([ctl.toggle(), ctl.toggle(), ctl.toggle()]);
+    expect(ctl.state().active).toBe(true);
+  });
+
+  it("a refused entry cancels the pending toggle and leaves the tools enabled", async () => {
+    const { ctl, client, log } = setup();
+    client.probeResult = { ...client.probeResult, signatures: 1 };
+    const r = await Promise.all([ctl.toggle(), ctl.toggle(), ctl.toggle()]);
+    expect(ctl.state().active).toBe(false);
+    expect(r[0]?.ok).toBe(false);
+    const annots = log.filter((l) => l.startsWith("annot:"));
+    expect(annots[annots.length - 1]).toBe("annot:true");
   });
 });

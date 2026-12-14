@@ -38,6 +38,7 @@ export function createEditHost(viewer: ViewerController, opts: EditHostOptions):
     contentVersion: () => viewer.getContentVersion(),
     setAnnotationEditing: (enabled: boolean) => viewer.setAnnotationEditing(enabled),
     settleAnnotations: () => viewer.settleAnnotations(),
+    hasPendingAnnotations: () => viewer.hasPendingAnnotations(),
     getAnnotationRects: (pageIndex: number): Promise<Bounds[]> => viewer.getAnnotationRects(pageIndex),
     onPageRendered: (cb: (pageIndex: number) => void) => viewer.onPageRendered(cb),
     markContentDirty: () => {
