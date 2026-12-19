@@ -1,4 +1,4 @@
-/* Page content editing (v1.13, delivery 1): overlay per page above text and annotation layers. */
+/* Page content editing (v1.13, delivery 1; v1.15, delivery 2): overlay per page above text and annotation layers. */
 .bjpdf-edit-layer {
   position: absolute;
   inset: 0;
@@ -13,6 +13,18 @@
 }
 .bjpdf-edit-layer.is-dragging {
   cursor: grabbing;
+}
+/* v1.15 (A5): a press that started on an annotation never moves anything. */
+.bjpdf-edit-layer.is-blocked {
+  cursor: not-allowed;
+}
+.bjpdf-edit-layer[data-scale="nwse"],
+.bjpdf-edit-layer[data-scale="nwse"] * {
+  cursor: nwse-resize;
+}
+.bjpdf-edit-layer[data-scale="nesw"],
+.bjpdf-edit-layer[data-scale="nesw"] * {
+  cursor: nesw-resize;
 }
 .bjpdf-edit-layer [hidden] {
   display: none !important;
@@ -45,18 +57,57 @@
   outline-style: dashed;
   background: var(--accent-soft);
 }
+.bjpdf-edit-sel.is-editing {
+  outline-style: dotted;
+}
+/* v1.15: interactive corner handles; the selection frame itself stays click-through. */
 .bjpdf-edit-handle {
   position: absolute;
-  width: 0.5rem;
-  height: 0.5rem;
+  width: 0.625rem;
+  height: 0.625rem;
   box-sizing: border-box;
   background: var(--panel);
   border: 1px solid var(--accent);
+  pointer-events: auto;
+  touch-action: none;
 }
-.bjpdf-edit-sel.is-ghost .bjpdf-edit-handle {
+/* Larger hit area than the visible square. */
+.bjpdf-edit-handle::before {
+  content: "";
+  position: absolute;
+  inset: -0.25rem;
+}
+.bjpdf-edit-sel.is-ghost .bjpdf-edit-handle,
+.bjpdf-edit-sel.is-editing .bjpdf-edit-handle {
   display: none;
 }
-.bjpdf-edit-handle-nw { left: -0.25rem; top: -0.25rem; }
-.bjpdf-edit-handle-ne { right: -0.25rem; top: -0.25rem; }
-.bjpdf-edit-handle-sw { left: -0.25rem; bottom: -0.25rem; }
-.bjpdf-edit-handle-se { right: -0.25rem; bottom: -0.25rem; }
+.bjpdf-edit-handle-nw { left: -0.3125rem; top: -0.3125rem; cursor: nwse-resize; }
+.bjpdf-edit-handle-ne { right: -0.3125rem; top: -0.3125rem; cursor: nesw-resize; }
+.bjpdf-edit-handle-sw { left: -0.3125rem; bottom: -0.3125rem; cursor: nesw-resize; }
+.bjpdf-edit-handle-se { right: -0.3125rem; bottom: -0.3125rem; cursor: nwse-resize; }
+/* v1.15: inline text editing. Sizes in rem, so nothing is clipped at Extra large. */
+.bjpdf-edit-text-input {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  min-width: 8rem;
+  height: auto;
+  min-height: 1.75rem;
+  margin: 0;
+  padding: 0.125rem 0.375rem;
+  transform: translateY(-50%);
+  font: inherit;
+  font-size: clamp(1rem, var(--bjpdf-edit-text-size, 1rem), 4rem);
+  line-height: 1.3;
+  color: var(--text, CanvasText);
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 0.125rem;
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  box-shadow: 0 0.125rem 0.5rem rgb(0 0 0 / 25%);
+  pointer-events: auto;
+  touch-action: auto;
+  user-select: text;
+  cursor: text;
+}

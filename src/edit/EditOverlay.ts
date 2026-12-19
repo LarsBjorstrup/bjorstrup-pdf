@@ -13,20 +13,47 @@ export const TYPE_LABEL: Record<ObjType, string> = {
 
 export interface OverlayDelegate {
   objects(pageIndex: number): ObjInfo[] | undefined;
+  /** v1.15 (A5): sidens cachede noterammer (PDF-punkter); undefined indtil de er indlæst. */
+  annotRects(pageIndex: number): readonly Bounds[] | undefined;
   ensureObjects(pageIndex: number): Promise<void>;
   hover(pageIndex: number, x: number, y: number): ObjInfo | null;
   click(pageIndex: number, x: number, y: number): void;
+  /** v1.15 (A5): et tryk, der startede på en note, er sluppet – uanset hvor. */
+  annotation(pageIndex: number): void;
+  doubleClick(pageIndex: number, x: number, y: number): void;
   selection(): { id: string; page: number } | null;
   move(dx: number, dy: number): Promise<void>;
+  scale(sx: number, sy: number, anchorX: number, anchorY: number): Promise<void>;
+  editText(text: string): Promise<boolean>;
+  /** The inline text editor opened or closed. */
+  textEditorChanged(): void;
 }
 
+type Handle = "nw" | "ne" | "sw" | "se";
+const HANDLES: readonly Handle[] = ["nw", "ne", "sw", "se"];
+const OPPOSITE: Record<Handle, Handle> = { nw: "se", ne: "sw", sw: "ne", se: "nw" };
+
+/** select: pressed outside the selection; move: on the selection; scale: on a corner handle; blocked: on an annotation. */
+type DragMode = "select" | "move" | "scale" | "blocked";
+
 interface Box { x: number; y: number; w: number; h: number }
+interface Grip {
+  id: string;
+  handle: Handle;
+  ax: number; ay: number;   // fixed (opposite) corner, PDF points
+  sgx: number; sgy: number; // direction from the anchor to the dragged corner: -1, 1, or 0 (axis not scaled)
+  w: number; h: number;     // start size, PDF points
+  keepRatio: boolean;       // images keep their aspect ratio unless Shift is held
+}
 interface Drag {
   pointerId: number;
+  mode: DragMode;
   csx: number; csy: number; // client start (screen px, for the threshold)
   vsx: number; vsy: number; // viewport start
   vx: number; vy: number;   // viewport current
   moving: boolean;
+  free: boolean;            // Shift held
+  grip: Grip | null;
 }
 interface PageLayer {
   view: PageViewLike;
@@ -36,11 +63,25 @@ interface PageLayer {
   drag: Drag | null;
   expected: { id: string; bounds: Bounds } | null;
   hoverId: string | null;
+  /** Consecutive real clicks; a double-click only counts after two of them (A5). */
+  clicks: number;
+}
+interface TextEditor {
+  page: number;
+  id: string;
+  input: HTMLInputElement;
+  original: string;
 }
 
 const DRAG_THRESHOLD_PX = 3;
 /** #7: this much of a moved object (PDF points) always stays on the page, so it can be hit again. */
 const KEEP_ON_PAGE_PT = 8;
+/** v1.15: an object can't be scaled below this size (PDF points) by a handle. */
+const MIN_SIZE_PT = 8;
+/** Below this extent (PDF points) an axis is not scaled, e.g. the height of a horizontal rule. */
+const MIN_EXTENT_PT = 0.01;
+/** Inline editor font size relative to the line's bounding box height. */
+const EDITOR_FONT_SHARE = 0.8;
 
 function div(className: string): HTMLDivElement {
   const el = document.createElement("div");
@@ -60,13 +101,20 @@ function place(el: HTMLElement, b: Box | null, v: PageViewLike["viewport"]): voi
   el.style.height = `${(Math.max(b.h, 1) / v.height) * 100}%`;
 }
 
+function handleOf(target: EventTarget | null): Handle | null {
+  if (!(target instanceof Element)) return null;
+  const h = target.closest<HTMLElement>("[data-handle]")?.dataset.handle;
+  return HANDLES.find((x) => x === h) ?? null;
+}
+
 const shift = (b: Bounds, dx: number, dy: number): Bounds => [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy];
 
-/** Plain DOM overlay: one layer per rendered page, hover/selection frames and drag-to-move. */
+/** Plain DOM overlay: one layer per rendered page, hover/selection frames, drag-to-move, handles and inline text editing. */
 export class EditOverlay {
   private readonly pages = new Map<number, PageLayer>();
   private readonly getView: (pageIndex: number) => PageViewLike | null;
   private readonly d: OverlayDelegate;
+  private editor: TextEditor | null = null;
 
   constructor(getView: (pageIndex: number) => PageViewLike | null, delegate: OverlayDelegate) {
     this.getView = getView;
@@ -85,6 +133,12 @@ export class EditOverlay {
     }
     p.view = view;
     if (p.root.parentElement !== view.div) view.div.appendChild(p.root);
+    // v1.15: pdf.js erstattede siden (genindlæsning), mens tekstfeltet var åbent – flyt det med over.
+    const ed = this.editor;
+    if (ed?.page === pageIndex && ed.input.parentElement !== p.root) {
+      p.root.appendChild(ed.input);
+      ed.input.focus({ preventScroll: true });
+    }
     this.render(pageIndex);
     void this.d.ensureObjects(pageIndex).then(() => this.render(pageIndex));
   }
@@ -103,26 +157,116 @@ export class EditOverlay {
   }
 
   destroy(): void {
+    const ed = this.editor;
+    this.editor = null; // before removal, so its blur does not commit
+    ed?.input.remove();
     for (const p of this.pages.values()) p.root.remove();
     this.pages.clear();
+  }
+
+  /** v1.15: opens an inline text field exactly over the text object. */
+  openTextEditor(pageIndex: number, o: ObjInfo): boolean {
+    if (o.type !== "text" || o.invisible) return false;
+    const p = this.pages.get(pageIndex);
+    if (!p) return false;
+    const open = this.editor;
+    if (open) {
+      if (open.page === pageIndex && open.id === o.id) {
+        open.input.focus({ preventScroll: true });
+        return true;
+      }
+      this.finishEditor(true);
+    }
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "bjpdf-edit-text-input";
+    input.value = o.text ?? "";
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", "Edit text");
+    const ed: TextEditor = { page: pageIndex, id: o.id, input, original: input.value };
+    // Presses inside the field are the field's own: they never start a drag or click on the overlay.
+    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "dblclick"] as const) {
+      input.addEventListener(type, (e) => {
+        e.stopPropagation();
+      });
+    }
+    const fit = (): void => {
+      input.style.minWidth = `max(8rem, calc(${input.value.length + 2}ch + 1rem))`;
+    };
+    input.addEventListener("input", fit);
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation(); // the app's shortcuts (E, Delete, Ctrl+Z …) must not act while typing
+      if (e.isComposing) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (this.editor === ed) this.finishEditor(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        if (this.editor === ed) this.finishEditor(false);
+      }
+    });
+    input.addEventListener("keyup", (e) => {
+      e.stopPropagation();
+    });
+    input.addEventListener("blur", () => {
+      if (this.editor === ed) this.finishEditor(true);
+    });
+    fit();
+    this.editor = ed;
+    p.root.appendChild(input);
+    this.render(pageIndex);
+    input.focus({ preventScroll: true });
+    input.select();
+    this.d.textEditorChanged();
+    return true;
+  }
+
+  /** Closes the inline text editor; true when one was open. */
+  closeTextEditor(commit = false): boolean {
+    return this.finishEditor(commit);
+  }
+
+  editingId(): string | null {
+    return this.editor?.id ?? null;
+  }
+
+  private finishEditor(commit: boolean): boolean {
+    const ed = this.editor;
+    if (!ed) return false;
+    this.editor = null; // first: removing the field may fire blur
+    const value = ed.input.value;
+    ed.input.remove();
+    if (commit && value !== ed.original) void this.d.editText(value);
+    this.d.textEditorChanged();
+    return true;
   }
 
   private build(i: number, view: PageViewLike): PageLayer {
     const root = div("bjpdf-edit-layer");
     const hover = div("bjpdf-edit-hover");
     const sel = div("bjpdf-edit-sel");
-    for (const c of ["nw", "ne", "sw", "se"]) sel.appendChild(div(`bjpdf-edit-handle bjpdf-edit-handle-${c}`));
+    for (const h of HANDLES) {
+      const el = div(`bjpdf-edit-handle bjpdf-edit-handle-${h}`);
+      el.dataset.handle = h;
+      sel.appendChild(el);
+    }
     hover.hidden = true;
     sel.hidden = true;
     root.append(hover, sel);
-    const p: PageLayer = { view, root, hover, sel, drag: null, expected: null, hoverId: null };
+    const p: PageLayer = { view, root, hover, sel, drag: null, expected: null, hoverId: null, clicks: 0 };
+    const cancel = (e: PointerEvent): void => {
+      if (p.drag?.pointerId !== e.pointerId) return;
+      p.drag = null;
+      p.clicks = 0;
+      this.render(i);
+    };
     root.addEventListener("pointerdown", (e) => this.onDown(i, p, e));
     root.addEventListener("pointermove", (e) => this.onMove(i, p, e));
     root.addEventListener("pointerup", (e) => this.onUp(i, p, e));
-    root.addEventListener("pointercancel", () => {
-      p.drag = null;
-      this.render(i);
-    });
+    root.addEventListener("pointercancel", cancel);
+    root.addEventListener("lostpointercapture", cancel);
+    root.addEventListener("dblclick", (e) => this.onDouble(i, p, e));
     root.addEventListener("pointerleave", () => {
       if (p.drag || p.hoverId === null) return;
       p.hoverId = null;
@@ -131,7 +275,7 @@ export class EditOverlay {
     return p;
   }
 
-  private local(p: PageLayer, e: PointerEvent): [number, number] {
+  private local(p: PageLayer, e: MouseEvent): [number, number] {
     const r = p.root.getBoundingClientRect();
     const v = p.view.viewport;
     return [((e.clientX - r.left) * v.width) / (r.width || 1), ((e.clientY - r.top) * v.height) / (r.height || 1)];
@@ -148,7 +292,16 @@ export class EditOverlay {
     return this.d.objects(i)?.find((o) => o.id === s.id) ?? null;
   }
 
-  /** Where the object is (or will be, while a move is being applied). */
+  /** v1.15 (A5): a note blocks its whole bounding box (v1 rule). */
+  private inAnnotation(i: number, x: number, y: number): boolean {
+    return (this.d.annotRects(i) ?? []).some((r) => boundsContain(r, x, y));
+  }
+
+  private inEditor(e: Event): boolean {
+    return this.editor !== null && e.target === this.editor.input;
+  }
+
+  /** Where the object is (or will be, while a move or scale is being applied). */
   private baseBounds(p: PageLayer, o: ObjInfo): Bounds {
     return p.expected?.id === o.id ? p.expected.bounds : o.bounds;
   }
@@ -171,19 +324,71 @@ export class EditOverlay {
     return [dx, dy];
   }
 
+  /** Handle corners are visual (viewport), so scaling stays right on rotated pages. */
+  private grip(p: PageLayer, o: ObjInfo, handle: Handle): Grip | null {
+    const b = this.box(p, this.baseBounds(p, o));
+    const corner = (c: Handle): [number, number] => [c.endsWith("w") ? b.x : b.x + b.w, c.startsWith("n") ? b.y : b.y + b.h];
+    const [hx, hy] = this.toPdf(p, ...corner(handle));
+    const [ax, ay] = this.toPdf(p, ...corner(OPPOSITE[handle]));
+    const wPt = Math.abs(hx - ax);
+    const hPt = Math.abs(hy - ay);
+    const sgx = wPt >= MIN_EXTENT_PT ? Math.sign(hx - ax) : 0;
+    const sgy = hPt >= MIN_EXTENT_PT ? Math.sign(hy - ay) : 0;
+    if (sgx === 0 && sgy === 0) return null;
+    return { id: o.id, handle, ax, ay, sgx, sgy, w: wPt, h: hPt, keepRatio: o.type === "image" && sgx !== 0 && sgy !== 0 };
+  }
+
+  /** Scale factors and resulting bounds for the current handle drag. */
+  private scaleFor(p: PageLayer, drag: Drag): { sx: number; sy: number; bounds: Bounds } | null {
+    const g = drag.grip;
+    if (!g) return null;
+    const [px, py] = this.toPdf(p, drag.vx, drag.vy);
+    // Never below MIN_SIZE_PT; an object already smaller than that can't shrink further.
+    const floorX = g.sgx === 0 ? 1 : Math.min(1, MIN_SIZE_PT / g.w);
+    const floorY = g.sgy === 0 ? 1 : Math.min(1, MIN_SIZE_PT / g.h);
+    let sx = g.sgx === 0 ? 1 : Math.max(((px - g.ax) * g.sgx) / g.w, floorX);
+    let sy = g.sgy === 0 ? 1 : Math.max(((py - g.ay) * g.sgy) / g.h, floorY);
+    if (g.keepRatio && !drag.free) {
+      // The axis the pointer changed most decides; the other follows.
+      const s = Math.max(Math.abs(sx - 1) >= Math.abs(sy - 1) ? sx : sy, floorX, floorY);
+      sx = s;
+      sy = s;
+    }
+    const x2 = g.ax + g.sgx * g.w * sx;
+    const y2 = g.ay + g.sgy * g.h * sy;
+    return { sx, sy, bounds: [Math.min(g.ax, x2), Math.min(g.ay, y2), Math.max(g.ax, x2), Math.max(g.ay, y2)] };
+  }
+
   private onDown(i: number, p: PageLayer, e: PointerEvent): void {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || this.inEditor(e)) return;
     e.preventDefault();
+    // A press elsewhere ends inline editing first (committing a change), as a blur would.
+    if (this.editor) this.finishEditor(true);
     const [vx, vy] = this.local(p, e);
-    const o = this.selectedObj(i);
     const [x, y] = this.toPdf(p, vx, vy);
-    if (!o || !boundsContain(this.baseBounds(p, o), x, y, 1)) return;
-    p.drag = { pointerId: e.pointerId, csx: e.clientX, csy: e.clientY, vsx: vx, vsy: vy, vx, vy, moving: false };
+    const o = this.selectedObj(i);
+    let mode: DragMode = "select";
+    let grip: Grip | null = null;
+    // v1.15 (A5): a press on a note never moves or scales anything, wherever it is released.
+    if (this.inAnnotation(i, x, y)) {
+      mode = "blocked";
+    } else if (o) {
+      const handle = handleOf(e.target);
+      if (handle) {
+        grip = this.grip(p, o, handle);
+        mode = grip ? "scale" : "select";
+      } else if (boundsContain(this.baseBounds(p, o), x, y, 1)) {
+        mode = "move";
+      }
+    }
+    p.drag = { pointerId: e.pointerId, mode, csx: e.clientX, csy: e.clientY, vsx: vx, vsy: vy, vx, vy, moving: false, free: e.shiftKey, grip };
+    p.hoverId = null;
     try {
       p.root.setPointerCapture(e.pointerId);
     } catch {
       // Capture is best effort (pointer may already be gone).
     }
+    this.render(i);
   }
 
   private onMove(i: number, p: PageLayer, e: PointerEvent): void {
@@ -193,13 +398,15 @@ export class EditOverlay {
       if (!drag.moving && Math.hypot(e.clientX - drag.csx, e.clientY - drag.csy) >= DRAG_THRESHOLD_PX) drag.moving = true;
       drag.vx = vx;
       drag.vy = vy;
-      if (drag.moving) this.render(i);
+      drag.free = e.shiftKey;
+      if (drag.moving && (drag.mode === "move" || drag.mode === "scale")) this.render(i);
       return;
     }
     const [x, y] = this.toPdf(p, vx, vy);
+    const blocked = this.inAnnotation(i, x, y);
     const sel = this.selectedObj(i);
-    p.root.classList.toggle("is-over-selection", !!sel && boundsContain(this.baseBounds(p, sel), x, y, 1));
-    const id = this.d.hover(i, x, y)?.id ?? null;
+    p.root.classList.toggle("is-over-selection", !blocked && !!sel && boundsContain(this.baseBounds(p, sel), x, y, 1));
+    const id = blocked ? null : (this.d.hover(i, x, y)?.id ?? null);
     if (id !== p.hoverId) {
       p.hoverId = id;
       this.render(i);
@@ -207,26 +414,74 @@ export class EditOverlay {
   }
 
   private onUp(i: number, p: PageLayer, e: PointerEvent): void {
-    const [vx, vy] = this.local(p, e);
     const drag = p.drag;
+    // A5: a release without a press on this layer (e.g. a drag that started elsewhere) never selects.
+    if (!drag || e.pointerId !== drag.pointerId) return;
     p.drag = null;
-    if (drag?.moving) {
-      drag.vx = vx;
-      drag.vy = vy;
-      const o = this.selectedObj(i);
-      const base = o ? this.baseBounds(p, o) : null;
-      const [dx, dy] = this.dragDelta(p, drag, base);
-      if (o && base) p.expected = { id: o.id, bounds: shift(base, dx, dy) };
+    const [vx, vy] = this.local(p, e);
+    drag.vx = vx;
+    drag.vy = vy;
+    drag.free = e.shiftKey;
+    if (Math.hypot(e.clientX - drag.csx, e.clientY - drag.csy) >= DRAG_THRESHOLD_PX) drag.moving = true;
+    const click = !drag.moving && (drag.mode === "select" || drag.mode === "move");
+    p.clicks = click ? p.clicks + 1 : 0;
+    if (drag.mode === "blocked") {
       this.render(i);
-      void this.d.move(dx, dy).finally(() => {
-        p.expected = null;
-        this.render(i);
-      });
+      this.d.annotation(i);
       return;
     }
-    if (e.button !== 0) return;
-    const [x, y] = this.toPdf(p, vx, vy);
+    if (drag.mode === "scale") {
+      if (drag.moving) this.commitScale(i, p, drag);
+      else this.render(i);
+      return;
+    }
+    if (drag.mode === "move" && drag.moving) {
+      this.commitMove(i, p, drag);
+      return;
+    }
+    this.render(i);
+    if (!click) return; // A5: a drag never selects what lies under the release point
+    const [x, y] = this.toPdf(p, drag.vsx, drag.vsy);
     this.d.click(i, x, y);
+  }
+
+  private onDouble(i: number, p: PageLayer, e: MouseEvent): void {
+    if (e.button !== 0 || this.inEditor(e)) return;
+    e.preventDefault();
+    if (p.clicks < 2) return; // both halves must be real clicks, not drags or presses on a note
+    p.clicks = 0;
+    const [vx, vy] = this.local(p, e);
+    const [x, y] = this.toPdf(p, vx, vy);
+    if (this.inAnnotation(i, x, y)) return;
+    this.d.doubleClick(i, x, y);
+  }
+
+  private commitMove(i: number, p: PageLayer, drag: Drag): void {
+    const o = this.selectedObj(i);
+    const base = o ? this.baseBounds(p, o) : null;
+    const [dx, dy] = this.dragDelta(p, drag, base);
+    if (o && base) p.expected = { id: o.id, bounds: shift(base, dx, dy) };
+    this.render(i);
+    void this.d.move(dx, dy).finally(() => {
+      p.expected = null;
+      this.render(i);
+    });
+  }
+
+  private commitScale(i: number, p: PageLayer, drag: Drag): void {
+    const o = this.selectedObj(i);
+    const g = drag.grip;
+    const r = this.scaleFor(p, drag);
+    if (!o || !g || !r || g.id !== o.id || (Math.abs(r.sx - 1) < 1e-4 && Math.abs(r.sy - 1) < 1e-4)) {
+      this.render(i);
+      return;
+    }
+    p.expected = { id: o.id, bounds: r.bounds };
+    this.render(i);
+    void this.d.scale(r.sx, r.sy, g.ax, g.ay).finally(() => {
+      p.expected = null;
+      this.render(i);
+    });
   }
 
   private box(p: PageLayer, b: Bounds): Box {
@@ -237,22 +492,51 @@ export class EditOverlay {
     return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
   }
 
+  /** Centres the field vertically on the line; its font follows the rendered line height (never below 1rem). */
+  private placeEditor(p: PageLayer, ed: TextEditor): void {
+    const o = this.d.objects(ed.page)?.find((x) => x.id === ed.id);
+    const v = p.view.viewport;
+    if (!o || v.width <= 0 || v.height <= 0) return;
+    const b = this.box(p, this.baseBounds(p, o));
+    const s = ed.input.style;
+    s.left = `${(b.x / v.width) * 100}%`;
+    s.top = `${((b.y + b.h / 2) / v.height) * 100}%`;
+    s.width = `${(Math.max(b.w, 1) / v.width) * 100}%`;
+    const r = p.root.getBoundingClientRect();
+    const px = (b.h * r.height) / v.height;
+    s.setProperty("--bjpdf-edit-text-size", `${Math.max(px * EDITOR_FONT_SHARE, 0)}px`);
+  }
+
   private render(i: number): void {
     const p = this.pages.get(i);
     if (!p) return;
     const v = p.view.viewport;
     const sel = this.selectedObj(i);
-    const moving = !!p.drag?.moving;
+    const drag = p.drag;
+    const live = !!drag?.moving && (drag.mode === "move" || drag.mode === "scale");
     let selBounds: Bounds | null = sel ? this.baseBounds(p, sel) : null;
-    if (selBounds && p.drag && moving) {
-      const [dx, dy] = this.dragDelta(p, p.drag, selBounds);
-      selBounds = shift(selBounds, dx, dy);
+    if (sel && selBounds && drag && live) {
+      if (drag.mode === "move") {
+        const [dx, dy] = this.dragDelta(p, drag, selBounds);
+        selBounds = shift(selBounds, dx, dy);
+      } else if (drag.grip?.id === sel.id) {
+        selBounds = this.scaleFor(p, drag)?.bounds ?? selBounds;
+      }
     }
     place(p.sel, selBounds ? this.box(p, selBounds) : null, v);
-    p.sel.classList.toggle("is-ghost", moving || !!p.expected);
-    const hov = !p.drag && p.hoverId && p.hoverId !== sel?.id ? this.d.objects(i)?.find((o) => o.id === p.hoverId) : undefined;
+    p.sel.classList.toggle("is-ghost", live || !!p.expected);
+    const ed = this.editor;
+    p.sel.classList.toggle("is-editing", ed?.page === i && ed.id === sel?.id);
+    const hov = !drag && p.hoverId && p.hoverId !== sel?.id ? this.d.objects(i)?.find((o) => o.id === p.hoverId) : undefined;
     place(p.hover, hov ? this.box(p, hov.bounds) : null, v);
     if (hov) p.hover.dataset.label = TYPE_LABEL[hov.type];
-    p.root.classList.toggle("is-dragging", moving);
+    p.root.classList.toggle("is-dragging", live && drag?.mode === "move");
+    p.root.classList.toggle("is-blocked", drag?.mode === "blocked");
+    if (drag?.mode === "scale" && drag.grip) {
+      p.root.dataset.scale = drag.grip.handle === "nw" || drag.grip.handle === "se" ? "nwse" : "nesw";
+    } else {
+      p.root.removeAttribute("data-scale");
+    }
+    if (ed?.page === i) this.placeEditor(p, ed);
   }
 }

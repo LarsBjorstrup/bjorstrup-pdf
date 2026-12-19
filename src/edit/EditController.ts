@@ -1,6 +1,6 @@
 // v1.13 (RED-107): én kopi af pdfium.wasm – Vite udsender den som asset (samme fil som bibliotekets egen henvisning).
 import { EditClient } from "./rpc";
-import { EditWorkerError, type Bounds, type ObjInfo } from "./protocol";
+import { EditWorkerError, invertMatrix, type Bounds, type Matrix6, type ObjInfo, type ObjType } from "./protocol";
 import { evaluateEntry } from "./entryRules";
 import { boundsContain, hitTest } from "./hitTest";
 import { EditOverlay, TYPE_LABEL, type OverlayDelegate } from "./EditOverlay";
@@ -42,6 +42,13 @@ export interface EditState {
   active: boolean;
   busy: boolean;
   selectedId: string | null;
+  /** v1.15: type og (kun tekst) indhold af det valgte objekt. */
+  selectedType: ObjType | null;
+  selectedText: string | null;
+  /** v1.15: inline tekstredigering er åben. */
+  editingText: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   reloadMs: number[];
   reloadCount: number;
   lastError: string | null;
@@ -53,13 +60,32 @@ export const LOCKED_STATUS = "This element can't be edited.";
 export const INIT_FAILED = "The editing engine could not be loaded. Page content editing is unavailable.";
 export const NOT_APPLIED = "Your latest content edits could not be applied to the document.";
 export const ENGINE_STOPPED = "The editing engine stopped, so page content editing has ended. Moves that were not yet shown on the page are lost.";
+export const INVISIBLE_TEXT = "This text is an invisible layer (scanned page) and can't be edited.";
+export const TEXT_OVERLAP = "The edited line overlaps another element or extends beyond the page. Press Ctrl+Z to undo.";
+/** v1.15 (RED-057): mindst 50 trin. */
+export const MAX_UNDO = 100;
 const RELOAD_DEBOUNCE_MS = 60;
 const RELOAD_MIN_GAP_MS = 250;
 const RELOAD_HISTORY = 20;
+/** v1.15 (RED-021): objekter, der dækker mere end dette af siden, er baggrund og tæller ikke som overlap. */
+const BACKGROUND_SHARE = 0.95;
 
 type EnterResult = { ok: boolean; refused?: string };
 
+/** v1.15: ét fortryd-/gendan-trin. */
+type UndoEntry =
+  | { kind: "move"; id: string; page: number; dx: number; dy: number }
+  | { kind: "scale"; id: string; page: number; fwd: Matrix6; inv: Matrix6 }
+  /** `detachToken` holder det slettede objekt, mens trinnet kan fortrydes; null efter restore (gendan sletter igen). */
+  | { kind: "delete"; id: string; page: number; detachToken: string | null }
+  /** `detachToken` holder altid den version, der ikke står på siden. */
+  | { kind: "editText" | "replaceImage"; id: string; page: number; detachToken: string };
+
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+const liveToken = (s: UndoEntry): string | null => (s.kind === "move" || s.kind === "scale" ? null : s.detachToken);
+
+const norm = (b: Bounds): Bounds => [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
 
 function wasmUrl(): string {
   // Vite udsender filen som asset (new URL med import.meta.url) – samme fil som bibliotekets egen henvisning.
@@ -80,11 +106,27 @@ export class EditController {
   /** v1.13 (RED-071): sideindhold er ændret i dette dokument, så Gem skriver hele filen igen. */
   private contentEdited = false;
   private sid: string | null = null;
-  private readonly st: EditState = { active: false, busy: false, selectedId: null, reloadMs: [], reloadCount: 0, lastError: null };
+  private readonly st: EditState = {
+    active: false,
+    busy: false,
+    selectedId: null,
+    selectedType: null,
+    selectedText: null,
+    editingText: false,
+    canUndo: false,
+    canRedo: false,
+    reloadMs: [],
+    reloadCount: 0,
+    lastError: null,
+  };
   private selPage = -1;
   private selToken = 0;
   private readonly cache = new Map<number, ObjInfo[]>();
   private readonly loading = new Map<number, Promise<ObjInfo[]>>();
+  /** v1.15 (A5): notesrammer pr. side; ændres ikke, mens Edit er slået til (noteværktøjerne er slået fra). */
+  private readonly annots = new Map<number, Bounds[]>();
+  private undoStack: UndoEntry[] = [];
+  private redoStack: UndoEntry[] = [];
   private readonly listeners = new Set<() => void>();
   private overlay: EditOverlay | null = null;
   private unsubRendered: (() => void) | null = null;
@@ -221,6 +263,8 @@ export class EditController {
     this.sid = sid;
     this.cache.clear();
     this.loading.clear();
+    this.annots.clear();
+    this.resetHistory();
     this.st.active = true;
     this.st.selectedId = null;
     this.selPage = -1;
@@ -324,6 +368,7 @@ export class EditController {
     } finally {
       this.closing = false;
       this.contentEdited = false;
+      this.resetHistory();
       this.applied = this.done = this.wanted;
       this.syncBusy();
     }
@@ -361,7 +406,7 @@ export class EditController {
     if (stale()) return null;
     const area = this.pageArea(i);
     // v1.14 (A2): en note vinder altid over indholdet under den, så teksten ikke vælges eller flyttes ved en fejl.
-    const rects = await this.host.getAnnotationRects(i).catch((): Bounds[] => []);
+    const rects = await this.loadAnnots(i);
     if (stale()) return null;
     if (rects.some((r) => boundsContain(r, x, y))) {
       this.setSel(null, -1, ANNOTATION_STATUS);
@@ -382,23 +427,106 @@ export class EditController {
 
   async moveSelected(dx: number, dy: number): Promise<void> {
     const id = this.st.selectedId;
+    const page = this.selPage;
     if (!this.st.active || !id || !this.sid) return;
     if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
-    const t0 = performance.now();
-    // #16: optimistic, so closing the window while the worker applies the move still asks to save.
-    this.host.markContentDirty();
-    await this.enqueue(async () => {
-      const sid = this.sid;
-      const c = this.client;
-      if (!sid || !c) return;
+    await this.edit(async (c, sid) => {
       const res = await c.apply(sid, { op: "translate", id, dx, dy });
-      if (this.sid !== sid) return; // the session ended while the worker applied the move
-      this.contentEdited = true;
-      this.host.markContentDirty(); // again after the fact: a reload fetched before the move must not count it
+      if (this.sid !== sid) return null; // the session ended while the worker applied the move
       this.merge(res.changed);
-      this.scheduleReload(t0);
-      this.emit();
+      return { kind: "move", id, page, dx, dy };
     });
+  }
+
+  /** v1.15: skalerer det valgte objekt om (anchorX, anchorY) i PDF-punkter. */
+  async scaleSelected(sx: number, sy: number, anchorX: number, anchorY: number): Promise<boolean> {
+    const id = this.st.selectedId;
+    const page = this.selPage;
+    if (!this.st.active || !id || !this.sid) return false;
+    if (![sx, sy, anchorX, anchorY].every((v) => Number.isFinite(v)) || sx <= 0 || sy <= 0) return false;
+    if (sx === 1 && sy === 1) return false;
+    const fwd: Matrix6 = [sx, 0, 0, sy, anchorX * (1 - sx), anchorY * (1 - sy)];
+    const inv = invertMatrix(fwd);
+    if (!inv) return false;
+    return this.edit(async (c, sid) => {
+      const res = await c.apply(sid, { op: "scale", id, sx, sy, anchorX, anchorY });
+      if (this.sid !== sid) return null;
+      this.merge(res.changed);
+      return { kind: "scale", id, page, fwd, inv };
+    });
+  }
+
+  /** v1.15: sletter det valgte objekt; Fortryd lægger det tilbage på samme plads i z-rækkefølgen. */
+  async deleteSelected(): Promise<boolean> {
+    const id = this.st.selectedId;
+    if (!this.st.active || !id || !this.sid) return false;
+    this.cancelInlineTextEdit();
+    return this.edit(async (c, sid) => {
+      const res = await c.apply(sid, { op: "remove", id });
+      if (this.sid !== sid) return null; // the detached object died with the session
+      this.dropFromCache(res.page, res.removedId);
+      this.merge(res.changed);
+      if (this.st.selectedId === id) this.clearSel(EDIT_STATUS);
+      return { kind: "delete", id, page: res.page, detachToken: res.detachToken };
+    });
+  }
+
+  /** v1.15 (RED-020/021/022): erstatter teksten i det valgte tekstobjekt. */
+  async editTextSelected(newText: string): Promise<boolean> {
+    const o = this.selectedObj();
+    if (!this.st.active || !this.sid || !o || o.type !== "text") return false;
+    if (o.invisible) {
+      this.host.toast(INVISIBLE_TEXT, "info");
+      return false;
+    }
+    if (newText === (o.text ?? "")) return false;
+    const { id, page } = o;
+    return this.edit(async (c, sid) => {
+      const res = await c.apply(sid, { op: "editText", id, text: newText });
+      if (this.sid !== sid) return null;
+      this.merge(res.changed);
+      this.checkFit(page, id);
+      return { kind: "editText", id, page, detachToken: res.detachToken };
+    });
+  }
+
+  /** v1.15: erstatter billedet i det valgte billedobjekt (RGBA, 4 byte pr. pixel); placering og størrelse bevares. */
+  async replaceImageSelected(width: number, height: number, rgba: Uint8Array): Promise<boolean> {
+    const o = this.selectedObj();
+    if (!this.st.active || !this.sid || !o || o.type !== "image") return false;
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return false;
+    if (rgba.length !== width * height * 4) return false;
+    const { id, page } = o;
+    return this.edit(async (c, sid) => {
+      const res = await c.apply(sid, { op: "replaceImage", id, width, height, rgba });
+      if (this.sid !== sid) return null;
+      this.merge(res.changed);
+      return { kind: "replaceImage", id, page, detachToken: res.detachToken };
+    });
+  }
+
+  /** v1.15: åbner inline tekstredigering på det valgte tekstobjekt. */
+  startInlineTextEdit(): boolean {
+    const o = this.selectedObj();
+    if (!this.st.active || !this.overlay || !o || o.type !== "text") return false;
+    if (o.invisible) {
+      this.host.toast(INVISIBLE_TEXT, "info");
+      return false;
+    }
+    return this.overlay.openTextEditor(this.selPage, o);
+  }
+
+  /** v1.15: lukker inline tekstredigering uden at gemme; true hvis den var åben (Esc gør så ikke mere). */
+  cancelInlineTextEdit(): boolean {
+    return this.overlay?.closeTextEditor(false) ?? false;
+  }
+
+  undo(): Promise<boolean> {
+    return this.step(true);
+  }
+
+  redo(): Promise<boolean> {
+    return this.step(false);
   }
 
   /** Returns true when a selection was cleared (Esc then does nothing else). */
@@ -410,6 +538,7 @@ export class EditController {
   }
 
   state(): EditState {
+    this.syncDerived();
     return { ...this.st, reloadMs: [...this.st.reloadMs] };
   }
 
@@ -430,6 +559,8 @@ export class EditController {
     this.clientP = null;
     this.sid = null;
     this.cache.clear();
+    this.annots.clear();
+    this.resetHistory();
     if (wasActive) {
       void this.host.setAnnotationEditing(true).catch(() => undefined);
       this.host.setStatus(null);
@@ -445,22 +576,201 @@ export class EditController {
   private delegate(): OverlayDelegate {
     return {
       objects: (i) => this.cache.get(i),
+      annotRects: (i) => this.annots.get(i),
       ensureObjects: (i) =>
-        this.listObjects(i + 1).then(
+        Promise.all([this.listObjects(i + 1), this.loadAnnots(i)]).then(
           () => undefined,
           (e: unknown) => {
             this.fail(e, false);
           },
         ),
-      hover: (i, x, y) => hitTest(this.cache.get(i) ?? [], x, y, this.pageArea(i)),
+      hover: (i, x, y) => (this.inAnnotation(i, x, y) ? null : hitTest(this.cache.get(i) ?? [], x, y, this.pageArea(i))),
       click: (i, x, y) => {
         this.selectAt(i + 1, x, y).catch((e: unknown) => {
           this.fail(e);
         });
       },
+      annotation: () => {
+        this.clearSel(ANNOTATION_STATUS);
+      },
+      doubleClick: (i, x, y) => {
+        this.editAt(i + 1, x, y).catch((e: unknown) => {
+          this.fail(e);
+        });
+      },
       selection: () => (this.st.selectedId ? { id: this.st.selectedId, page: this.selPage } : null),
       move: (dx, dy) => this.moveSelected(dx, dy),
+      scale: (sx, sy, anchorX, anchorY) => this.scaleSelected(sx, sy, anchorX, anchorY).then(() => undefined),
+      editText: (text) => this.editTextSelected(text),
+      textEditorChanged: () => {
+        this.emit();
+      },
     };
+  }
+
+  /** v1.15: dobbeltklik vælger ved klikpunktet og åbner tekstredigering, hvis det er et tekstobjekt. */
+  private async editAt(page1: number, x: number, y: number): Promise<void> {
+    const id = await this.selectAt(page1, x, y);
+    if (id === null || id !== this.st.selectedId) return;
+    if (this.selectedObj()?.type === "text") this.startInlineTextEdit();
+  }
+
+  /**
+   * v1.15: kører én redigering i køen. `run` udfører den og returnerer fortryd-trinnet (null: sessionen sluttede).
+   * Returnerer true, når redigeringen blev udført.
+   */
+  private async edit(run: (c: EditClient, sid: string) => Promise<UndoEntry | null>): Promise<boolean> {
+    const t0 = performance.now();
+    // #16: optimistic, so closing the window while the worker applies the edit still asks to save.
+    this.host.markContentDirty();
+    let ok = false;
+    await this.enqueue(async () => {
+      const sid = this.sid;
+      const c = this.client;
+      if (!sid || !c) return;
+      const step = await run(c, sid);
+      if (!step || this.sid !== sid) return;
+      this.contentEdited = true;
+      this.host.markContentDirty(); // again after the fact: a reload fetched before the edit must not count it
+      this.record(sid, c, step);
+      this.scheduleReload(t0);
+      ok = true;
+      this.emit();
+    });
+    return ok;
+  }
+
+  /** v1.15: et nyt trin tømmer gendan-stakken og holder fortryd-stakken på MAX_UNDO; kasserede objekter frigives. */
+  private record(sid: string, c: EditClient, step: UndoEntry): void {
+    const dropped = this.redoStack;
+    this.redoStack = [];
+    this.undoStack.push(step);
+    while (this.undoStack.length > MAX_UNDO) {
+      const old = this.undoStack.shift();
+      if (old) dropped.push(old);
+    }
+    const tokens = dropped.map(liveToken).filter((t): t is string => t !== null);
+    if (tokens.length > 0) {
+      c.discardDetached(sid, tokens).catch((e: unknown) => {
+        this.fail(e, false);
+      });
+    }
+  }
+
+  private async step(undo: boolean): Promise<boolean> {
+    if (!this.st.active || !this.sid) return false;
+    this.cancelInlineTextEdit();
+    const t0 = performance.now();
+    let ok = false;
+    await this.enqueue(async () => {
+      const sid = this.sid;
+      const c = this.client;
+      if (!sid || !c) return;
+      // The entry is taken when the step runs, so edits queued before it are part of the history.
+      const entry = (undo ? this.undoStack : this.redoStack).pop();
+      if (!entry) return;
+      // A failed step is dropped, not put back: the worker refused it and would refuse it again.
+      await this.runStep(c, sid, entry, undo);
+      if (this.sid !== sid) return;
+      (undo ? this.redoStack : this.undoStack).push(entry);
+      this.contentEdited = true;
+      this.host.markContentDirty(); // RED-062: fortryd efter Gem gør dokumentet ændret igen
+      this.scheduleReload(t0); // RED-060: genindlæsningen bevarer scroll og zoom
+      ok = true;
+      this.emit();
+    });
+    return ok;
+  }
+
+  private async runStep(c: EditClient, sid: string, s: UndoEntry, undo: boolean): Promise<void> {
+    switch (s.kind) {
+      case "move": {
+        const k = undo ? -1 : 1;
+        const res = await c.apply(sid, { op: "translate", id: s.id, dx: k * s.dx, dy: k * s.dy });
+        if (this.sid !== sid) return;
+        this.merge(res.changed);
+        this.reselect(s.id, s.page);
+        return;
+      }
+      case "scale": {
+        const res = await c.apply(sid, { op: "transform", id: s.id, matrix: undo ? s.inv : s.fwd });
+        if (this.sid !== sid) return;
+        this.merge(res.changed);
+        this.reselect(s.id, s.page);
+        return;
+      }
+      case "delete": {
+        if (undo) {
+          const token = s.detachToken;
+          if (token === null) throw new Error("The deleted object can no longer be restored.");
+          await c.apply(sid, { op: "restore", detachToken: token });
+          s.detachToken = null;
+          if (this.sid !== sid) return;
+          // The page is listed again, so the cached z order matches the document exactly.
+          try {
+            const list = await c.listPage(sid, s.page);
+            if (this.sid !== sid) return;
+            this.cache.set(s.page, list);
+          } catch (e) {
+            this.cache.delete(s.page);
+            this.fail(e, false);
+          }
+          this.reselect(s.id, s.page);
+        } else {
+          const res = await c.apply(sid, { op: "remove", id: s.id });
+          s.detachToken = res.detachToken;
+          if (this.sid !== sid) return;
+          this.dropFromCache(res.page, res.removedId);
+          this.merge(res.changed);
+          if (this.st.selectedId === s.id) this.clearSel(EDIT_STATUS);
+        }
+        return;
+      }
+      default: {
+        const res = await c.apply(sid, { op: "swap", id: s.id, detachToken: s.detachToken });
+        s.detachToken = res.detachToken;
+        if (this.sid !== sid) return;
+        this.merge(res.changed);
+        this.reselect(s.id, s.page);
+      }
+    }
+  }
+
+  /** v1.15 (RED-021): advarer, når den rettede linje går uden for siden eller rører/overlapper et andet objekt. */
+  private checkFit(page: number, id: string): void {
+    const list = this.cache.get(page);
+    const o = list?.find((x) => x.id === id);
+    if (!list || !o) return;
+    const [L, B, R, T] = norm(o.bounds);
+    const box = this.pageBox(page);
+    let bad = box !== null && (L < box[0] || B < box[1] || R > box[2] || T > box[3]);
+    if (!bad) {
+      const area = this.pageArea(page);
+      bad = list.some((x) => {
+        if (x.id === id || !x.editable) return false;
+        const [l, b, r, t] = norm(x.bounds);
+        if (area > 0 && (r - l) * (t - b) > BACKGROUND_SHARE * area) return false;
+        return Math.max(l - R, L - r) <= 0 && Math.max(b - T, B - t) <= 0;
+      });
+    }
+    if (bad) this.host.toast(TEXT_OVERLAP, "info");
+  }
+
+  private async loadAnnots(i: number): Promise<Bounds[]> {
+    const cached = this.annots.get(i);
+    if (cached) return cached;
+    const sid = this.sid;
+    try {
+      const rects = await this.host.getAnnotationRects(i);
+      if (sid !== null && this.sid === sid) this.annots.set(i, rects);
+      return rects;
+    } catch {
+      return [];
+    }
+  }
+
+  private inAnnotation(i: number, x: number, y: number): boolean {
+    return (this.annots.get(i) ?? []).some((r) => boundsContain(r, x, y));
   }
 
   private async leave(): Promise<void> {
@@ -471,6 +781,8 @@ export class EditController {
     this.sid = null;
     this.cache.clear();
     this.loading.clear();
+    this.annots.clear();
+    this.resetHistory(); // close(sid) destroys every detached object
     this.applied = this.done = this.wanted; // the session ends here; exit() flushed it first
     this.syncBusy();
     if (sid && c) {
@@ -493,6 +805,8 @@ export class EditController {
     this.sid = null;
     this.cache.clear();
     this.loading.clear();
+    this.annots.clear();
+    this.resetHistory();
     this.client?.dispose();
     this.client = null;
     this.clientP = null;
@@ -502,6 +816,11 @@ export class EditController {
     void this.host.setAnnotationEditing(true).catch(() => undefined);
     this.host.setStatus(null);
     this.host.toast(`${ENGINE_STOPPED} (${reason})`, "error");
+  }
+
+  private resetHistory(): void {
+    this.undoStack = [];
+    this.redoStack = [];
   }
 
   private teardownUi(): void {
@@ -516,18 +835,45 @@ export class EditController {
   }
 
   private setSel(id: string | null, page: number, status: string | null): void {
+    const editing = this.overlay?.editingId() ?? null;
+    if (editing !== null && editing !== id) this.overlay?.closeTextEditor(false);
     this.st.selectedId = id;
     this.selPage = page;
     this.host.setStatus(status);
     this.emit();
   }
 
-  private pageArea(i: number): number {
+  /** Clears the selection and cancels a pending click selection. */
+  private clearSel(status: string): void {
+    this.selToken++;
+    this.setSel(null, -1, status);
+  }
+
+  /** Selects the object a history step touched (when it is cached). */
+  private reselect(id: string, page: number): void {
+    const o = this.cache.get(page)?.find((x) => x.id === id);
+    if (!o) return;
+    this.selToken++;
+    this.setSel(o.id, o.page, describe(o));
+  }
+
+  private selectedObj(): ObjInfo | null {
+    const id = this.st.selectedId;
+    if (!id) return null;
+    return this.cache.get(this.selPage)?.find((o) => o.id === id) ?? null;
+  }
+
+  private pageBox(i: number): Bounds | null {
     const v = this.host.getPageView(i)?.viewport;
-    if (!v) return 0;
+    if (!v) return null;
     const a = v.convertToPdfPoint(0, 0);
     const b = v.convertToPdfPoint(v.width, v.height);
-    return Math.abs(((b[0] ?? 0) - (a[0] ?? 0)) * ((b[1] ?? 0) - (a[1] ?? 0)));
+    return norm([a[0] ?? 0, a[1] ?? 0, b[0] ?? 0, b[1] ?? 0]);
+  }
+
+  private pageArea(i: number): number {
+    const b = this.pageBox(i);
+    return b ? (b[2] - b[0]) * (b[3] - b[1]) : 0;
   }
 
   private merge(changed: ObjInfo[]): void {
@@ -537,6 +883,11 @@ export class EditController {
       const next = list.some((x) => x.id === o.id) ? list.map((x) => (x.id === o.id ? o : x)) : [...list, o];
       this.cache.set(o.page, next);
     }
+  }
+
+  private dropFromCache(page: number, id: string): void {
+    const list = this.cache.get(page);
+    if (list) this.cache.set(page, list.filter((o) => o.id !== id));
   }
 
   private enqueue(fn: () => Promise<void>): Promise<void> {
@@ -641,7 +992,17 @@ export class EditController {
     this.emit();
   }
 
+  private syncDerived(): void {
+    const o = this.selectedObj();
+    this.st.selectedType = o?.type ?? null;
+    this.st.selectedText = o?.type === "text" ? (o.text ?? "") : null;
+    this.st.editingText = (this.overlay?.editingId() ?? null) !== null;
+    this.st.canUndo = this.st.active && this.undoStack.length > 0;
+    this.st.canRedo = this.st.active && this.redoStack.length > 0;
+  }
+
   private emit(): void {
+    this.syncDerived();
     this.overlay?.renderAll();
     for (const l of this.listeners) l();
   }
