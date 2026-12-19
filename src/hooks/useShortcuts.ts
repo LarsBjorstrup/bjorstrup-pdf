@@ -55,17 +55,17 @@ function deferUnlessHandled(event: KeyboardEvent, action: () => void): void {
 }
 
 /** Global keyboard shortcuts. Ignored inside text fields and while a modal dialog is open. */
-export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean): void {
-  const latest = useRef({ handlers, docOpen });
+export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean, editActive = false): void {
+  const latest = useRef({ handlers, docOpen, editActive });
   useLayoutEffect(() => {
-    latest.current = { handlers, docOpen };
+    latest.current = { handlers, docOpen, editActive };
   });
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.isComposing) return;
       if (document.querySelector('[aria-modal="true"]')) return;
-      const { handlers: h, docOpen: doc } = latest.current;
+      const { handlers: h, docOpen: doc, editActive: editing } = latest.current;
       const editable = isEditable(e.target);
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -89,8 +89,8 @@ export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean): void
           case "=": case "+": return run(h.zoomIn);
           case "-": case "_": return run(h.zoomOut);
           case "0": return run(h.fitWidth);
-          case "z": if (doc) deferUnlessHandled(e, e.shiftKey ? h.redo : h.undo); return;
-          case "y": if (doc) deferUnlessHandled(e, h.redo); return;
+          case "z": if (doc) { if (editing) run(e.shiftKey ? h.redo : h.undo); else deferUnlessHandled(e, e.shiftKey ? h.redo : h.undo); } return;
+          case "y": if (doc) { if (editing) run(h.redo); else deferUnlessHandled(e, h.redo); } return;
         }
         return;
       }
@@ -112,7 +112,7 @@ export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean): void
         case "End": return run(h.lastPage);
         case "PageDown": return run(h.nextPage);
         case "PageUp": return run(h.previousPage);
-        case "Delete": case "Backspace": if (doc) deferUnlessHandled(e, h.deleteSelection); return;
+        case "Delete": case "Backspace": if (doc) { if (editing) run(h.deleteSelection); else deferUnlessHandled(e, h.deleteSelection); } return;
         case "Enter": if (doc && h.editText()) e.preventDefault(); return;
         case "ArrowLeft": if (doc && h.nudge(e.shiftKey ? -10 : -1, 0)) e.preventDefault(); return;
         case "ArrowRight": if (doc && h.nudge(e.shiftKey ? 10 : 1, 0)) e.preventDefault(); return;

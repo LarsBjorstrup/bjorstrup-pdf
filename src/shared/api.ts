@@ -288,6 +288,7 @@ export interface FolioTestHooks {
   redo(): void;
   exportTo(path: string): Promise<TestWriteOutcome>;
   saveAs(path: string): Promise<TestWriteOutcome>;
+  saveInPlace(): Promise<boolean>;
   getSignatureCount(): number;
   getApprovedSignatures(): { pageIndex: number; rect: number[] }[];
   startSignatureFromTestImage(dataUrl: string): Promise<void>;

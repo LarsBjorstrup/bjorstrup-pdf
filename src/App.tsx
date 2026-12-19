@@ -956,6 +956,7 @@ export default function App({
       },
     },
     docOpen,
+    editActive,
   );
 
   // ---- test hooks (BJPDF_TEST only) ----
