@@ -34,6 +34,9 @@ const PATHS = {
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
   check: "M5 12l5 5 9-10",
   "edit-content": "M4 20l1-4L15.5 5.5l3 3L8 19zM13.5 7.5l3 3M13 20h7",
+  image: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM21 15l-5-5L5 19",
+  trash: "M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3",
+  replaceImage: "M4 5h11a1 1 0 0 1 1 1v5M4 5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2M4 16l4-4 3 3 2-2M17 7l3 3-3 3M20 10h-6",
 } as const;
 
 export type IconName = keyof typeof PATHS;

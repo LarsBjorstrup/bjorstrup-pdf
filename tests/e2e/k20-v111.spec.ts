@@ -39,25 +39,27 @@ test("værktøjspillen ligger nederst over dokumentet og har alle annoteringsvæ
   l = await launch(tmpDir(), [FIX("small.pdf")]);
   const page = l.page;
   await waitForDocument(page, "small.pdf");
-  const pill = page.getByRole("toolbar", { name: "Annotation toolbar" });
+  // v1.17: værktøjspillen vises i Rediger-tilstand med samlede redigeringsværktøjer.
+  expect((await page.evaluate(() => window.__folioTest!.edit.enter())).ok).toBe(true);
+  const pill = page.getByRole("toolbar", { name: "Redigeringsværktøjer" });
   await expect(pill).toBeVisible();
   await expect(pill).toBeInViewport({ ratio: 1 });
-  for (const name of ["Select", "Highlight", "Highlight color", "Draw", "Drawing options", "Text", "Text options", "Sign", "Undo", "Redo"]) {
+  for (const name of ["Vælg", "Ny tekst", "Tekstindstillinger", "Nyt billede", "Overstreg", "Overstregningsfarve", "Tegn", "Tegneindstillinger", "Underskrift", "Slet", "Fortryd", "Gentag"]) {
     await expect(pill.getByRole("button", { name, exact: true })).toBeVisible();
   }
   const pb = (await pill.boundingBox())!;
   const vh = await page.evaluate(() => window.innerHeight);
   expect(pb.y).toBeGreaterThan(vh / 2);
   // Værktøjsvalg åbner opad i en slank popover, der står helt på skærmen.
-  await pill.getByRole("button", { name: "Highlight color" }).click();
-  const pop = page.getByRole("dialog", { name: "Highlight color" });
+  await pill.getByRole("button", { name: "Overstregningsfarve" }).click();
+  const pop = page.getByRole("dialog", { name: "Overstregningsfarve" });
   await expect(pop).toBeInViewport({ ratio: 1 });
   const ob = (await pop.boundingBox())!;
   expect(ob.y + ob.height).toBeLessThanOrEqual(pb.y + 1);
   await page.keyboard.press("Escape");
   // Genvejstast og knap styrer samme værktøj.
   await page.keyboard.press("h");
-  await expect(pill.getByRole("button", { name: "Highlight", exact: true })).toHaveClass(/is-active/);
+  await expect(pill.getByRole("button", { name: "Overstreg", exact: true })).toHaveClass(/is-active/);
   await page.keyboard.press("v");
 });
 
@@ -92,8 +94,23 @@ for (const v of [
     const menuVisible = await page.$$eval('[role="menuitem"]', (els) => els.filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => (e.textContent || "").trim()));
     await page.keyboard.press("Escape");
     const missing: string[] = [];
-    for (const name of before.document) {
-      if (/^Page \d+$/.test(name)) continue; // miniaturer (sidebar)
+    // v1.17: gå i Rediger-tilstand, så alle redigeringsknapper også kontrolleres for synlighed og klipning.
+    expect((await page.evaluate(() => window.__folioTest!.edit.enter())).ok).toBe(true);
+    const RENAMED: Record<string, string> = {
+      Select: "Vælg",
+      Highlight: "Overstreg",
+      "Highlight color": "Overstregningsfarve",
+      Draw: "Tegn",
+      "Drawing options": "Tegneindstillinger",
+      Text: "Ny tekst",
+      "Text options": "Tekstindstillinger",
+      Sign: "Underskrift",
+      Undo: "Fortryd",
+      Redo: "Gentag",
+    };
+    for (const rawName of before.document) {
+      if (/^Page \d+$/.test(rawName)) continue; // miniaturer (sidebar)
+      const name = RENAMED[rawName] ?? rawName;
       const loc = page.locator(`[aria-label="${name}"]`).filter({ visible: true });
       if (await loc.count()) {
         const box = await loc.first().boundingBox();

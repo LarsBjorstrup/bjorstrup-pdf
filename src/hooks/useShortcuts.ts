@@ -26,8 +26,10 @@ export interface ShortcutHandlers {
   lastPage(): void;
   nextPage(): void;
   previousPage(): void;
-  /** v1.13: Edit/Done (sideindhold). */
+  /** v1.17: Læs/Rediger-skift (E). */
   toggleEdit(): void;
+  /** v1.17: Indsæt nyt billede (I) i Rediger-tilstand. */
+  addImage(): void;
   /** v1.15: Enter åbner inline tekstredigering for valgt tekstlinje (returnerer true hvis håndteret). */
   editText(): boolean;
   /** v1.15: Piletaster flytter valgt objekt i rette-tilstand (returnerer true hvis håndteret). */
@@ -55,17 +57,18 @@ function deferUnlessHandled(event: KeyboardEvent, action: () => void): void {
 }
 
 /** Global keyboard shortcuts. Ignored inside text fields and while a modal dialog is open. */
-export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean, editActive = false): void {
-  const latest = useRef({ handlers, docOpen, editActive });
+export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean, editActive = false, editPaused = false): void {
+  const latest = useRef({ handlers, docOpen, editActive, editPaused });
   useLayoutEffect(() => {
-    latest.current = { handlers, docOpen, editActive };
+    latest.current = { handlers, docOpen, editActive, editPaused };
   });
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.isComposing) return;
       if (document.querySelector('[aria-modal="true"]')) return;
-      const { handlers: h, docOpen: doc, editActive: editing } = latest.current;
+      const { handlers: h, docOpen: doc, editActive: editing, editPaused: paused } = latest.current;
+      const pdfiumActive = editing && !paused;
       const editable = isEditable(e.target);
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -102,7 +105,14 @@ export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean, editA
       }
       if (editable || e.altKey || mod) return;
       const tool = TOOL_KEYS[key];
-      if (tool && !e.shiftKey) return run(() => h.tool(tool));
+      if (tool && !e.shiftKey) {
+        if (editing) return run(() => h.tool(tool));
+        return;
+      }
+      if (key === "i" && !e.shiftKey) {
+        if (editing) return run(h.addImage);
+        return;
+      }
       switch (key) {
         case "?": return run(h.shortcuts, false);
         case "e": return run(h.toggleEdit);
@@ -112,7 +122,7 @@ export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean, editA
         case "End": return run(h.lastPage);
         case "PageDown": return run(h.nextPage);
         case "PageUp": return run(h.previousPage);
-        case "Delete": case "Backspace": if (doc) { if (editing) run(h.deleteSelection); else deferUnlessHandled(e, h.deleteSelection); } return;
+        case "Delete": case "Backspace": if (doc) { if (pdfiumActive) run(h.deleteSelection); else deferUnlessHandled(e, h.deleteSelection); } return;
         case "Enter": if (doc && h.editText()) e.preventDefault(); return;
         case "ArrowLeft": if (doc && h.nudge(e.shiftKey ? -10 : -1, 0)) e.preventDefault(); return;
         case "ArrowRight": if (doc && h.nudge(e.shiftKey ? 10 : 1, 0)) e.preventDefault(); return;

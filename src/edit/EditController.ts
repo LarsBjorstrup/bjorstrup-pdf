@@ -47,6 +47,10 @@ export interface EditState {
   selectedText: string | null;
   /** v1.15: inline tekstredigering er åben. */
   editingText: boolean;
+  /** v1.17: PDFium-overlay er sat på pause, mens overstregning/tegning/underskrift bruges i Rediger. */
+  paused: boolean;
+  /** v1.17: aktivt PDFium-værktøj i Rediger ("select" eller "addText"). */
+  insertMode: "select" | "addText";
   canUndo: boolean;
   canRedo: boolean;
   reloadMs: number[];
@@ -79,13 +83,22 @@ type UndoEntry =
   /** `detachToken` holder det slettede objekt, mens trinnet kan fortrydes; null efter restore (gendan sletter igen). */
   | { kind: "delete"; id: string; page: number; detachToken: string | null }
   /** `detachToken` holder altid den version, der ikke står på siden. */
-  | { kind: "editText" | "replaceImage"; id: string; page: number; detachToken: string };
+  | { kind: "editText" | "replaceImage"; id: string; page: number; detachToken: string }
+  /** v1.17: `detachToken` holder det indsatte objekt efter Fortryd (klar til Gentag); null mens det står på siden. */
+  | { kind: "add"; id: string; page: number; detachToken: string | null };
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 const liveToken = (s: UndoEntry): string | null => (s.kind === "move" || s.kind === "scale" ? null : s.detachToken);
 
 const norm = (b: Bounds): Bounds => [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
+
+export function hexToRgba(hex: string): [number, number, number, number] {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return [31, 29, 26, 255];
+  const n = Number.parseInt(m[1]!, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255, 255];
+}
 
 function wasmUrl(): string {
   // Vite udsender filen som asset (new URL med import.meta.url) – samme fil som bibliotekets egen henvisning.
@@ -113,6 +126,8 @@ export class EditController {
     selectedType: null,
     selectedText: null,
     editingText: false,
+    paused: false,
+    insertMode: "select",
     canUndo: false,
     canRedo: false,
     reloadMs: [],
@@ -120,6 +135,8 @@ export class EditController {
     lastError: null,
   };
   private selPage = -1;
+  private newTextFontSize = 16;
+  private newTextColorHex = "#1F1D1A";
   private selToken = 0;
   private readonly cache = new Map<number, ObjInfo[]>();
   private readonly loading = new Map<number, Promise<ObjInfo[]>>();
@@ -508,6 +525,205 @@ export class EditController {
     });
   }
 
+  /** v1.17: opdaterer valgt skriftstørrelse og farve for Ny tekst (T). */
+  setNewTextStyle(fontSize: number, colorHex: string): void {
+    if (Number.isFinite(fontSize) && fontSize > 0) this.newTextFontSize = fontSize;
+    if (colorHex) this.newTextColorHex = colorHex;
+  }
+
+  /** v1.17: skifter mellem Vælg ("select") og Ny tekst ("addText") i Rediger-tilstand. */
+  setInsertMode(mode: "select" | "addText"): void {
+    if (!this.st.active) return;
+    if (mode === "addText") {
+      this.cancelInlineTextEdit();
+      if (this.st.selectedId) this.setSel(null, -1, null);
+    }
+    this.st.insertMode = mode;
+    this.overlay?.setInsertMode(mode);
+    this.emit();
+  }
+
+  /** v1.17: indsætter et nyt PDFium-tekstobjekt på `page1` (1-baseret) i PDF-punkter (x, y). */
+  async addText(
+    page1: number,
+    x: number,
+    y: number,
+    text: string,
+    fontSize = this.newTextFontSize,
+    color: [number, number, number, number] = hexToRgba(this.newTextColorHex),
+  ): Promise<string | null> {
+    if (!this.st.active || !this.sid) return null;
+    if (!text || text.trim().length === 0) return null;
+    const page = page1 - 1;
+    // Sørg for at sidens cache er indlæst, før det nye objekt flettes ind.
+    await this.listObjects(page1);
+    let createdId: string | null = null;
+    await this.edit(async (c, sid) => {
+      if (this.st.paused) return null;
+      const res = await c.apply(sid, { op: "addText", page, x, y, text, fontSize, color });
+      if (this.sid !== sid) return null;
+      this.merge(res.changed);
+      const created = res.changed[0];
+      if (!created) return null;
+      createdId = created.id;
+      this.setSel(created.id, page, describe(created));
+      return { kind: "add", id: created.id, page, detachToken: null };
+    });
+    return createdId;
+  }
+
+  /** v1.17: indsætter et nyt PDFium-billedeobjekt (RGBA) på `page1` (1-baseret), centreret på siden som standard. */
+  async addImage(
+    page1: number,
+    width: number,
+    height: number,
+    rgba: Uint8Array,
+    rect?: { x: number; y: number; drawWidth: number; drawHeight: number },
+  ): Promise<string | null> {
+    if (!this.st.active || !this.sid) return null;
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return null;
+    if (rgba.length !== width * height * 4) return null;
+    const page = page1 - 1;
+    const box = this.pageBox(page) ?? [0, 0, 595, 842];
+    const pageW = Math.max(1, box[2] - box[0]);
+    const pageH = Math.max(1, box[3] - box[1]);
+    let x: number;
+    let y: number;
+    let drawWidth: number;
+    let drawHeight: number;
+    if (rect) {
+      ({ x, y, drawWidth, drawHeight } = rect);
+    } else {
+      // 96 dpi -> 72 pt (0.75 pt/px), skaleret pænt inden for max 65 % af siden og mindst 48 pt på største led.
+      const ptW = width * 0.75;
+      const ptH = height * 0.75;
+      const maxW = pageW * 0.65;
+      const maxH = pageH * 0.65;
+      const fit = Math.min(1, maxW / ptW, maxH / ptH);
+      const minSide = Math.min(48, pageW * 0.5, pageH * 0.5);
+      const boost = Math.max(ptW * fit, ptH * fit) < minSide ? minSide / Math.max(ptW * fit, ptH * fit) : 1;
+      const scale = fit * boost;
+      drawWidth = Math.max(8, ptW * scale);
+      drawHeight = Math.max(8, ptH * scale);
+      x = box[0] + (pageW - drawWidth) / 2;
+      y = box[1] + (pageH - drawHeight) / 2;
+    }
+    await this.listObjects(page1);
+    let createdId: string | null = null;
+    await this.edit(async (c, sid) => {
+      if (this.st.paused) return null;
+      const res = await c.apply(sid, { op: "addImage", page, width, height, rgba, x, y, drawWidth, drawHeight }, true);
+      if (this.sid !== sid) return null;
+      this.merge(res.changed);
+      const created = res.changed[0];
+      if (!created) return null;
+      createdId = created.id;
+      this.setSel(created.id, page, describe(created));
+      return { kind: "add", id: created.id, page, detachToken: null };
+    });
+    return createdId;
+  }
+
+  private wantPaused = false;
+  private pauseRecon: Promise<void> | null = null;
+
+  /** v1.17: sætter PDFium-overlay på pause, så Overstreg/Tegn/Underskrift virker sømløst i Rediger-tilstand. */
+  pauseForAnnotations(): Promise<void> {
+    if (!this.st.active) return Promise.resolve();
+    this.wantPaused = true;
+    return this.reconcilePause();
+  }
+
+  /** v1.17: genoptager PDFium-redigering efter Overstreg/Tegn/Underskrift uden at miste nye annoteringer. */
+  resumeFromAnnotations(): Promise<void> {
+    if (!this.st.active) return Promise.resolve();
+    this.wantPaused = false;
+    return this.reconcilePause();
+  }
+
+  private reconcilePause(): Promise<void> {
+    if (this.pauseRecon) return this.pauseRecon;
+    if (this.wantPaused === this.st.paused || !this.st.active || this.closing) return Promise.resolve();
+    this.pauseRecon = (async () => {
+      try {
+        while (this.wantPaused !== this.st.paused && this.st.active && !this.closing) {
+          if (this.wantPaused) {
+            await this.doPause();
+            if (!this.st.paused) this.wantPaused = false;
+          } else {
+            await this.doResume();
+            if (this.st.paused) this.wantPaused = true;
+          }
+        }
+      } finally {
+        this.pauseRecon = null;
+      }
+    })();
+    return this.pauseRecon;
+  }
+
+  private async doPause(): Promise<void> {
+    if (!this.st.active || this.st.paused) return;
+    this.cancelInlineTextEdit();
+    if (this.st.selectedId) this.setSel(null, -1, null);
+    this.st.insertMode = "select";
+    this.overlay?.setInsertMode("select");
+    try {
+      await this.flush();
+    } catch (e) {
+      this.fail(e);
+      return;
+    }
+    if (!this.st.active) return;
+    this.st.paused = true;
+    this.overlay?.setPaused(true);
+    await this.host.setAnnotationEditing(true).catch(() => undefined);
+    this.emit();
+  }
+
+  private async doResume(): Promise<void> {
+    if (!this.st.active || !this.st.paused) return;
+    try {
+      await this.host.settleAnnotations();
+      await this.host.setAnnotationEditing(false);
+      if (!this.st.active) return;
+      if (this.host.hasPendingAnnotations?.()) {
+        const c = this.client;
+        const oldSid = this.sid;
+        if (c) {
+          const hadHistory = this.undoStack.length > 0;
+          const version = this.host.contentVersion();
+          const baseline = await this.host.getBaselineBytes();
+          const viewCopy = baseline.slice();
+          const newSid = await c.open(baseline, this.host.password(), true);
+          if (this.closing || !this.st.active || this.client !== c) {
+            await c.close(newSid).catch(() => undefined);
+            return;
+          }
+          this.sid = newSid;
+          if (oldSid && oldSid !== newSid) await c.close(oldSid).catch(() => undefined);
+          this.cache.clear();
+          this.loading.clear();
+          this.annots.clear();
+          this.resetHistory();
+          if (hadHistory) this.host.toast("Content undo history was cleared after adding annotations.", "info");
+          await this.host.reload(viewCopy, version).catch((e: unknown) => {
+            console.error(e);
+          });
+        }
+      }
+      if (!this.st.active) return;
+      this.st.paused = false;
+    this.wantPaused = false;
+      this.overlay?.setPaused(false);
+      this.emit();
+    } catch (e) {
+      // Fejl ved genoptag: bevar annoteringsværktøjer slået til og pausetilstand, så brugerfladen aldrig sidder fast.
+      await this.host.setAnnotationEditing(true).catch(() => undefined);
+      this.fail(e);
+    }
+  }
+
   /** v1.15: åbner inline tekstredigering på det valgte tekstobjekt. */
   startInlineTextEdit(): boolean {
     const o = this.selectedObj();
@@ -605,6 +821,25 @@ export class EditController {
       move: (dx, dy) => this.moveSelected(dx, dy),
       scale: (sx, sy, anchorX, anchorY) => this.scaleSelected(sx, sy, anchorX, anchorY).then(() => undefined),
       editText: (text) => this.editTextSelected(text),
+      placeText: (pageIndex, x, y) => {
+        if (!this.overlay || !this.st.active || this.st.paused) return;
+        const size = this.newTextFontSize;
+        const hex = this.newTextColorHex;
+        this.overlay.openNewTextEditor(
+          pageIndex,
+          x,
+          y,
+          size,
+          hex,
+          (text) => {
+            this.setInsertMode("select");
+            void this.addText(pageIndex + 1, x, y, text, size, hexToRgba(hex));
+          },
+          () => {
+            this.setInsertMode("select");
+          },
+        );
+      },
       textEditorChanged: () => {
         this.emit();
       },
@@ -736,7 +971,33 @@ export class EditController {
         }
         return;
       }
-      default: {
+      case "add": {
+        if (undo) {
+          const res = await c.apply(sid, { op: "remove", id: s.id });
+          s.detachToken = res.detachToken;
+          if (this.sid !== sid) return;
+          this.dropFromCache(res.page, res.removedId);
+          this.merge(res.changed);
+          if (this.st.selectedId === s.id) this.clearSel(EDIT_STATUS);
+        } else {
+          const token = s.detachToken;
+          if (token === null) throw new Error("The inserted object can no longer be restored.");
+          await c.apply(sid, { op: "restore", detachToken: token });
+          s.detachToken = null;
+          if (this.sid !== sid) return;
+          try {
+            const list = await c.listPage(sid, s.page);
+            if (this.sid !== sid) return;
+            this.cache.set(s.page, list);
+          } catch (e) {
+            this.cache.delete(s.page);
+            this.fail(e, false);
+          }
+          this.reselect(s.id, s.page);
+        }
+        return;
+      }
+            default: {
         const res = await c.apply(sid, { op: "swap", id: s.id, detachToken: s.detachToken });
         s.detachToken = res.detachToken;
         if (this.sid !== sid) return;
@@ -835,6 +1096,8 @@ export class EditController {
 
   private teardownUi(): void {
     this.st.active = false;
+    this.st.paused = false;
+    this.st.insertMode = "select";
     this.st.selectedId = null;
     this.selPage = -1;
     this.selToken++;

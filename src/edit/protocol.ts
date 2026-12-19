@@ -48,7 +48,9 @@ export type Tx =
   | { op: "restore"; detachToken: string }
   | { op: "editText"; id: string; text: string }
   | { op: "swap"; id: string; detachToken: string }
-  | { op: "replaceImage"; id: string; width: number; height: number; rgba: Uint8Array };
+  | { op: "replaceImage"; id: string; width: number; height: number; rgba: Uint8Array }
+  | { op: "addText"; page: number; x: number; y: number; text: string; fontSize: number; color: [number, number, number, number] }
+  | { op: "addImage"; page: number; width: number; height: number; rgba: Uint8Array; x: number; y: number; drawWidth: number; drawHeight: number };
 
 export interface ApplyResult {
   changed: ObjInfo[];

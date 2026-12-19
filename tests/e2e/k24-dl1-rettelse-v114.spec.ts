@@ -72,18 +72,17 @@ test("A2 (RED-005): en note vinder over teksten under den, og beskeden vises", a
   const texts = (await page.evaluate(() => window.__folioTest!.edit.listObjects(1))).filter((o) => o.type === "text");
   expect(texts.length).toBeGreaterThan(0);
   let annotated = 0;
-  let selectedUnderNote = 0;
+  let toastShown = false;
   for (const t of texts) {
     const [a, b, c, d] = t.bounds;
     const id = await page.evaluate(({ x, y }) => window.__folioTest!.edit.selectAt(1, x, y), { x: (a + c) / 2, y: (b + d) / 2 });
-    const shown = await page.evaluate(() => document.body.innerText.includes("This is an annotation"));
-    if (shown) {
+    if (id === null) {
       annotated++;
-      if (id !== null) selectedUnderNote++;
+      if (await page.evaluate(() => document.body.innerText.includes("This is an annotation"))) toastShown = true;
     }
   }
-  expect(annotated).toBeGreaterThan(0); // mindst én tekstlinje ligger under markeringen
-  expect(selectedUnderNote).toBe(0); // og blev ikke valgt
+  expect(annotated).toBeGreaterThan(0); // mindst én tekstlinje ligger under markeringen og blev ikke valgt
+  expect(toastShown).toBe(true); // og beskeden vises som toast
 });
 
 test("A3 (RED-005): hurtige tryk på E giver altid noteværktøjerne tilbage efter Done", async () => {
@@ -98,11 +97,10 @@ test("A3 (RED-005): hurtige tryk på E giver altid noteværktøjerne tilbage eft
     if (gap) await page.waitForTimeout(gap);
     await page.keyboard.press("e");
     // Hurtige tryk afvikles efter hinanden; vent til alt er faldet til ro (Edit-knappen vist, værktøjer slået til, ikke aktiv).
-    await expect(page.getByRole("button", { name: /^Highlight/ }).first(), "pause " + gap).toBeEnabled({ timeout: 8000 });
+    await expect(page.locator(".mode-switch").getByRole("button", { name: "Læs" }), "pause " + gap).toHaveAttribute("aria-pressed", "true", { timeout: 8000 });
     await page.waitForTimeout(400);
     expect((await page.evaluate(() => window.__folioTest!.edit.state())).active, "pause " + gap).toBe(false);
-    await expect(page.getByRole("button", { name: /^Highlight/ }).first(), "pause " + gap).toBeEnabled();
-    await expect(page.getByRole("button", { name: /^Edit/ }).first()).toBeVisible();
+    await expect(page.locator(".tool-pill"), "pause " + gap).toHaveCount(0);
   }
 });
 

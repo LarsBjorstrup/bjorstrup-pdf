@@ -30,12 +30,16 @@ async function expectEditState(page: Page, want: EditState, step: string): Promi
       return { dirty: s.dirty, canUndo: s.canUndo, canRedo: s.canRedo };
     }, { message: step, timeout: 10_000 })
     .toEqual(want);
-  const undoButton = page.getByRole("button", { name: /^Undo/ }).first();
-  const redoButton = page.getByRole("button", { name: /^Redo/ }).first();
-  if (want.canUndo) await expect(undoButton, `${step}: Undo-knap`).toBeEnabled();
-  else await expect(undoButton, `${step}: Undo-knap`).toBeDisabled();
-  if (want.canRedo) await expect(redoButton, `${step}: Redo-knap`).toBeEnabled();
-  else await expect(redoButton, `${step}: Redo-knap`).toBeDisabled();
+  // v1.17: i Læs-tilstand er .tool-pill skjult; hvis pillen er synlig, tjekkes Fortryd/Gentag-knapperne også.
+  const pill = page.locator(".tool-pill");
+  if (await pill.count()) {
+    const undoButton = pill.getByRole("button", { name: /^(Fortryd|Undo)/ }).first();
+    const redoButton = pill.getByRole("button", { name: /^(Gentag|Redo)/ }).first();
+    if (want.canUndo) await expect(undoButton, `${step}: Fortryd-knap`).toBeEnabled();
+    else await expect(undoButton, `${step}: Fortryd-knap`).toBeDisabled();
+    if (want.canRedo) await expect(redoButton, `${step}: Gentag-knap`).toBeEnabled();
+    else await expect(redoButton, `${step}: Gentag-knap`).toBeDisabled();
+  }
 }
 
 async function annots(file: string): Promise<{ total: number; highlight: number; ink: number }> {

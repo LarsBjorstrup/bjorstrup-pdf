@@ -254,7 +254,7 @@ export interface FolioEditTestHooks {
     selectedId: string | null;
     selectedType: string | null;
     selectedText: string | null;
-    editingText: boolean;
+    editingText: boolean; paused: boolean; insertMode: "select" | "addText";
     canUndo: boolean;
     canRedo: boolean;
     reloadMs: number[];
@@ -268,6 +268,11 @@ export interface FolioEditTestHooks {
   deleteSelected(): Promise<boolean>;
   editTextSelected(newText: string): Promise<boolean>;
   replaceImageSelected(width: number, height: number, rgba: number[]): Promise<boolean>;
+      addText(page1: number, x: number, y: number, text: string, fontSize?: number, color?: [number, number, number, number]): Promise<string | null>;
+      addImage(page1: number, width: number, height: number, rgba: number[]): Promise<string | null>;
+      setInsertMode(mode: "select" | "addText"): void;
+      pauseForAnnotations(): Promise<void>;
+      resumeFromAnnotations(): Promise<void>;
   startInlineTextEdit(): boolean;
   undo(): Promise<boolean>;
   redo(): Promise<boolean>;

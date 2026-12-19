@@ -204,10 +204,54 @@ kbd { font-family: var(--mono); font-size: 0.78em; padding: 1px 6px; border: 1px
   background: var(--ink); color: var(--ink-fg); border: 1px solid var(--ink-border); border-radius: calc(1.1em + var(--s1) + 1px); box-shadow: var(--ink-shadow);
 }
 .tool-pill .tb-group { flex-wrap: wrap; justify-content: center; gap: 2px; }
-.tool-pill .icon-btn { height: 2.2em; min-width: 2.2em; padding: 0; border-radius: 999px; color: var(--ink-fg); }
+.tool-pill .icon-btn { height: 2.25em; min-width: 2.25em; padding: 0 0.45em; border-radius: 999px; color: var(--ink-fg); opacity: 1; }
 .tool-pill .icon-btn:hover:not(:disabled) { background: var(--ink-hover); color: var(--ink-fg); }
-.tool-pill .icon-btn:active:not(:disabled) { background: var(--ink-pressed); }
-.tool-pill .icon-btn:disabled { opacity: 0.35; }
+.tool-pill .icon-btn:active:not(:disabled) { background: var(--ink-pressed); color: var(--ink-fg); }
+.tool-pill .icon-btn:disabled { opacity: 0.32; color: var(--ink-muted); }
+.tool-pill .icon-btn.is-danger:hover:not(:disabled) { background: rgba(198, 66, 56, 0.35); color: #FFD9D6; }
+/* v1.17: tydelig 2-vejs skifter (Læs | Rediger) i topbjælken */
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.mode-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.88em;
+  font-weight: 500;
+  line-height: 1;
+  height: calc(var(--control) - 6px);
+  padding: 0 0.75em;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+.mode-btn:hover:not(:disabled):not(.is-active) {
+  color: var(--text);
+  background: var(--hover);
+}
+.mode-btn.is-active {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.mode-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.mode-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .tool-pill .icon-btn:focus-visible { outline-color: var(--ink-fg); }
 /* Aktivt værktøj = massiv accentcirkel (lyst tema: skovgrøn/hvid; mørkt tema: salvie/mørk). */
 .tool-pill .icon-btn.is-active, .tool-pill .icon-btn.is-active:hover:not(:disabled) { background: var(--accent); color: var(--accent-text); }
@@ -421,14 +465,19 @@ html.is-col-resizing .reading { overflow: hidden; }
   .tb-zone { gap: 2px; }
 }
 /* Meget smalt vindue med stor skrift (fx 640–700 px ved 24 px): tættere knapper, så «More» altid kan nås. */
+@media (max-width: 760px) {
+  .toolbar { grid-template-columns: auto auto auto; justify-content: space-between; padding: 0 4px; column-gap: 4px; }
+}
 @container toolbar (max-width: 30em) {
-  .toolbar .icon-btn, .tb-island .icon-btn { min-width: 1.7em; padding: 0; }
-  .toolbar .tb-group, .tb-zone, .tb-island .tb-group { gap: 0; }
-  .tb-island { gap: 0; padding: 0 2px; }
+  .icon-btn:not(:has(.btn-label)), .tb-island .icon-btn { min-width: 1.45em; width: 1.45em; padding: 0; }
+  .tb-group, .tb-zone, .tb-island .tb-group { gap: 0; }
+  .tb-island { gap: 0; padding: 0 1px; }
   .page-input, .tb-island .page-input { margin: 0; }
-  .page-input input, .tb-island .page-input input { width: 2.2em; }
-  .zoom-select { width: 5.5em; padding: 0 2px; }
+  .page-input input, .tb-island .page-input input { width: 1.9em; }
+  .zoom-select { width: 4.5em; padding: 0 2px; }
   .tb-island .tb-divider { margin: 0 2px; }
+  .mode-switch { padding: 1px; gap: 1px; }
+  .mode-btn { padding: 0 0.3em; font-size: 0.74em; }
 }
 
 /* ---- Windows' høj kontrast ---- */

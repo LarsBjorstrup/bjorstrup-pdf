@@ -9,6 +9,7 @@ test("kamera starter først ved klik og stopper ved annullering, fanebytte og lu
   l = await launch(tmpDir(), [FIX("small.pdf")]);
   await waitForDocument(l.page);
   const active = () => l!.page.evaluate(() => window.__folioTest!.cameraActive());
+  await l.page.evaluate(() => window.__folioTest!.edit.enter());
   await l.page.keyboard.press("g");
   await expect(l.page.getByTestId("sig-tab-camera")).toBeVisible();
   await l.page.getByTestId("sig-tab-camera").click();

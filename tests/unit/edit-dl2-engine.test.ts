@@ -242,4 +242,103 @@ describe("PdfiumEngine v1.15 (delleverance 2)", () => {
     const clean = new Uint8Array(e.rewrite(viewer));
     expect(Buffer.from(clean).toString("latin1")).not.toMatch(/\/Subtype\s*\/Image/);
   });
+
+  it("v1.17 addText: indsætter ny tekst med æøå ÆØÅ, understøtter remove/restore (undo/redo) og gemmes permanent", async () => {
+    const e = await engine();
+    const pdf = await makeTextPdf(["Eksisterende linje"]);
+    const sid = e.open(pdf);
+    let cleanBytes: Uint8Array;
+    try {
+      const before = e.listPage(sid, 0).length;
+      const added = e.addText(sid, 0, 80, 600, "Ny dansk tekst: æøå ÆØÅ", 18, [35, 75, 110, 255]);
+      expect(added.changed).toHaveLength(1);
+      const created = added.changed[0]!;
+      expect(created.type).toBe("text");
+      expect(created.text).toBe("Ny dansk tekst: æøå ÆØÅ");
+      expect(e.listPage(sid, 0)).toHaveLength(before + 1);
+
+      // Undo (remove) + Redo (restore)
+      const rm = e.remove(sid, created.id);
+      expect(e.listPage(sid, 0)).toHaveLength(before);
+      e.restore(sid, rm.detachToken);
+      const restored = e.listPage(sid, 0).find((o) => o.id === created.id);
+      expect(restored?.text).toBe("Ny dansk tekst: æøå ÆØÅ");
+
+      // Validering af ulovlige tegn / tom tekst / ugyldig størrelse
+      expect(() => e.addText(sid, 0, 80, 600, "", 16, [0, 0, 0, 255])).toThrowError(EditWorkerError);
+      expect(() => e.addText(sid, 0, 80, 600, "Pil → slut", 16, [0, 0, 0, 255])).toThrowError(EditWorkerError);
+      expect(() => e.addText(sid, 0, 80, 600, "OK", 0, [0, 0, 0, 255])).toThrowError(EditWorkerError);
+
+      // Gem og omskriv med FPDF_NO_INCREMENTAL
+      const saved = new Uint8Array(e.save(sid));
+      cleanBytes = new Uint8Array(e.rewrite(saved));
+    } finally {
+      e.close(sid);
+    }
+
+    // Genindlæs og bekræft at den nye tekst er et ægte PDF-tekstobjekt
+    const sid2 = e.open(cleanBytes);
+    try {
+      const texts = e.listPage(sid2, 0).map((o) => o.text);
+      expect(texts).toContain("Eksisterende linje");
+      expect(texts).toContain("Ny dansk tekst: æøå ÆØÅ");
+    } finally {
+      e.close(sid2);
+    }
+  });
+
+  it("v1.17 addImage: indsætter nyt RGBA-billede, understøtter flyt/skaler/remove/restore og gemmes permanent", async () => {
+    const e = await engine();
+    const pdf = await makeTextPdf(["Side uden billede"]);
+    const sid = e.open(pdf);
+    let cleanBytes: Uint8Array;
+    try {
+      const w = 16;
+      const h = 12;
+      const rgba = new Uint8Array(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        rgba[i * 4] = 45;
+        rgba[i * 4 + 1] = 90;
+        rgba[i * 4 + 2] = 67;
+        rgba[i * 4 + 3] = 255;
+      }
+      const added = e.addImage(sid, 0, w, h, rgba, 100, 300, 120, 90);
+      expect(added.changed).toHaveLength(1);
+      const img = added.changed[0]!;
+      expect(img.type).toBe("image");
+      expect(img.bounds[0]).toBeCloseTo(100, 0);
+      expect(img.bounds[1]).toBeCloseTo(300, 0);
+      expect(img.bounds[2]).toBeCloseTo(220, 0);
+      expect(img.bounds[3]).toBeCloseTo(390, 0);
+
+      // Flyt billedet
+      const moved = e.translate(sid, img.id, 25, -15);
+      expect(moved.changed[0]!.bounds[0]).toBeCloseTo(125, 0);
+      expect(moved.changed[0]!.bounds[1]).toBeCloseTo(285, 0);
+
+      // Undo (remove) + Redo (restore)
+      const rm = e.remove(sid, img.id);
+      expect(e.listPage(sid, 0).filter((o) => o.type === "image")).toHaveLength(0);
+      e.restore(sid, rm.detachToken);
+      expect(e.listPage(sid, 0).filter((o) => o.type === "image")).toHaveLength(1);
+
+      // Ugyldigt billedformat afvises
+      expect(() => e.addImage(sid, 0, 4, 4, new Uint8Array(10), 0, 0, 50, 50)).toThrowError(EditWorkerError);
+
+      const saved = new Uint8Array(e.save(sid));
+      cleanBytes = new Uint8Array(e.rewrite(saved));
+    } finally {
+      e.close(sid);
+    }
+
+    const sid2 = e.open(cleanBytes);
+    try {
+      const imgs = e.listPage(sid2, 0).filter((o) => o.type === "image");
+      expect(imgs).toHaveLength(1);
+      expect(imgs[0]!.bounds[0]).toBeCloseTo(125, 0);
+      expect(imgs[0]!.bounds[1]).toBeCloseTo(285, 0);
+    } finally {
+      e.close(sid2);
+    }
+  });
 });

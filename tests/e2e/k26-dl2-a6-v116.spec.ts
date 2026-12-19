@@ -30,8 +30,8 @@ test("A6 (RED-055 / RED-056): Fortryd- og Gendan-knapperne i værktøjspillen vi
 
   expect((await page.evaluate(() => window.__folioTest!.edit.enter())).ok).toBe(true);
 
-  const undoBtn = page.locator(".tool-pill").getByRole("button", { name: /^Undo/ });
-  const redoBtn = page.locator(".tool-pill").getByRole("button", { name: /^Redo/ });
+  const undoBtn = page.locator(".tool-pill").getByRole("button", { name: /^(Fortryd|Undo)/ });
+  const redoBtn = page.locator(".tool-pill").getByRole("button", { name: /^(Gentag|Redo)/ });
 
   // Begge knapper starter deaktiveret, når historikken er tom
   await expect(undoBtn).toBeDisabled();
@@ -74,8 +74,8 @@ test("A6 (RED-055 / RED-056): Fortryd- og Gendan-knapperne i værktøjspillen vi
   const page = l.page;
 
   expect((await page.evaluate(() => window.__folioTest!.edit.enter())).ok).toBe(true);
-  const undoBtn = page.locator(".tool-pill").getByRole("button", { name: /^Undo/ });
-  const redoBtn = page.locator(".tool-pill").getByRole("button", { name: /^Redo/ });
+  const undoBtn = page.locator(".tool-pill").getByRole("button", { name: /^(Fortryd|Undo)/ });
+  const redoBtn = page.locator(".tool-pill").getByRole("button", { name: /^(Gentag|Redo)/ });
   await expect(undoBtn).toBeDisabled();
   await expect(redoBtn).toBeDisabled();
 

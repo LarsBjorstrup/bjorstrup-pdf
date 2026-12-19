@@ -111,3 +111,13 @@
   user-select: text;
   cursor: text;
 }
+
+/* v1.17: paused when an annotation sub-tool (Highlight/Draw/Sign) is active inside Rediger mode. */
+.bjpdf-edit-layer.is-paused {
+  display: none;
+  pointer-events: none;
+}
+/* v1.17: text-insertion cursor when Ny tekst (T) is active. */
+.bjpdf-edit-layer.is-insert-text {
+  cursor: text;
+}

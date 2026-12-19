@@ -162,6 +162,7 @@ test("24 px klipper ikke værktøjslinje eller underskriftsdialog", async () => 
   await expect(page.getByRole("button", { name: "More" })).toBeInViewport();
   await page.screenshot({ path: path.join(shotDir, "efter-ekstra-stor-vaerktoejslinje.png") });
 
+  await page.evaluate(() => window.__folioTest!.edit.enter());
   await page.keyboard.press("g");
   const pad = page.getByTestId("sig-pad");
   await expect(pad).toBeVisible();

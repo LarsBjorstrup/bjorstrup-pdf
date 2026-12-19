@@ -25,6 +25,8 @@ export interface OverlayDelegate {
   move(dx: number, dy: number): Promise<void>;
   scale(sx: number, sy: number, anchorX: number, anchorY: number): Promise<void>;
   editText(text: string): Promise<boolean>;
+  /** v1.17: user clicked on a page while Ny tekst (T) is active. */
+  placeText?(pageIndex: number, x: number, y: number): void;
   /** The inline text editor opened or closed. */
   textEditorChanged(): void;
 }
@@ -68,9 +70,13 @@ interface PageLayer {
 }
 interface TextEditor {
   page: number;
-  id: string;
+  id: string | null;
   input: HTMLInputElement;
   original: string;
+  /** Non-null when placing new text at PDF (x, y). */
+  newPos?: { x: number; y: number; fontSize: number };
+  onCommit?: (text: string) => void;
+  onCancel?: () => void;
 }
 
 const DRAG_THRESHOLD_PX = 3;
@@ -115,6 +121,8 @@ export class EditOverlay {
   private readonly getView: (pageIndex: number) => PageViewLike | null;
   private readonly d: OverlayDelegate;
   private editor: TextEditor | null = null;
+  private paused = false;
+  private insertMode: "select" | "addText" = "select";
 
   constructor(getView: (pageIndex: number) => PageViewLike | null, delegate: OverlayDelegate) {
     this.getView = getView;
@@ -226,13 +234,107 @@ export class EditOverlay {
     return true;
   }
 
-  /** Closes the inline text editor; true when one was open. */
+  /** v1.17: pauses pointer events / hides overlay when an annotation sub-tool is active inside Rediger. */
+  setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused) this.finishEditor(false);
+    for (const p of this.pages.values()) {
+      p.drag = null;
+      p.hoverId = null;
+      p.root.classList.toggle("is-paused", paused);
+    }
+  }
+
+  /** v1.17: switches between object selection ("select") and clicking to place new text ("addText"). */
+  setInsertMode(mode: "select" | "addText"): void {
+    if (this.insertMode === mode) return;
+    this.insertMode = mode;
+    for (const [i, p] of this.pages) {
+      p.hoverId = null;
+      p.root.classList.toggle("is-insert-text", mode === "addText");
+      this.render(i);
+    }
+  }
+
+  /** v1.17: opens an inline text input at PDF coordinates (x, y) to insert a brand-new text object. */
+  openNewTextEditor(
+    pageIndex: number,
+    x: number,
+    y: number,
+    fontSize: number,
+    colorHex: string,
+    onCommit: (text: string) => void,
+    onCancel?: () => void,
+  ): boolean {
+    const p = this.pages.get(pageIndex);
+    if (!p || this.paused) return false;
+    if (this.editor) this.finishEditor(true);
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "bjpdf-edit-text-input";
+    input.value = "";
+    input.placeholder = "Skriv tekst…";
+    input.style.color = colorHex;
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", "Indsæt ny tekst");
+    const ed: TextEditor = {
+      page: pageIndex,
+      id: null,
+      input,
+      original: "",
+      newPos: { x, y, fontSize },
+      onCommit,
+      onCancel,
+    };
+    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "dblclick"] as const) {
+      input.addEventListener(type, (e) => {
+        e.stopPropagation();
+      });
+    }
+    const fit = (): void => {
+      input.style.minWidth = `max(9rem, calc(${input.value.length + 2}ch + 1rem))`;
+    };
+    input.addEventListener("input", fit);
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.isComposing) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (this.editor === ed) this.finishEditor(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        if (this.editor === ed) this.finishEditor(false);
+      }
+    });
+    input.addEventListener("keyup", (e) => {
+      e.stopPropagation();
+    });
+    input.addEventListener("blur", () => {
+      window.setTimeout(() => {
+        if (this.editor !== ed || !input.isConnected) return;
+        if (document.activeElement === input) return;
+        this.finishEditor(true);
+      }, 0);
+    });
+    fit();
+    this.editor = ed;
+    p.root.appendChild(input);
+    this.render(pageIndex);
+    input.focus({ preventScroll: true });
+    this.d.textEditorChanged();
+    return true;
+  }
+
+    /** Closes the inline text editor; true when one was open. */
   closeTextEditor(commit = false): boolean {
     return this.finishEditor(commit);
   }
 
   editingId(): string | null {
-    return this.editor?.id ?? null;
+    if (!this.editor) return null;
+    return this.editor.id ?? "__new__";
   }
 
   private finishEditor(commit: boolean): boolean {
@@ -241,13 +343,20 @@ export class EditOverlay {
     this.editor = null; // first: removing the field may fire blur
     const value = ed.input.value;
     ed.input.remove();
-    if (commit && value !== ed.original) void this.d.editText(value);
+    if (ed.newPos) {
+      if (commit && value.trim().length > 0) ed.onCommit?.(value);
+      else ed.onCancel?.();
+    } else if (commit && value !== ed.original) {
+      void this.d.editText(value);
+    }
     this.d.textEditorChanged();
     return true;
   }
 
   private build(i: number, view: PageViewLike): PageLayer {
     const root = div("bjpdf-edit-layer");
+    root.classList.toggle("is-paused", this.paused);
+    root.classList.toggle("is-insert-text", this.insertMode === "addText");
     const hover = div("bjpdf-edit-hover");
     const sel = div("bjpdf-edit-sel");
     for (const h of HANDLES) {
@@ -370,6 +479,10 @@ export class EditOverlay {
     if (this.editor) this.finishEditor(true);
     const [vx, vy] = this.local(p, e);
     const [x, y] = this.toPdf(p, vx, vy);
+    if (this.insertMode === "addText") {
+      this.d.placeText?.(i, x, y);
+      return;
+    }
     const o = this.selectedObj(i);
     let mode: DragMode = "select";
     let grip: Grip | null = null;
@@ -407,6 +520,14 @@ export class EditOverlay {
       drag.vy = vy;
       drag.free = e.shiftKey;
       if (drag.moving && (drag.mode === "move" || drag.mode === "scale")) this.render(i);
+      return;
+    }
+    if (this.insertMode === "addText") {
+      if (p.hoverId !== null) {
+        p.hoverId = null;
+        this.render(i);
+      }
+      p.root.classList.remove("is-over-selection");
       return;
     }
     const [x, y] = this.toPdf(p, vx, vy);
@@ -503,15 +624,31 @@ export class EditOverlay {
 
   /** Centres the field vertically on the line; its font follows the rendered line height (never below 1rem). */
   private placeEditor(p: PageLayer, ed: TextEditor): void {
-    const o = this.d.objects(ed.page)?.find((x) => x.id === ed.id);
     const v = p.view.viewport;
-    if (!o || v.width <= 0 || v.height <= 0) return;
-    const b = this.box(p, this.baseBounds(p, o));
+    if (v.width <= 0 || v.height <= 0) return;
     const s = ed.input.style;
+    const r = p.root.getBoundingClientRect();
+    if (ed.newPos) {
+      const pt = v.convertToViewportPoint(ed.newPos.x, ed.newPos.y);
+      const ptTop = v.convertToViewportPoint(ed.newPos.x, ed.newPos.y + ed.newPos.fontSize);
+      const vx = pt[0] ?? 0;
+      const vyBase = pt[1] ?? 0;
+      const vyTop = ptTop[1] ?? vyBase;
+      const vyMid = (vyBase + vyTop) / 2;
+      const hVp = Math.max(Math.abs(vyTop - vyBase), 12);
+      s.left = `${(Math.max(0, Math.min(vx, v.width - 40)) / v.width) * 100}%`;
+      s.top = `${(Math.max(12, Math.min(vyMid, v.height - 12)) / v.height) * 100}%`;
+      s.width = "auto";
+      const px = (hVp * r.height) / v.height;
+      s.setProperty("--bjpdf-edit-text-size", `${Math.max(px, 12)}px`);
+      return;
+    }
+    const o = this.d.objects(ed.page)?.find((x) => x.id === ed.id);
+    if (!o) return;
+    const b = this.box(p, this.baseBounds(p, o));
     s.left = `${(b.x / v.width) * 100}%`;
     s.top = `${((b.y + b.h / 2) / v.height) * 100}%`;
     s.width = `${(Math.max(b.w, 1) / v.width) * 100}%`;
-    const r = p.root.getBoundingClientRect();
     const px = (b.h * r.height) / v.height;
     s.setProperty("--bjpdf-edit-text-size", `${Math.max(px * EDITOR_FONT_SHARE, 0)}px`);
   }

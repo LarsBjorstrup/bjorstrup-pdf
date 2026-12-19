@@ -110,7 +110,7 @@ export class EditClient {
     const t: Tx = tx;
     let wire: Tx = t;
     const transfer: Transferable[] = [];
-    if (t.op === "replaceImage") {
+    if (t.op === "replaceImage" || t.op === "addImage") {
       const own = t.rgba.buffer;
       if (transferOwnership && own instanceof ArrayBuffer && t.rgba.byteOffset === 0 && t.rgba.byteLength === own.byteLength) {
         transfer.push(own);

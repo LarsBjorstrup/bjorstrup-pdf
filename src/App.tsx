@@ -34,7 +34,7 @@ import { printDocument } from "./print/printDocument";
 import { PRODUCT_NAME, type CloseReason, type SaveResult, type ThemePreference, type ToolName, type UiFont, type UiFontSize } from "./shared/api";
 import type { SignatureHost } from "./signature/types";
 import { installTestHooks } from "./testHooks";
-import { EditController } from "./edit/EditController";
+import { ANNOTATION_STATUS, EditController, LOCKED_STATUS } from "./edit/EditController";
 import type { EditState } from "./edit/EditController";
 import { createEditHost } from "./edit/host";
 import "./edit/edit.css";
@@ -138,34 +138,55 @@ export default function App({
   const sessionTimer = useRef(0);
   const updateNotified = useRef(false);
   const { toasts, notify, dismiss, lastToast } = useToasts();
-  // v1.13: én EditController pr. vindue (indholdsredigering).
+  // v1.13–v1.17: én EditController pr. vindue (indholdsredigering + indsæt tekst/billede).
   const editRef = useRef<EditController | null>(null);
   const [edit, setEdit] = useState<EditState | null>(null);
-  const [editStatus, setEditStatus] = useState<string | null>(null);
   const editActive = edit?.active ?? false;
+  const editPaused = edit?.paused ?? false;
+  const editInsertMode = edit?.insertMode ?? "select";
+  const pdfiumActive = editActive && !editPaused;
   const replaceImgInputRef = useRef<HTMLInputElement | null>(null);
+  const addImgInputRef = useRef<HTMLInputElement | null>(null);
   const editUndo = useStableCallback(() => { void editRef.current?.undo(); });
   const editRedo = useStableCallback(() => { void editRef.current?.redo(); });
-  const handleReplaceImageFile = useStableCallback(async (file: File | undefined) => {
-    if (!file || !editRef.current) return;
+  const decodeImageFile = async (imgFile: File): Promise<{ w: number; h: number; rgba: Uint8Array }> => {
+    const raw = await createImageBitmap(imgFile);
+    const maxDim = 4096;
+    const sc = Math.min(1, maxDim / Math.max(raw.width, raw.height, 1));
+    const w = Math.max(1, Math.round(raw.width * sc));
+    const h = Math.max(1, Math.round(raw.height * sc));
     try {
-      const raw = await createImageBitmap(file);
-      const maxDim = 4096;
-      const scale = Math.min(1, maxDim / Math.max(raw.width, raw.height, 1));
-      const w = Math.max(1, Math.round(raw.width * scale));
-      const h = Math.max(1, Math.round(raw.height * scale));
-      try {
-        const cv = document.createElement("canvas");
-        cv.width = w;
-        cv.height = h;
-        const ctx = cv.getContext("2d");
-        if (!ctx) throw new Error("Canvas context unavailable");
-        ctx.drawImage(raw, 0, 0, w, h);
-        const data = ctx.getImageData(0, 0, w, h);
-        await editRef.current.replaceImageSelected(w, h, new Uint8Array(data.data.buffer, data.data.byteOffset, data.data.byteLength));
-      } finally {
-        raw.close();
-      }
+      const cv = document.createElement("canvas");
+      cv.width = w;
+      cv.height = h;
+      const ctx = cv.getContext("2d");
+      if (!ctx) throw new Error("Canvas context unavailable");
+      ctx.drawImage(raw, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h);
+      return { w, h, rgba: new Uint8Array(data.data.buffer, data.data.byteOffset, data.data.byteLength) };
+    } finally {
+      raw.close();
+    }
+  };
+  const handleReplaceImageFile = useStableCallback(async (imgFile: File | undefined) => {
+    if (!imgFile || !editRef.current) return;
+    try {
+      const { w, h, rgba } = await decodeImageFile(imgFile);
+      await editRef.current.replaceImageSelected(w, h, rgba);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not load the selected image.", "error");
+    }
+  });
+  const handleAddImageFile = useStableCallback(async (imgFile: File | undefined) => {
+    const ec = editRef.current;
+    if (!imgFile || !ec) return;
+    try {
+      await ec.resumeFromAnnotations();
+      if (!ec.state().active || ec.state().paused) return;
+      ec.setInsertMode("select");
+      const { w, h, rgba } = await decodeImageFile(imgFile);
+      const targetPage = Math.max(1, ctrlRef.current?.getViewState().page ?? page);
+      await ec.addImage(targetPage, w, h, rgba);
     } catch (err) {
       notify(err instanceof Error ? err.message : "Could not load the selected image.", "error");
     }
@@ -254,7 +275,7 @@ export default function App({
     const ec = new EditController(createEditHost(controller, {
       password: () => controller.password ?? undefined,
       toast: editToast,
-      setStatus: setEditStatus,
+      setStatus: (m) => { if ((m === ANNOTATION_STATUS || m === LOCKED_STATUS) && lastToast.current !== m) notify(m, "info"); },
       onDirty: () => setEditor(controller.editorState),
     }));
     editRef.current = ec;
@@ -264,11 +285,13 @@ export default function App({
       if (editRef.current === ec) editRef.current = null;
       ec.dispose();
       setEdit(null);
-      setEditStatus(null);
     };
   }, [controller, editToast]);
 
   useEffect(() => platform.setDirty(editor.dirty), [platform, editor.dirty]);
+  useEffect(() => {
+    if (params) editRef.current?.setNewTextStyle(params.textSize, params.textColor);
+  }, [params, editActive]);
   useEffect(() => controller?.setNightReading(night), [controller, night]);
   useEffect(() => applyUiFont(uiFont, uiFontSize), [uiFont, uiFontSize]);
   useEffect(() => {
@@ -804,15 +827,69 @@ export default function App({
   });
   const toggleFullscreen = useStableCallback(async () => setFullscreen(await platform.toggleFullscreen()));
 
+  const toolSeq = useRef(0);
   const selectTool = useStableCallback((name: ToolName) => {
     const c = ctrlRef.current;
     if (!c?.pdfDocument) return;
-    if (editRef.current?.state().active && name !== "select") return; // v1.13: noteværktøjer er slået fra under redigering
+    const ec = editRef.current;
+    const seq = ++toolSeq.current;
+    if (ec?.state().active) {
+      if (name === "select") {
+        setSignatureOpen(false);
+        void (async () => {
+          await ec.resumeFromAnnotations();
+          if (seq !== toolSeq.current || !ec.state().active || ec.state().paused) return;
+          ec.setInsertMode("select");
+          await c.setTool("select").catch(() => undefined);
+        })();
+        return;
+      }
+      if (name === "text") {
+        setSignatureOpen(false);
+        void (async () => {
+          await ec.resumeFromAnnotations();
+          if (seq !== toolSeq.current || !ec.state().active || ec.state().paused) return;
+          ec.setInsertMode("addText");
+        })();
+        return;
+      }
+      if (name === "signature") {
+        void (async () => {
+          await ec.pauseForAnnotations();
+          if (seq !== toolSeq.current || !ec.state().active || !ec.state().paused) return;
+          setSignatureOpen(true);
+        })();
+        return;
+      }
+      // Overstreg (highlight) eller Tegn (draw) inde i Rediger-tilstand
+      setSignatureOpen(false);
+      void (async () => {
+        await ec.pauseForAnnotations();
+        if (seq !== toolSeq.current || !ec.state().active || !ec.state().paused) return;
+        c.setTool(name).catch(() => notify("That tool is not available right now.", "error"));
+      })();
+      return;
+    }
     if (name === "signature") {
       setSignatureOpen(true);
       return;
     }
     c.setTool(name).catch(() => notify("That tool is not available right now.", "error"));
+  });
+  const triggerAddImage = useStableCallback(() => {
+    const ec = editRef.current;
+    if (!ec?.state().active) return;
+    setSignatureOpen(false);
+    // Klik synkront på filvælgeren, så Chromium aldrig blokerer brugeraktiveringen; resume kører i onChange.
+    addImgInputRef.current?.click();
+  });
+  const triggerReplaceImage = useStableCallback(() => { replaceImgInputRef.current?.click(); });
+  const deleteSelection = useStableCallback(() => {
+    if (pdfiumActive) {
+      if (!editRef.current?.state().editingText) void editRef.current?.deleteSelected();
+    } else {
+      controller?.deleteSelected();
+    }
   });
   const toggleEdit = useStableCallback(async () => {
     const ec = editRef.current;
@@ -820,7 +897,9 @@ export default function App({
     // v1.14 (A3): et tryk på E, mens Edit stadig åbner, skal lukke igen, når det er åbnet. exit() venter på åbningen.
     setSignatureOpen(false); // review M5: altid lukket, også når et tryk vender en lukning til en åbning
     const hadUndo = ctrlRef.current?.editorState.canUndo ?? false;
+    toolSeq.current++;
     const r = await ec.toggle();
+    if (!ec.state().active) void ctrlRef.current?.setTool("select").catch(() => undefined);
     if (r && !r.ok && r.refused && lastToast.current !== r.refused) notify(r.refused, "error");
     if (r?.ok && hadUndo && ec.state().active) notify("Annotation undo history is cleared when you edit page content.", "info");
   });
@@ -895,10 +974,13 @@ export default function App({
       scheduleSession();
     },
     tool: selectTool,
+    addImage: triggerAddImage,
+    replaceImage: triggerReplaceImage,
+    deleteSelection,
     param: setToolParam,
-    // v1.15 (dl2): i rette-tilstand går Ctrl+Z/Ctrl+Y og knapperne til EditController; ellers til noter.
-    undo: () => { if (editActive) editUndo(); else controller?.undo(); },
-    redo: () => { if (editActive) editRedo(); else controller?.redo(); },
+    // v1.17: i Rediger-tilstand går Fortryd/Gentag til EditController (når PDFium er aktiv) eller pdf.js (ved Overstreg/Tegn/Underskrift).
+    undo: () => { if (pdfiumActive) editUndo(); else controller?.undo(); },
+    redo: () => { if (pdfiumActive) editRedo(); else controller?.redo(); },
     toggleSearch: () => (searchOpen ? setSearchOpen(false) : openSearch()),
     toggleNight: () => void changeNight(!night),
     cycleTheme: () => void changeTheme(THEME_ORDER[(THEME_ORDER.indexOf(themePref) + 1) % THEME_ORDER.length] ?? "light"),
@@ -924,15 +1006,16 @@ export default function App({
       fitWidth: () => controller?.setScale("page-width"),
       undo: actions.undo,
       redo: actions.redo,
-      deleteSelection: () => { if (editActive) { if (!editRef.current?.state().editingText) void editRef.current?.deleteSelected(); } else controller?.deleteSelected(); },
-      editText: () => (editActive && !editRef.current?.state().editingText ? (editRef.current?.startInlineTextEdit() ?? false) : false),
+      deleteSelection,
+      editText: () => (pdfiumActive && !editRef.current?.state().editingText ? (editRef.current?.startInlineTextEdit() ?? false) : false),
       nudge: (dx, dy) => {
         const ec = editRef.current;
-        if (!editActive || !ec || !ec.state().selectedId || ec.state().editingText) return false;
+        if (!pdfiumActive || !ec || !ec.state().selectedId || ec.state().editingText) return false;
         void ec.moveSelected(dx, dy);
         return true;
       },
       tool: selectTool,
+      addImage: triggerAddImage,
       night: actions.toggleNight,
       fullscreen: actions.toggleFullscreen,
       sidebar: toggleSidebar,
@@ -947,6 +1030,10 @@ export default function App({
         // v1.13 (#9): Esc fravælger først et markeret objekt (og kun det); dialoger har deres egen Esc.
         if (document.querySelector('[aria-modal="true"]')) return false;
         if (editRef.current?.cancelInlineTextEdit()) return true;
+        if (editRef.current?.state().insertMode === "addText") {
+          editRef.current.setInsertMode("select");
+          return true;
+        }
         if (editRef.current?.deselect()) return true;
         if (searchOpen) {
           setSearchOpen(false);
@@ -961,6 +1048,7 @@ export default function App({
     },
     docOpen,
     editActive,
+    editPaused,
   );
 
   // ---- test hooks (BJPDF_TEST only) ----
@@ -1013,8 +1101,13 @@ export default function App({
   const activeTool: ToolName = signatureOpen ? "signature" : editor.tool;
   const toolbarProps = (toolParams: ToolParams) => ({
     enabled: docOpen, page, pageCount, scale, preset, spread, sidebarOpen, searchOpen, tool: activeTool, params: toolParams,
-    canUndo: editActive ? (edit?.canUndo ?? false) : editor.canUndo, canRedo: editActive ? (edit?.canRedo ?? false) : editor.canRedo, dirty: editor.dirty, night, theme: themePref, fullscreen,
-    printing: printing !== null, actions, editActive, onToggleEdit: () => void toggleEdit(),
+    canUndo: pdfiumActive ? (edit?.canUndo ?? false) : editor.canUndo,
+    canRedo: pdfiumActive ? (edit?.canRedo ?? false) : editor.canRedo,
+    dirty: editor.dirty, night, theme: themePref, fullscreen,
+    printing: printing !== null, actions, editActive, editPaused, editInsertMode,
+    imageSelected: pdfiumActive && Boolean(edit?.selectedId) && edit?.selectedType === "image",
+    canDelete: pdfiumActive ? Boolean(edit?.selectedId) : editor.hasSelection,
+    onToggleEdit: () => void toggleEdit(),
   });
 
   return (
@@ -1022,10 +1115,7 @@ export default function App({
       {!fullscreen && <TitleBar title={file?.name ?? (view === "loading" ? loadingName : null)} dirty={editor.dirty} />}
       {chrome && params && <Toolbar {...toolbarProps(params)} />}
       {docOpen && editActive && (
-        <div className="bjpdf-edit-status">
-          <span role="status" aria-live="polite">
-            {editStatus ?? "Editing page content. Click an object to select it, then drag it to move it. Choose Done (E) to finish."}
-          </span>
+        <>
           <input
             ref={replaceImgInputRef}
             type="file"
@@ -1037,25 +1127,18 @@ export default function App({
               void handleReplaceImageFile(f);
             }}
           />
-          <span className="bjpdf-edit-status-actions">
-            {edit?.selectedId && edit.selectedType === "text" && (
-              <button type="button" className="bjpdf-edit-status-btn" onClick={() => editRef.current?.startInlineTextEdit()}>
-                Edit text
-              </button>
-            )}
-            {edit?.selectedId && edit.selectedType === "image" && (
-              <button type="button" className="bjpdf-edit-status-btn" onClick={() => replaceImgInputRef.current?.click()}>
-                Replace image…
-              </button>
-            )}
-            {edit?.selectedId && (
-              <button type="button" className="bjpdf-edit-status-btn is-danger" onClick={() => void editRef.current?.deleteSelected()}>
-                Delete
-              </button>
-            )}
-            {edit?.busy && <span className="bjpdf-edit-status-busy" role="status" aria-live="polite">Applying…</span>}
-          </span>
-        </div>
+          <input
+            ref={addImgInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              void handleAddImageFile(f);
+            }}
+          />
+        </>
       )}
       <main className="workspace" style={workspaceStyle}>
         {chrome && sidebarOpen && !fullscreen && controller && (
@@ -1071,8 +1154,11 @@ export default function App({
           <div id="viewerContainer" ref={containerRef} className="viewer-container" tabIndex={0} aria-label="Pages" inert={!docOpen}>
             <div ref={viewerRef} className="pdfViewer" />
           </div>
-          {/* v1.11: værktøjspillen flyder nederst over siderne, kun når et dokument er åbent. */}
-          {chrome && params && docOpen && <ToolPill {...toolbarProps(params)} />}
+          {/* v1.17: i Læs-tilstand er brugerfladen ren uden rød/mørk redigeringsboks; i Rediger vises én aktiv værktøjslinje. */}
+          {chrome && params && docOpen && editActive && <ToolPill {...toolbarProps(params)} />}
+          {docOpen && editActive && edit?.busy && (
+            <div className="bjpdf-busy-pill" role="status" aria-live="polite">Arbejder…</div>
+          )}
           {view === "loading" && (
             <div className="state-overlay" role="status" aria-live="polite">
               {!booting && (
@@ -1138,7 +1224,12 @@ export default function App({
       )}
       {docOpen && signatureHost && (
         <Suspense fallback={null}>
-          <SignatureFlow host={signatureHost} open={signatureOpen} onClose={() => setSignatureOpen(false)} />
+          <SignatureFlow host={signatureHost} open={signatureOpen} onClose={() => {
+            setSignatureOpen(false);
+            if (editRef.current?.state().active && editRef.current.state().paused && ctrlRef.current?.editorState.tool === "select") {
+              void editRef.current.resumeFromAnnotations();
+            }
+          }} />
         </Suspense>
       )}
     </div>

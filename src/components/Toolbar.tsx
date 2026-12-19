@@ -23,6 +23,9 @@ export interface ToolbarActions {
   rotate(): void;
   toggleSpread(): void;
   tool(name: ToolName): void;
+  addImage(): void;
+  replaceImage(): void;
+  deleteSelection(): void;
   param<K extends keyof ToolParams>(key: K, value: ToolParams[K]): void;
   undo(): void;
   redo(): void;
@@ -56,8 +59,16 @@ export interface ToolbarProps {
   fullscreen: boolean;
   printing: boolean;
   actions: ToolbarActions;
-  /** v1.13: sideindhold redigeres (noteværktøjerne er slået fra). */
+  /** v1.17: Rediger-tilstand (true) vs. Læs-tilstand (false). */
   editActive: boolean;
+  /** v1.17: PDFium-overlay er midlertidigt sat på pause for Overstreg/Tegn/Underskrift. */
+  editPaused: boolean;
+  /** v1.17: "select" eller "addText" i PDFium-redigering. */
+  editInsertMode: "select" | "addText";
+  /** v1.17: et PDFium-billede er markeret (viser kontekstknappen Udskift billede). */
+  imageSelected: boolean;
+  /** v1.17: noget er markeret (objekt eller annotering) og kan slettes. */
+  canDelete: boolean;
   onToggleEdit(): void;
 }
 
@@ -158,8 +169,18 @@ export function Toolbar(p: ToolbarProps) {
           <IconButton icon="spread" label="Two-page spread" active={p.spread} className="tb-secondary" disabled={!on} onClick={a.toggleSpread} />
         </div>
         <div className="tb-group">
-          <IconButton icon="edit-content" label={p.editActive ? "Done" : "Edit"} showLabel shortcut="E" title="Edit page content (E)"
-            active={p.editActive} disabled={!on} onClick={p.onToggleEdit} />
+          <div className="mode-switch" role="group" aria-label="Tilstand">
+            <button type="button" className={`mode-btn${!p.editActive ? " is-active" : ""}`}
+              aria-pressed={!p.editActive} aria-keyshortcuts="E" title="Læs (E)" disabled={!on}
+              onClick={() => { if (p.editActive) p.onToggleEdit(); }}>
+              Læs
+            </button>
+            <button type="button" className={`mode-btn${p.editActive ? " is-active" : ""}`}
+              aria-pressed={p.editActive} aria-keyshortcuts="E" title="Rediger (E)" disabled={!on}
+              onClick={() => { if (!p.editActive) p.onToggleEdit(); }}>
+              Rediger
+            </button>
+          </div>
           <IconButton icon="search" label="Search" shortcut="Ctrl+F" active={p.searchOpen} disabled={!on} onClick={a.toggleSearch} />
         </div>
         <div className="tb-group tb-secondary">
@@ -213,71 +234,50 @@ export function Toolbar(p: ToolbarProps) {
  */
 export function ToolPill(p: ToolbarProps) {
   const a = p.actions;
-  // v1.13: noteværktøjer og fortryd/gentag er slået fra, mens sideindhold redigeres.
-  const on = p.enabled && !p.editActive;
+  const on = p.enabled && p.editActive;
   // v1.12 (E-v1.11): pillens faktiske højde (også over flere rækker) udgives som --pill-h på <html>,
   // så beskeder, popovers og luften under sidste side aldrig regner med én række.
   const pillRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = pillRef.current;
     if (!el) return undefined;
-    const root = document.documentElement;
+    const rootEl = document.documentElement;
     let last = -1;
     const publish = (): void => {
       const h = Math.ceil(el.getBoundingClientRect().height);
       if (h === last) return;
       last = h;
-      root.style.setProperty("--pill-h", `${h}px`);
+      rootEl.style.setProperty("--pill-h", `${h}px`);
     };
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(el);
     return () => {
       observer.disconnect();
-      root.style.removeProperty("--pill-h");
+      rootEl.style.removeProperty("--pill-h");
     };
   }, []);
-  const toolButton = (name: ToolName, icon: IconName, label: string, key: string) => (
-    <IconButton icon={icon} label={label} shortcut={key} active={p.tool === name} disabled={!on}
-      onClick={() => a.tool(p.tool === name && name !== "select" ? "select" : name)} />
-  );
+
+  const isSelect = !p.editPaused && p.editInsertMode === "select";
+  const isAddText = !p.editPaused && p.editInsertMode === "addText";
+  const isHighlight = p.editPaused && p.tool === "highlight";
+  const isDraw = p.editPaused && p.tool === "draw";
+  const isSign = p.tool === "signature";
+
   return (
-    <div ref={pillRef} className="tool-pill" role="toolbar" aria-label="Annotation toolbar">
-      <div className="tb-group tools" aria-label="Annotation tools" role="group">
-        {toolButton("select", "cursor", "Select", "V")}
+    <div ref={pillRef} className="tool-pill" role="toolbar" aria-label="Redigeringsværktøjer">
+      <div className="tb-group tools" aria-label="Indholdsværktøjer" role="group">
+        <IconButton icon="cursor" label="Vælg" shortcut="V" active={isSelect} disabled={!on}
+          onClick={() => a.tool("select")} />
         <div className="tool-split">
-          {toolButton("highlight", "highlight", "Highlight", "H")}
-          <Popover label="Highlight color" disabled={!on}>
+          <IconButton icon="text" label="Ny tekst" shortcut="T" active={isAddText} disabled={!on}
+            onClick={() => a.tool(isAddText ? "select" : "text")} />
+          <Popover label="Tekstindstillinger" disabled={!on}>
             {() => (
               <div className="tool-options">
-                <span className="opt-label">Highlight color</span>
-                <Swatches colors={HIGHLIGHT_COLORS} value={p.params.highlightColor} onChange={(v) => a.param("highlightColor", v)} />
-              </div>
-            )}
-          </Popover>
-        </div>
-        <div className="tool-split">
-          {toolButton("draw", "pen", "Draw", "D")}
-          <Popover label="Drawing options" disabled={!on}>
-            {() => (
-              <div className="tool-options">
-                <span className="opt-label">Color</span>
-                <Swatches colors={PEN_COLORS} value={p.params.inkColor} onChange={(v) => a.param("inkColor", v)} />
-                <label className="opt-label" htmlFor="ink-thickness">Thickness · {p.params.inkThickness} pt</label>
-                <input id="ink-thickness" type="range" min={1} max={20} value={p.params.inkThickness}
-                  onChange={(e) => a.param("inkThickness", Number(e.currentTarget.value))} />
-              </div>
-            )}
-          </Popover>
-        </div>
-        <div className="tool-split">
-          {toolButton("text", "text", "Text", "T")}
-          <Popover label="Text options" disabled={!on}>
-            {() => (
-              <div className="tool-options">
-                <span className="opt-label">Color</span>
+                <span className="opt-label">Farve</span>
                 <Swatches colors={PEN_COLORS} value={p.params.textColor} onChange={(v) => a.param("textColor", v)} />
-                <label className="opt-label" htmlFor="text-size">Size</label>
+                <label className="opt-label" htmlFor="text-size">Størrelse</label>
                 <select id="text-size" value={p.params.textSize} onChange={(e) => a.param("textSize", Number(e.currentTarget.value))}>
                   {TEXT_SIZES.map((s) => <option key={s} value={s}>{s} pt</option>)}
                 </select>
@@ -285,12 +285,52 @@ export function ToolPill(p: ToolbarProps) {
             )}
           </Popover>
         </div>
-        {toolButton("signature", "sign", "Sign", "G")}
+        <IconButton icon="image" label="Nyt billede" shortcut="I" disabled={!on} onClick={a.addImage} />
+      </div>
+      <span className="pill-divider" aria-hidden="true" />
+      <div className="tb-group tools" aria-label="Markeringer og underskrift" role="group">
+        <div className="tool-split">
+          <IconButton icon="highlight" label="Overstreg" shortcut="H" active={isHighlight} disabled={!on}
+            onClick={() => a.tool(isHighlight ? "select" : "highlight")} />
+          <Popover label="Overstregningsfarve" disabled={!on}>
+            {() => (
+              <div className="tool-options">
+                <span className="opt-label">Overstregningsfarve</span>
+                <Swatches colors={HIGHLIGHT_COLORS} value={p.params.highlightColor} onChange={(v) => a.param("highlightColor", v)} />
+              </div>
+            )}
+          </Popover>
+        </div>
+        <div className="tool-split">
+          <IconButton icon="pen" label="Tegn" shortcut="D" active={isDraw} disabled={!on}
+            onClick={() => a.tool(isDraw ? "select" : "draw")} />
+          <Popover label="Tegneindstillinger" disabled={!on}>
+            {() => (
+              <div className="tool-options">
+                <span className="opt-label">Farve</span>
+                <Swatches colors={PEN_COLORS} value={p.params.inkColor} onChange={(v) => a.param("inkColor", v)} />
+                <label className="opt-label" htmlFor="ink-thickness">Tykkelse · {p.params.inkThickness} pt</label>
+                <input id="ink-thickness" type="range" min={1} max={20} value={p.params.inkThickness}
+                  onChange={(e) => a.param("inkThickness", Number(e.currentTarget.value))} />
+              </div>
+            )}
+          </Popover>
+        </div>
+        <IconButton icon="sign" label="Underskrift" shortcut="G" active={isSign} disabled={!on}
+          onClick={() => a.tool(isSign ? "select" : "signature")} />
       </div>
       <span className="pill-divider" aria-hidden="true" />
       <div className="tb-group">
-        <IconButton icon="undo" label="Undo" shortcut="Ctrl+Z" disabled={!p.enabled || !p.canUndo} onClick={a.undo} />
-        <IconButton icon="redo" label="Redo" shortcut="Ctrl+Y" disabled={!p.enabled || !p.canRedo} onClick={a.redo} />
+        {p.imageSelected && (
+          <IconButton icon="replaceImage" label="Udskift billede" disabled={!on} onClick={a.replaceImage} />
+        )}
+        <IconButton icon="trash" label="Slet" shortcut="Del" className="is-danger" disabled={!on || !p.canDelete}
+          onClick={a.deleteSelection} />
+      </div>
+      <span className="pill-divider" aria-hidden="true" />
+      <div className="tb-group">
+        <IconButton icon="undo" label="Fortryd" shortcut="Ctrl+Z" disabled={!on || !p.canUndo} onClick={a.undo} />
+        <IconButton icon="redo" label="Gentag" shortcut="Ctrl+Y" disabled={!on || !p.canRedo} onClick={a.redo} />
       </div>
     </div>
   );

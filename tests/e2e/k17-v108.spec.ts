@@ -96,6 +96,8 @@ test("Ø7: mellemrum i en dialog virker som normalt og giver ikke flyttemarkør"
 
 test("Ø7: med tegneværktøjet tegner et træk med mellemrum holdt nede ikke, men flytter", async () => {
   const page = await openZoomed(0);
+  await page.evaluate(() => window.__folioTest!.edit.enter());
+  await expect(page.locator(".tool-pill")).toBeVisible();
   await page.keyboard.press("d");
   await expect.poll(async () => (await state(page)).tool).toBe("draw");
   const editorsBefore = await page.evaluate(() => (window.__folioTest as unknown as { getEditorCount(): number }).getEditorCount());

@@ -332,6 +332,10 @@ export class PdfiumEngine {
         return this.swap(sessionId, t.id, t.detachToken);
       case "replaceImage":
         return this.replaceImage(sessionId, t.id, t.width, t.height, t.rgba);
+      case "addText":
+        return this.addText(sessionId, t.page, t.x, t.y, t.text, t.fontSize, t.color);
+      case "addImage":
+        return this.addImage(sessionId, t.page, t.width, t.height, t.rgba, t.x, t.y, t.drawWidth, t.drawHeight);
     }
   }
 
@@ -553,7 +557,130 @@ export class PdfiumEngine {
     return { changed: [this.describeOne(r, img, r.z)], detachToken };
   }
 
-  /** Destroys detached objects the history can no longer reach. Unknown tokens are ignored. */
+  /** v1.17: inserts a new standard-font text object on `page` (0-based) at PDF coordinates (x, y). */
+  addText(
+    sessionId: string,
+    page: number,
+    x: number,
+    y: number,
+    text: string,
+    fontSize: number,
+    color: Rgba,
+  ): ApplyResult {
+    const m = this.m;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e6 || Math.abs(y) > 1e6) {
+      throw new EditWorkerError("invalid_transform", "Text position is out of range.");
+    }
+    if (!Number.isFinite(fontSize) || fontSize < 1 || fontSize > 500) {
+      throw new EditWorkerError("invalid_text", "Font size must be between 1 and 500 pt.");
+    }
+    if (CONTROL_CHARS.test(text)) {
+      throw new EditWorkerError("invalid_text", "The text contains unsupported control characters.");
+    }
+    if (text.length === 0 || text.length > 10_000) {
+      throw new EditWorkerError("invalid_text", "Text must be between 1 and 10,000 characters.");
+    }
+    const badChars = unsupportedWinAnsi(text);
+    if (badChars.length > 0) {
+      throw new EditWorkerError("invalid_text", `Unsupported characters for standard PDF font: ${badChars.slice(0, 6).join(" ")}`);
+    }
+    const [r, g, b, a] = color;
+    if (![r, g, b, a].every((c) => Number.isInteger(c) && c >= 0 && c <= 255)) {
+      throw new EditWorkerError("invalid_text", "Invalid text color.");
+    }
+    const s = this.session(sessionId);
+    const pg = this.page(s, page);
+    const ids = this.ids(s, page, pg);
+    const z = m.FPDFPage_CountObjects(pg);
+    if (z < 0) throw this.fail("internal", "FPDFPage_CountObjects failed");
+    const nh = m.FPDFPageObj_NewTextObj(s.doc, "Helvetica", fontSize);
+    if (!nh) throw this.fail("internal", "FPDFPageObj_NewTextObj failed");
+    let inserted = false;
+    let placed = false;
+    try {
+      if (!this.writeText(nh, text)) throw this.fail("internal", "FPDFText_SetText failed");
+      if (!this.writeMatrix(nh, [1, 0, 0, 1, x, y])) throw this.fail("internal", "FPDFPageObj_SetMatrix failed");
+      m.FPDFPageObj_SetFillColor(nh, r, g, b, a);
+      if (!m.FPDFPage_InsertObjectAtIndex(pg, nh, z)) throw this.fail("internal", "FPDFPage_InsertObjectAtIndex failed");
+      inserted = true;
+      if (!m.FPDFPage_GenerateContent(pg)) {
+        const err = this.fail("internal", "FPDFPage_GenerateContent failed");
+        m.FPDFPage_RemoveObject(pg, nh);
+        inserted = false;
+        throw err;
+      }
+      placed = true;
+    } finally {
+      if (!placed && !inserted) m.FPDFPageObj_Destroy(nh);
+    }
+    s.edited.add(page);
+    return { changed: [this.describeOne({ page, pg, ids }, nh, z)], page, z };
+  }
+
+  /** v1.17: inserts a new RGBA image object on `page` (0-based) at (x, y) with size (drawWidth × drawHeight) in PDF points. */
+  addImage(
+    sessionId: string,
+    page: number,
+    width: number,
+    height: number,
+    rgba: Uint8Array,
+    x: number,
+    y: number,
+    drawWidth: number,
+    drawHeight: number,
+  ): ApplyResult {
+    const m = this.m;
+    if (
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      width <= 0 ||
+      height <= 0 ||
+      width > 4096 ||
+      height > 4096 ||
+      rgba.length !== width * height * 4
+    ) {
+      throw new EditWorkerError("invalid_image", "The image data does not match its size.");
+    }
+    if (
+      ![x, y, drawWidth, drawHeight].every((v) => Number.isFinite(v)) ||
+      drawWidth <= 0 ||
+      drawHeight <= 0 ||
+      drawWidth > 1e5 ||
+      drawHeight > 1e5 ||
+      Math.abs(x) > 1e6 ||
+      Math.abs(y) > 1e6
+    ) {
+      throw new EditWorkerError("invalid_transform", "Image placement is out of range.");
+    }
+    const s = this.session(sessionId);
+    const pg = this.page(s, page);
+    const ids = this.ids(s, page, pg);
+    const z = m.FPDFPage_CountObjects(pg);
+    if (z < 0) throw this.fail("internal", "FPDFPage_CountObjects failed");
+    const img = this.newImage(s.doc, width, height, rgba);
+    let inserted = false;
+    let placed = false;
+    try {
+      if (!this.writeMatrix(img, [drawWidth, 0, 0, drawHeight, x, y])) {
+        throw this.fail("internal", "FPDFPageObj_SetMatrix failed");
+      }
+      if (!m.FPDFPage_InsertObjectAtIndex(pg, img, z)) throw this.fail("internal", "FPDFPage_InsertObjectAtIndex failed");
+      inserted = true;
+      if (!m.FPDFPage_GenerateContent(pg)) {
+        const err = this.fail("internal", "FPDFPage_GenerateContent failed");
+        m.FPDFPage_RemoveObject(pg, img);
+        inserted = false;
+        throw err;
+      }
+      placed = true;
+    } finally {
+      if (!placed && !inserted) m.FPDFPageObj_Destroy(img);
+    }
+    s.edited.add(page);
+    return { changed: [this.describeOne({ page, pg, ids }, img, z)], page, z };
+  }
+
+    /** Destroys detached objects the history can no longer reach. Unknown tokens are ignored. */
   discardDetached(sessionId: string, tokens: readonly string[]): void {
     const s = this.session(sessionId);
     for (const token of tokens) {

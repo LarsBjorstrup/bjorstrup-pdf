@@ -194,6 +194,7 @@ for (const v of [
     l = await launch(tmpDir());
     const page = l.page;
     await openSmall(page);
+    expect((await page.evaluate(() => window.__folioTest!.edit.enter())).ok).toBe(true);
     await page.evaluate((s) => window.__folioTest!.setUiFontSize(s), v.size);
     const win = await l.app.browserWindow(page);
     await win.evaluate((w, s) => w.setSize(s.w, s.h), { w: v.w, h: v.h });
@@ -210,7 +211,7 @@ for (const v of [
     await waitForDocument(page);
     await page.waitForTimeout(300);
 
-    const pill = page.getByRole("toolbar", { name: "Annotation toolbar" });
+    const pill = page.getByRole("toolbar", { name: "Redigeringsværktøjer" });
     await expect(pill).toBeVisible();
     await expect.poll(async () => {
       const pb = await pill.boundingBox();

@@ -57,6 +57,16 @@ function bytes(v: unknown, what = "bytes"): Uint8Array {
   return v;
 }
 
+function color4(v: unknown, what: string): [number, number, number, number] {
+  if (!Array.isArray(v) || v.length !== 4) throw bad(what);
+  const out = (v as unknown[]).map((c) => {
+    const n = int(c, what);
+    if (n < 0 || n > 255) throw bad(what);
+    return n;
+  });
+  return [out[0]!, out[1]!, out[2]!, out[3]!];
+}
+
 function matrix6(v: unknown, what: string): Matrix6 {
   if (!Array.isArray(v) || v.length !== 6) throw bad(what);
   const [a, b, c, d, e, f] = v as unknown[];
@@ -101,6 +111,28 @@ function tx(v: unknown): Tx {
         width: posInt(t.width, "tx.width"),
         height: posInt(t.height, "tx.height"),
         rgba: bytes(t.rgba, "tx.rgba"),
+      };
+    case "addText":
+      return {
+        op: "addText",
+        page: int(t.page, "tx.page"),
+        x: num(t.x, "tx.x"),
+        y: num(t.y, "tx.y"),
+        text: str(t.text, "tx.text"),
+        fontSize: num(t.fontSize, "tx.fontSize"),
+        color: color4(t.color, "tx.color"),
+      };
+    case "addImage":
+      return {
+        op: "addImage",
+        page: int(t.page, "tx.page"),
+        width: posInt(t.width, "tx.width"),
+        height: posInt(t.height, "tx.height"),
+        rgba: bytes(t.rgba, "tx.rgba"),
+        x: num(t.x, "tx.x"),
+        y: num(t.y, "tx.y"),
+        drawWidth: num(t.drawWidth, "tx.drawWidth"),
+        drawHeight: num(t.drawHeight, "tx.drawHeight"),
       };
     default:
       throw bad("tx.op");

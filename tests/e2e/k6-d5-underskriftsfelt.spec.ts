@@ -46,6 +46,8 @@ async function stroke(page: Page, pts: Array<[number, number]>): Promise<void> {
 test("D5: skrivefelt og forhåndsvisning flytter sig ikke, når pennen slippes", async () => {
   l = await launch(tmpDir(), [FIX("small.pdf")]);
   await waitForDocument(l.page, "small.pdf");
+  await l.page.evaluate(() => window.__folioTest!.edit.enter());
+  await expect(l.page.locator(".tool-pill")).toBeVisible();
   await l.page.keyboard.press("g");
   await expect(l.page.getByTestId("sig-pad")).toBeVisible();
   await l.page.waitForTimeout(400);
@@ -82,6 +84,8 @@ test("D5: skrivefelt og forhåndsvisning flytter sig ikke, når pennen slippes",
 test("Å2: skrivefeltet er tydeligt markeret, og forhåndsvisningen har ensfarvet lys baggrund", async () => {
   l = await launch(tmpDir(), [FIX("small.pdf")]);
   await waitForDocument(l.page, "small.pdf");
+  await l.page.evaluate(() => window.__folioTest!.edit.enter());
+  await expect(l.page.locator(".tool-pill")).toBeVisible();
   await l.page.keyboard.press("g");
   await expect(l.page.getByTestId("sig-pad")).toBeVisible();
   await expect(l.page.getByTestId("sig-pad-hint")).toHaveText(/Skriv her|Sign here/i);
@@ -119,6 +123,8 @@ test("D5: fanebytte og import flytter hverken forhåndsvisning eller dialog (ogs
     w.setContentSize(800, 600);
   });
   await l.page.waitForTimeout(300);
+  await l.page.evaluate(() => window.__folioTest!.edit.enter());
+  await expect(l.page.locator(".tool-pill")).toBeVisible();
   await l.page.keyboard.press("g");
   await expect(l.page.getByTestId("sig-pad")).toBeVisible();
   await l.page.waitForTimeout(400);
@@ -148,6 +154,8 @@ test("D5: fanebytte og import flytter hverken forhåndsvisning eller dialog (ogs
 test("D5: kamerafanen (falsk kamera) flytter hverken forhåndsvisning, dialog eller fanepanelets bredde", async () => {
   l = await launch(tmpDir(), [FIX("small.pdf")], { BJPDF_TEST_FAKE_CAMERA: "1" });
   await waitForDocument(l.page, "small.pdf");
+  await l.page.evaluate(() => window.__folioTest!.edit.enter());
+  await expect(l.page.locator(".tool-pill")).toBeVisible();
   await l.page.keyboard.press("g");
   await expect(l.page.getByTestId("sig-pad")).toBeVisible();
   await l.page.waitForTimeout(400);
