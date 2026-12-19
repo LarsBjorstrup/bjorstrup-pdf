@@ -1,4 +1,19 @@
-import { EditWorkerError, type ApplyResult, type Bounds, type ObjInfo, type ObjType, type ProbeResult } from "../protocol";
+import {
+  EditWorkerError,
+  concatMatrix,
+  invertMatrix,
+  type ApplyResult,
+  type Bounds,
+  type DetachResult,
+  type EditTextResult,
+  type Matrix6,
+  type MatrixResult,
+  type ObjInfo,
+  type ObjType,
+  type ProbeResult,
+  type RemoveResult,
+  type Tx,
+} from "../protocol";
 
 /** Subset of the @embedpdf/pdfium wrapped module used by the editor. */
 export interface PdfiumModule {
@@ -23,17 +38,60 @@ export interface PdfiumModule {
   FPDF_ClosePage(page: number): void;
   FPDFPage_CountObjects(page: number): number;
   FPDFPage_GetObject(page: number, index: number): number;
+  FPDFPage_RemoveObject(page: number, obj: number): number | boolean;
+  FPDFPage_InsertObjectAtIndex(page: number, obj: number, index: number): number | boolean;
+  FPDFPageObj_Destroy(obj: number): void;
   FPDFPageObj_GetType(obj: number): number;
   FPDFPageObj_GetBounds(obj: number, left: number, bottom: number, right: number, top: number): number;
   FPDFPageObj_Transform(obj: number, a: number, b: number, c: number, d: number, e: number, f: number): void;
+  FPDFPageObj_GetMatrix(obj: number, matrix: number): number | boolean;
+  FPDFPageObj_SetMatrix(obj: number, matrix: number): number | boolean;
   FPDFPageObj_GetClipPath(obj: number): number;
   FPDFPageObj_TransformClipPath(obj: number, a: number, b: number, c: number, d: number, e: number, f: number): void;
+  FPDFPageObj_GetFillColor(obj: number, r: number, g: number, b: number, a: number): number | boolean;
+  FPDFPageObj_SetFillColor(obj: number, r: number, g: number, b: number, a: number): number | boolean;
+  FPDFPageObj_GetStrokeColor(obj: number, r: number, g: number, b: number, a: number): number | boolean;
+  FPDFPageObj_SetStrokeColor(obj: number, r: number, g: number, b: number, a: number): number | boolean;
+  FPDFPageObj_GetStrokeWidth(obj: number, width: number): number | boolean;
+  FPDFPageObj_SetStrokeWidth(obj: number, width: number): number | boolean;
+  FPDFText_LoadPage(page: number): number;
+  FPDFText_ClosePage(textPage: number): void;
+  FPDFTextObj_GetText(obj: number, textPage: number, buf: number, len: number): number;
+  FPDFTextObj_GetFontSize(obj: number, size: number): number | boolean;
+  FPDFTextObj_GetFont(obj: number): number;
+  FPDFTextObj_GetTextRenderMode(obj: number): number;
+  /** Not in every build; without it replacement text is always filled (mode 0). */
+  FPDFTextObj_SetTextRenderMode?(obj: number, mode: number): number | boolean;
+  FPDFFont_GetBaseFontName(font: number, buf: number, len: number): number;
+  /** `font` is a standard 14 font name (FPDF_BYTESTRING, marshalled like the password above). */
+  FPDFPageObj_NewTextObj(doc: number, font: string, fontSize: number): number;
+  FPDFText_SetText(obj: number, text: number): number | boolean;
+  FPDFPageObj_NewImageObj(doc: number): number;
+  FPDFBitmap_CreateEx(width: number, height: number, format: number, firstScan: number, stride: number): number;
+  FPDFBitmap_Destroy(bitmap: number): void;
+  FPDFImageObj_SetBitmap(pages: number, count: number, imageObj: number, bitmap: number): number | boolean;
   FPDFPage_GenerateContent(page: number): number;
   PDFiumExt_OpenFileWriter(): number;
   FPDF_SaveAsCopy(doc: number, writer: number, flags: number): number;
   PDFiumExt_GetFileWriterSize(writer: number): number;
   PDFiumExt_GetFileWriterData(writer: number, buf: number, size: number): number | undefined;
   PDFiumExt_CloseFileWriter(writer: number): void;
+}
+
+/** Stable object ids of one loaded page. */
+interface PageIds {
+  handleToId: Map<number, string>;
+  idToHandle: Map<string, number>;
+  /** Serial for handles not seen when the page was indexed. */
+  next: number;
+}
+
+/** An object taken off its page; owned by the session until restored, swapped back or discarded. */
+interface DetachedEntry {
+  page: number;
+  handle: number;
+  id: string;
+  z: number;
 }
 
 interface Session {
@@ -43,20 +101,53 @@ interface Session {
   pages: Map<number, number>;
   /** Pages whose content was regenerated: their handles must stay valid, so they are never closed. */
   edited: Set<number>;
+  /** Ids per loaded page, dropped together with the page. */
+  ids: Map<number, PageIds>;
+  detached: Map<string, DetachedEntry>;
+  detachSerial: number;
 }
+
+/** A resolved object id. */
+interface ObjRef {
+  id: string;
+  page: number;
+  pg: number;
+  ids: PageIds;
+  h: number;
+  z: number;
+}
+
+/** Text page loaded on first use and closed by withTextPage. */
+interface TextPageRef {
+  pg: number;
+  tp: number;
+  tried: boolean;
+}
+
+type Rgba = [number, number, number, number];
 
 const FPDF_INCREMENTAL = 1;
 /** RED-071 (Bossman 14.12.2026): Gem og Gem som skriver hele filen igen, så fjernet indhold er fysisk væk. */
 const FPDF_NO_INCREMENTAL = 2;
 /** #12: unedited pages beyond this many are closed again (wasm memory otherwise grows with every page listed). */
 const MAX_LOADED_PAGES = 32;
+/** FPDF_TEXTRENDERMODE_INVISIBLE (RED-022). */
+const TEXT_RENDER_INVISIBLE = 3;
+const FPDF_BITMAP_BGRA = 4;
+/** RED-015: tab, line feed and carriage return are allowed. */
+const CONTROL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F]/;
 
 /**
- * Object ids are `p<page>-o<index in the page object list>`. Moves never reorder the list and edited pages stay
- * loaded; an unedited page parses identically when loaded again, so ids stay valid after its page was closed.
+ * v1.15: object ids are `p<page>-s<serial>` and follow the object handle, so removing or inserting objects never
+ * renames the others. A freshly loaded page numbers its objects by list position; an unedited page parses
+ * identically when loaded again, so ids handed out before it was closed stay valid. Edited pages (and with them
+ * every detached object) stay loaded, so their maps live as long as the session.
  */
-const ID_RE = /^p(\d+)-o(\d+)$/;
-const objId = (page: number, z: number): string => `p${page}-o${z}`;
+const ID_RE = /^p(\d+)-s(\d+)$/;
+const objId = (page: number, serial: number): string => `p${page}-s${serial}`;
+
+const utf8 = new TextDecoder();
+const utf16le = new TextDecoder("utf-16le");
 
 function objType(code: number): ObjType {
   switch (code) {
@@ -91,6 +182,74 @@ function loadError(code: number): EditWorkerError {
 
 const near = (a: number, b: number): boolean => Math.abs(a - b) <= 0.01 + 1e-5 * Math.abs(b);
 
+const sameMatrix = (p: Matrix6, q: Matrix6): boolean =>
+  near(p[0], q[0]) && near(p[1], q[1]) && near(p[2], q[2]) && near(p[3], q[3]) && near(p[4], q[4]) && near(p[5], q[5]);
+
+function untilNul(s: string): string {
+  const nul = s.indexOf("\u0000");
+  return nul >= 0 ? s.slice(0, nul) : s;
+}
+
+function bindId(ids: PageIds, id: string, h: number): void {
+  ids.idToHandle.set(id, h);
+  ids.handleToId.set(h, id);
+}
+
+function unbindId(ids: PageIds, id: string, h: number): void {
+  ids.idToHandle.delete(id);
+  ids.handleToId.delete(h);
+}
+
+/** `newH` takes over the id of `oldH`. */
+function rebindId(ids: PageIds, id: string, oldH: number, newH: number): void {
+  ids.handleToId.delete(oldH);
+  bindId(ids, id, newH);
+}
+
+function idOf(ids: PageIds, page: number, h: number): string {
+  let id = ids.handleToId.get(h);
+  if (id === undefined) {
+    id = objId(page, ids.next++);
+    bindId(ids, id, h);
+  }
+  return id;
+}
+
+type StdFamily = "Times" | "Courier" | "Helvetica";
+
+const STD_FONTS: Record<StdFamily, [regular: string, bold: string, italic: string, boldItalic: string]> = {
+  Times: ["Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"],
+  Courier: ["Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"],
+  Helvetica: ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"],
+};
+
+/**
+ * The standard 14 font closest to `fontName` (subset prefix ignored), keeping bold/italic. Times, Courier,
+ * Helvetica and their metric-compatible clones keep their family; anything else is a fallback (serif and
+ * monospace guesses, otherwise Helvetica).
+ */
+function standardFont(fontName: string | undefined): { name: string; fallback: boolean } {
+  const n = (fontName ?? "")
+    .replace(/^[A-Z]{6}\+/, "")
+    .toLowerCase()
+    .replace(/[\s_]/g, "");
+  let family: StdFamily;
+  let fallback = false;
+  if (/times|tinos|liberationserif|nimbusrom/.test(n)) family = "Times";
+  else if (/courier|cousine|liberationmono|nimbusmono/.test(n)) family = "Courier";
+  else if (/helvetica|arial|arimo|liberationsans|nimbussan/.test(n)) family = "Helvetica";
+  else {
+    fallback = true;
+    if (/mono|consol|typewriter/.test(n)) family = "Courier";
+    else if (/serif|georgia|garamond|cambria|minion|palatino|book/.test(n) && !/sans/.test(n)) family = "Times";
+    else family = "Helvetica";
+  }
+  const bold = /bold|black|heavy|semibold|demi/.test(n);
+  const italic = /italic|oblique|[-,](?:bold|semibold)?it$/.test(n);
+  const [regular, b, i, bi] = STD_FONTS[family];
+  return { name: bold ? (italic ? bi : b) : italic ? i : regular, fallback };
+}
+
 export class PdfiumEngine {
   private readonly m: PdfiumModule;
   private readonly sessions = new Map<string, Session>();
@@ -124,34 +283,53 @@ export class PdfiumEngine {
   open(bytes: Uint8Array, password?: string): string {
     const { doc, buf } = this.load(bytes, password);
     const id = `s${++this.sessionSerial}`;
-    this.sessions.set(id, { doc, buf, pages: new Map(), edited: new Set() });
+    this.sessions.set(id, {
+      doc,
+      buf,
+      pages: new Map(),
+      edited: new Set(),
+      ids: new Map(),
+      detached: new Map(),
+      detachSerial: 0,
+    });
     return id;
   }
 
   listPage(sessionId: string, page: number): ObjInfo[] {
     const s = this.session(sessionId);
     const pg = this.page(s, page);
-    const n = this.m.FPDFPage_CountObjects(pg);
-    if (n < 0) throw this.fail("internal", "FPDFPage_CountObjects failed");
-    const out: ObjInfo[] = [];
-    for (let z = 0; z < n; z++) {
-      const h = this.m.FPDFPage_GetObject(pg, z);
-      if (h) out.push(this.describe(page, h, z));
+    if (this.m.FPDFPage_CountObjects(pg) < 0) throw this.fail("internal", "FPDFPage_CountObjects failed");
+    return this.describeFrom(page, pg, this.ids(s, page, pg), 0);
+  }
+
+  apply(sessionId: string, t: Tx): ApplyResult {
+    switch (t.op) {
+      case "translate":
+        return this.translate(sessionId, t.id, t.dx, t.dy);
+      case "scale":
+        return this.scale(sessionId, t.id, t.sx, t.sy, t.anchorX, t.anchorY);
+      case "transform":
+        return this.transform(sessionId, t.id, t.matrix);
+      case "setMatrix":
+        return this.setMatrix(sessionId, t.id, t.matrix, t.clipTransform);
+      case "remove":
+        return this.remove(sessionId, t.id);
+      case "restore":
+        return this.restore(sessionId, t.detachToken);
+      case "editText":
+        return this.editText(sessionId, t.id, t.text);
+      case "swap":
+        return this.swap(sessionId, t.id, t.detachToken);
+      case "replaceImage":
+        return this.replaceImage(sessionId, t.id, t.width, t.height, t.rgba);
     }
-    return out;
   }
 
   translate(sessionId: string, id: string, dx: number, dy: number): ApplyResult {
     const m = this.m;
     const s = this.session(sessionId);
-    const ref = ID_RE.exec(id);
-    if (!ref) throw new EditWorkerError("internal", `Unknown object ${id}`);
-    const page = Number(ref[1]);
-    const z = Number(ref[2]);
-    const pg = this.page(s, page);
-    const n = m.FPDFPage_CountObjects(pg);
-    const h = z < n ? m.FPDFPage_GetObject(pg, z) : 0;
-    if (!h) throw new EditWorkerError("internal", `Object ${id} is no longer on page ${page + 1}`);
+    const r = this.resolve(s, id);
+    const h = r.h;
     // #6: FPDFPageObj_Transform leaves the clip path in place; move it too, or the object is cut off.
     const clipped = !!m.FPDFPageObj_GetClipPath(h);
     const shift = (x: number, y: number): void => {
@@ -166,12 +344,210 @@ export class PdfiumEngine {
       shift(-dx, -dy);
       throw this.fail("internal", "FPDFPageObj_Transform did not move the object");
     }
-    if (!m.FPDFPage_GenerateContent(pg)) {
+    if (!m.FPDFPage_GenerateContent(r.pg)) {
       shift(-dx, -dy);
       throw this.fail("internal", "FPDFPage_GenerateContent failed");
     }
-    s.edited.add(page);
-    return { changed: [this.describe(page, h, z)] };
+    s.edited.add(r.page);
+    return { changed: [this.describeOne(r, h, r.z)] };
+  }
+
+  scale(sessionId: string, id: string, sx: number, sy: number, anchorX: number, anchorY: number): MatrixResult {
+    if (
+      !Number.isFinite(sx) ||
+      !Number.isFinite(sy) ||
+      !Number.isFinite(anchorX) ||
+      !Number.isFinite(anchorY) ||
+      sx <= 0.01 ||
+      sy <= 0.01
+    ) {
+      throw new EditWorkerError("invalid_transform", "Scale factors must be finite and larger than 0.01.");
+    }
+    const s = this.session(sessionId);
+    return this.transformBy(s, this.resolve(s, id), [sx, 0, 0, sy, anchorX * (1 - sx), anchorY * (1 - sy)]);
+  }
+
+  transform(sessionId: string, id: string, t: Matrix6): MatrixResult {
+    const s = this.session(sessionId);
+    return this.transformBy(s, this.resolve(s, id), t);
+  }
+
+  /** Exact undo/redo of a transformation: the object matrix is set, the clip path transformed by `clipTransform`. */
+  setMatrix(sessionId: string, id: string, matrix: Matrix6, clipTransform?: Matrix6): MatrixResult {
+    const m = this.m;
+    if (!invertMatrix(matrix)) throw new EditWorkerError("invalid_transform", "The matrix is not invertible.");
+    const clipInv = clipTransform ? invertMatrix(clipTransform) : null;
+    if (clipTransform && !clipInv) throw new EditWorkerError("invalid_transform", "The clip transformation is not invertible.");
+    const s = this.session(sessionId);
+    const r = this.resolve(s, id);
+    const before = this.readMatrix(r.h);
+    if (!before) throw new EditWorkerError("wrong_type", `Object ${id} cannot be transformed.`);
+    const clip = clipTransform && clipInv && m.FPDFPageObj_GetClipPath(r.h) ? { fwd: clipTransform, inv: clipInv } : null;
+    if (!this.writeMatrix(r.h, matrix)) throw this.fail("internal", "FPDFPageObj_SetMatrix failed");
+    if (clip) m.FPDFPageObj_TransformClipPath(r.h, ...clip.fwd);
+    if (!m.FPDFPage_GenerateContent(r.pg)) {
+      const err = this.fail("internal", "FPDFPage_GenerateContent failed");
+      this.writeMatrix(r.h, before);
+      if (clip) m.FPDFPageObj_TransformClipPath(r.h, ...clip.inv);
+      throw err;
+    }
+    s.edited.add(r.page);
+    return { changed: [this.describeOne(r, r.h, r.z)], beforeMatrix: before, afterMatrix: this.readMatrix(r.h) ?? matrix };
+  }
+
+  /** Takes the object off its page without destroying it, so `restore` brings back the very same object. */
+  remove(sessionId: string, id: string): RemoveResult {
+    const m = this.m;
+    const s = this.session(sessionId);
+    const r = this.resolve(s, id);
+    if (!m.FPDFPage_RemoveObject(r.pg, r.h)) throw this.fail("internal", "FPDFPage_RemoveObject failed");
+    if (!m.FPDFPage_GenerateContent(r.pg)) {
+      const err = this.fail("internal", "FPDFPage_GenerateContent failed");
+      m.FPDFPage_InsertObjectAtIndex(r.pg, r.h, r.z);
+      throw err;
+    }
+    s.edited.add(r.page);
+    unbindId(r.ids, id, r.h);
+    const detachToken = this.detach(s, { page: r.page, handle: r.h, id, z: r.z });
+    return {
+      changed: this.describeFrom(r.page, r.pg, r.ids, r.z),
+      removedId: id,
+      detachToken,
+      page: r.page,
+      z: r.z,
+    };
+  }
+
+  /** `changed` starts with the restored object, followed by the objects above it (their z rose by one). */
+  restore(sessionId: string, detachToken: string): ApplyResult {
+    const m = this.m;
+    const s = this.session(sessionId);
+    const d = this.detachedEntry(s, detachToken);
+    const pg = this.page(s, d.page);
+    const ids = this.ids(s, d.page, pg);
+    if (ids.idToHandle.has(d.id)) throw new EditWorkerError("internal", `Object ${d.id} is already on page ${d.page + 1}`);
+    const n = m.FPDFPage_CountObjects(pg);
+    if (n < 0) throw this.fail("internal", "FPDFPage_CountObjects failed");
+    const z = Math.min(d.z, n);
+    if (!m.FPDFPage_InsertObjectAtIndex(pg, d.handle, z)) throw this.fail("internal", "FPDFPage_InsertObjectAtIndex failed");
+    if (!m.FPDFPage_GenerateContent(pg)) {
+      const err = this.fail("internal", "FPDFPage_GenerateContent failed");
+      m.FPDFPage_RemoveObject(pg, d.handle);
+      throw err;
+    }
+    s.detached.delete(detachToken);
+    s.edited.add(d.page);
+    bindId(ids, d.id, d.handle);
+    return { changed: this.describeFrom(d.page, pg, ids, z) };
+  }
+
+  /** RED-019a: replaces a text line by a new text object in a standard font; the original is kept for undo. */
+  editText(sessionId: string, id: string, text: string): EditTextResult {
+    const m = this.m;
+    const s = this.session(sessionId);
+    const r = this.resolve(s, id);
+    if (objType(m.FPDFPageObj_GetType(r.h)) !== "text") {
+      throw new EditWorkerError("wrong_type", "Only text objects can be edited as text.");
+    }
+    const mode = m.FPDFTextObj_GetTextRenderMode(r.h);
+    if (mode === TEXT_RENDER_INVISIBLE) {
+      throw new EditWorkerError("invisible", "This text is an invisible layer (scanned page) and can't be edited.");
+    }
+    if (CONTROL_CHARS.test(text)) {
+      throw new EditWorkerError("invalid_text", "The text contains unsupported control characters.");
+    }
+    if (text.length === 0) {
+      throw new EditWorkerError("invalid_text", "Text cannot be empty. Use Delete to remove the line.");
+    }
+    const size = this.readFloat((p) => m.FPDFTextObj_GetFontSize(r.h, p));
+    if (size === null || !(size > 0)) throw this.fail("internal", "FPDFTextObj_GetFontSize failed");
+    const matrix = this.readMatrix(r.h);
+    if (!matrix) throw this.fail("internal", "FPDFPageObj_GetMatrix failed");
+    const fill = this.readColor((cr, cg, cb, ca) => m.FPDFPageObj_GetFillColor(r.h, cr, cg, cb, ca)) ?? [0, 0, 0, 255];
+    const stroke = this.readColor((cr, cg, cb, ca) => m.FPDFPageObj_GetStrokeColor(r.h, cr, cg, cb, ca));
+    const strokeWidth = this.readFloat((p) => m.FPDFPageObj_GetStrokeWidth(r.h, p));
+    const font = standardFont(this.fontName(r.h));
+
+    const nh = m.FPDFPageObj_NewTextObj(s.doc, font.name, size);
+    if (!nh) throw this.fail("internal", "FPDFPageObj_NewTextObj failed");
+    let placed = false;
+    try {
+      if (!this.writeText(nh, text)) throw this.fail("internal", "FPDFText_SetText failed");
+      if (!this.writeMatrix(nh, matrix)) throw this.fail("internal", "FPDFPageObj_SetMatrix failed");
+      m.FPDFPageObj_SetFillColor(nh, ...fill);
+      if (stroke) m.FPDFPageObj_SetStrokeColor(nh, ...stroke);
+      if (strokeWidth !== null && strokeWidth > 0) m.FPDFPageObj_SetStrokeWidth(nh, strokeWidth);
+      if (mode > 0 && mode <= 7) m.FPDFTextObj_SetTextRenderMode?.(nh, mode);
+      this.exchange(r.pg, r.h, nh, r.z);
+      placed = true;
+    } finally {
+      if (!placed) m.FPDFPageObj_Destroy(nh);
+    }
+    s.edited.add(r.page);
+    rebindId(r.ids, id, r.h, nh);
+    const detachToken = this.detach(s, { page: r.page, handle: r.h, id, z: r.z });
+    return { changed: [this.describeOne(r, nh, r.z)], detachToken, usedFallbackFont: font.fallback };
+  }
+
+  /** Puts the detached object back in place of `id` (same z, same id); the replaced object gets a new token. */
+  swap(sessionId: string, id: string, detachToken: string): DetachResult {
+    const s = this.session(sessionId);
+    const d = this.detachedEntry(s, detachToken);
+    const r = this.resolve(s, id);
+    if (d.page !== r.page || d.id !== id) {
+      throw new EditWorkerError("internal", `Detached object ${detachToken} does not belong to ${id}`);
+    }
+    this.exchange(r.pg, r.h, d.handle, r.z);
+    s.detached.delete(detachToken);
+    s.edited.add(r.page);
+    rebindId(r.ids, id, r.h, d.handle);
+    const token = this.detach(s, { page: r.page, handle: r.h, id, z: r.z });
+    return { changed: [this.describeOne(r, d.handle, r.z)], detachToken: token };
+  }
+
+  /** New pixels in the original's place (matrix and z); the original image is kept for undo. Clip paths are not carried over. */
+  replaceImage(sessionId: string, id: string, width: number, height: number, rgba: Uint8Array): DetachResult {
+    const m = this.m;
+    if (
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      width <= 0 ||
+      height <= 0 ||
+      rgba.length !== width * height * 4
+    ) {
+      throw new EditWorkerError("invalid_image", "The image data does not match its size.");
+    }
+    const s = this.session(sessionId);
+    const r = this.resolve(s, id);
+    if (objType(m.FPDFPageObj_GetType(r.h)) !== "image") {
+      throw new EditWorkerError("wrong_type", "Only images can be replaced.");
+    }
+    const matrix = this.readMatrix(r.h);
+    if (!matrix) throw this.fail("internal", "FPDFPageObj_GetMatrix failed");
+    const img = this.newImage(s.doc, width, height, rgba);
+    let placed = false;
+    try {
+      if (!this.writeMatrix(img, matrix)) throw this.fail("internal", "FPDFPageObj_SetMatrix failed");
+      this.exchange(r.pg, r.h, img, r.z);
+      placed = true;
+    } finally {
+      if (!placed) m.FPDFPageObj_Destroy(img);
+    }
+    s.edited.add(r.page);
+    rebindId(r.ids, id, r.h, img);
+    const detachToken = this.detach(s, { page: r.page, handle: r.h, id, z: r.z });
+    return { changed: [this.describeOne(r, img, r.z)], detachToken };
+  }
+
+  /** Destroys detached objects the history can no longer reach. Unknown tokens are ignored. */
+  discardDetached(sessionId: string, tokens: readonly string[]): void {
+    const s = this.session(sessionId);
+    for (const token of tokens) {
+      const d = s.detached.get(token);
+      if (!d) continue;
+      s.detached.delete(token);
+      this.m.FPDFPageObj_Destroy(d.handle);
+    }
   }
 
   save(sessionId: string): ArrayBuffer {
@@ -220,8 +596,12 @@ export class PdfiumEngine {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     this.sessions.delete(sessionId);
+    // Detached objects may use document resources (fonts, images): destroy them while the document is open.
+    for (const d of s.detached.values()) this.m.FPDFPageObj_Destroy(d.handle);
+    s.detached.clear();
     for (const pg of s.pages.values()) this.m.FPDF_ClosePage(pg);
     s.pages.clear();
+    s.ids.clear();
     s.edited.clear();
     this.m.FPDF_CloseDocument(s.doc);
     this.free(s.buf);
@@ -271,20 +651,287 @@ export class PdfiumEngine {
       if (i === keep || s.edited.has(i)) continue;
       this.m.FPDF_ClosePage(pg);
       s.pages.delete(i);
+      s.ids.delete(i);
     }
   }
 
-  private describe(page: number, h: number, z: number): ObjInfo {
-    const type = objType(this.m.FPDFPageObj_GetType(h));
+  /** Id maps of a loaded page; a freshly indexed page numbers its objects by list position. */
+  private ids(s: Session, page: number, pg: number): PageIds {
+    let ids = s.ids.get(page);
+    if (!ids) {
+      const n = Math.max(0, this.m.FPDFPage_CountObjects(pg));
+      ids = { handleToId: new Map(), idToHandle: new Map(), next: n };
+      for (let z = 0; z < n; z++) {
+        const h = this.m.FPDFPage_GetObject(pg, z);
+        if (h) bindId(ids, objId(page, z), h);
+      }
+      s.ids.set(page, ids);
+    }
+    return ids;
+  }
+
+  private resolve(s: Session, id: string): ObjRef {
+    const ref = ID_RE.exec(id);
+    if (!ref) throw new EditWorkerError("internal", `Unknown object ${id}`);
+    const page = Number(ref[1]);
+    const pg = this.page(s, page);
+    const ids = this.ids(s, page, pg);
+    const h = ids.idToHandle.get(id);
+    const z = h ? this.zOf(pg, h) : -1;
+    if (!h || z < 0) {
+      if (h) unbindId(ids, id, h);
+      throw new EditWorkerError("internal", `Object ${id} is no longer on page ${page + 1}`);
+    }
+    return { id, page, pg, ids, h, z };
+  }
+
+  private zOf(pg: number, h: number): number {
+    const n = this.m.FPDFPage_CountObjects(pg);
+    for (let z = 0; z < n; z++) if (this.m.FPDFPage_GetObject(pg, z) === h) return z;
+    return -1;
+  }
+
+  private detach(s: Session, entry: DetachedEntry): string {
+    const token = `d${++s.detachSerial}`;
+    s.detached.set(token, entry);
+    return token;
+  }
+
+  private detachedEntry(s: Session, token: string): DetachedEntry {
+    const d = s.detached.get(token);
+    if (!d) throw new EditWorkerError("internal", `Unknown detached object ${token}`);
+    return d;
+  }
+
+  /**
+   * Puts `newH` at `z` in place of `oldH` and regenerates the content. On success the caller owns `oldH`; on failure
+   * `oldH` is back on the page and the caller still owns `newH`.
+   */
+  private exchange(pg: number, oldH: number, newH: number, z: number): void {
+    const m = this.m;
+    if (!m.FPDFPage_RemoveObject(pg, oldH)) throw this.fail("internal", "FPDFPage_RemoveObject failed");
+    if (!m.FPDFPage_InsertObjectAtIndex(pg, newH, z)) {
+      const err = this.fail("internal", "FPDFPage_InsertObjectAtIndex failed");
+      m.FPDFPage_InsertObjectAtIndex(pg, oldH, z);
+      throw err;
+    }
+    if (!m.FPDFPage_GenerateContent(pg)) {
+      const err = this.fail("internal", "FPDFPage_GenerateContent failed");
+      m.FPDFPage_RemoveObject(pg, newH);
+      m.FPDFPage_InsertObjectAtIndex(pg, oldH, z);
+      throw err;
+    }
+  }
+
+  /** Concatenates `t` onto the object (and its clip path); undone exactly through the saved matrix. */
+  private transformBy(s: Session, r: ObjRef, t: Matrix6): MatrixResult {
+    const m = this.m;
+    const inv = invertMatrix(t);
+    if (!inv) throw new EditWorkerError("invalid_transform", "The transformation is not invertible.");
+    const before = this.readMatrix(r.h);
+    if (!before) throw new EditWorkerError("wrong_type", `Object ${r.id} cannot be transformed.`);
+    // #6: FPDFPageObj_Transform leaves the clip path in place; transform it too, or the object is cut off.
+    const clipped = !!m.FPDFPageObj_GetClipPath(r.h);
+    const undo = (): void => {
+      this.writeMatrix(r.h, before);
+      if (clipped) m.FPDFPageObj_TransformClipPath(r.h, ...inv);
+    };
+    m.FPDFPageObj_Transform(r.h, ...t);
+    if (clipped) m.FPDFPageObj_TransformClipPath(r.h, ...t);
+    // FPDFPageObj_Transform returns void; PDFium concatenates t onto the object matrix, so verify that.
+    const after = this.readMatrix(r.h);
+    if (!after || !sameMatrix(after, concatMatrix(before, t))) {
+      undo();
+      throw this.fail("internal", "FPDFPageObj_Transform did not transform the object");
+    }
+    if (!m.FPDFPage_GenerateContent(r.pg)) {
+      undo();
+      throw this.fail("internal", "FPDFPage_GenerateContent failed");
+    }
+    s.edited.add(r.page);
+    return { changed: [this.describeOne(r, r.h, r.z)], beforeMatrix: before, afterMatrix: after };
+  }
+
+  /** New image object holding a copy of `rgba` (PDFium wants BGRA). */
+  private newImage(doc: number, width: number, height: number, rgba: Uint8Array): number {
+    const m = this.m;
+    const size = width * height * 4;
+    const buf = this.malloc(size);
+    let bmp = 0;
+    let img = 0;
+    let ok = false;
+    try {
+      const heap = this.heap();
+      heap.set(rgba, buf);
+      const dv = new DataView(heap.buffer);
+      for (let p = buf, end = buf + size; p < end; p += 4) {
+        const v = dv.getUint32(p, true); // A B G R (little endian RGBA)
+        dv.setUint32(p, ((v & 0xff00ff00) | ((v & 0xff) << 16) | ((v >>> 16) & 0xff)) >>> 0, true);
+      }
+      bmp = m.FPDFBitmap_CreateEx(width, height, FPDF_BITMAP_BGRA, buf, width * 4);
+      if (!bmp) throw this.fail("internal", "FPDFBitmap_CreateEx failed");
+      img = m.FPDFPageObj_NewImageObj(doc);
+      if (!img) throw this.fail("internal", "FPDFPageObj_NewImageObj failed");
+      if (!m.FPDFImageObj_SetBitmap(0, 0, img, bmp)) throw this.fail("internal", "FPDFImageObj_SetBitmap failed");
+      ok = true;
+      return img;
+    } finally {
+      if (!ok && img) m.FPDFPageObj_Destroy(img);
+      // The bitmap only borrows `buf`: destroy it first, then free the pixels.
+      if (bmp) m.FPDFBitmap_Destroy(bmp);
+      this.free(buf);
+    }
+  }
+
+  private withTextPage<T>(pg: number, fn: (tp: TextPageRef) => T): T {
+    const ref: TextPageRef = { pg, tp: 0, tried: false };
+    try {
+      return fn(ref);
+    } finally {
+      if (ref.tp) this.m.FPDFText_ClosePage(ref.tp);
+    }
+  }
+
+  private textPage(ref: TextPageRef): number {
+    if (!ref.tried) {
+      ref.tried = true;
+      ref.tp = this.m.FPDFText_LoadPage(ref.pg);
+    }
+    return ref.tp;
+  }
+
+  /** Describes every object from list position `from` up. */
+  private describeFrom(page: number, pg: number, ids: PageIds, from: number): ObjInfo[] {
+    const n = this.m.FPDFPage_CountObjects(pg);
+    return this.withTextPage(pg, (tp) => {
+      const out: ObjInfo[] = [];
+      for (let z = from; z < n; z++) {
+        const h = this.m.FPDFPage_GetObject(pg, z);
+        if (h) out.push(this.describe(page, ids, h, z, tp));
+      }
+      return out;
+    });
+  }
+
+  private describeOne(at: { page: number; pg: number; ids: PageIds }, h: number, z: number): ObjInfo {
+    return this.withTextPage(at.pg, (tp) => this.describe(at.page, at.ids, h, z, tp));
+  }
+
+  private describe(page: number, ids: PageIds, h: number, z: number, tp: TextPageRef): ObjInfo {
+    const m = this.m;
+    const type = objType(m.FPDFPageObj_GetType(h));
     const bounds = this.bounds(h);
-    return {
-      id: objId(page, z),
+    const info: ObjInfo = {
+      id: idOf(ids, page, h),
       page,
       z,
       type,
       bounds: bounds ?? [0, 0, 0, 0],
       editable: bounds !== null && type !== "shading" && type !== "unknown",
     };
+    const matrix = this.readMatrix(h);
+    if (matrix) info.matrix = matrix;
+    if (type === "text") {
+      const text = this.textOf(h, tp);
+      if (text !== undefined) info.text = text;
+      const size = this.readFloat((p) => m.FPDFTextObj_GetFontSize(h, p));
+      if (size !== null) info.fontSize = size;
+      const font = this.fontName(h);
+      if (font !== undefined) info.fontName = font;
+      info.invisible = m.FPDFTextObj_GetTextRenderMode(h) === TEXT_RENDER_INVISIBLE;
+    }
+    return info;
+  }
+
+  private textOf(h: number, ref: TextPageRef): string | undefined {
+    const m = this.m;
+    const tp = this.textPage(ref);
+    if (!tp) return undefined;
+    const need = m.FPDFTextObj_GetText(h, tp, 0, 0);
+    if (!(need > 2)) return "";
+    const buf = this.malloc(need);
+    try {
+      const got = m.FPDFTextObj_GetText(h, tp, buf, need);
+      const len = Math.min(got, need) & ~1; // bytes, including the UTF-16 terminator
+      if (!(len > 0)) return "";
+      return untilNul(utf16le.decode(this.heap().slice(buf, buf + len)));
+    } finally {
+      this.free(buf);
+    }
+  }
+
+  private fontName(h: number): string | undefined {
+    const m = this.m;
+    const font = m.FPDFTextObj_GetFont(h);
+    if (!font) return undefined;
+    const need = m.FPDFFont_GetBaseFontName(font, 0, 0);
+    if (!(need > 1)) return undefined;
+    const buf = this.malloc(need);
+    try {
+      const got = m.FPDFFont_GetBaseFontName(font, buf, need);
+      if (!(got > 0)) return undefined;
+      const name = untilNul(utf8.decode(this.heap().slice(buf, buf + Math.min(got, need))));
+      return name || undefined;
+    } finally {
+      this.free(buf);
+    }
+  }
+
+  /** Writes `text` as NUL-terminated UTF-16LE; PDFium copies it. */
+  private writeText(h: number, text: string): boolean {
+    const buf = this.malloc((text.length + 1) * 2);
+    try {
+      const dv = new DataView(this.heap().buffer);
+      for (let i = 0; i < text.length; i++) dv.setUint16(buf + 2 * i, text.charCodeAt(i), true);
+      dv.setUint16(buf + 2 * text.length, 0, true);
+      return !!this.m.FPDFText_SetText(h, buf);
+    } finally {
+      this.free(buf);
+    }
+  }
+
+  private readMatrix(h: number): Matrix6 | null {
+    const p = this.malloc(24);
+    try {
+      if (!this.m.FPDFPageObj_GetMatrix(h, p)) return null;
+      const dv = new DataView(this.heap().buffer);
+      const f = (i: number): number => dv.getFloat32(p + 4 * i, true);
+      return [f(0), f(1), f(2), f(3), f(4), f(5)];
+    } finally {
+      this.free(p);
+    }
+  }
+
+  private writeMatrix(h: number, matrix: Matrix6): boolean {
+    const p = this.malloc(24);
+    try {
+      const dv = new DataView(this.heap().buffer);
+      matrix.forEach((v, i) => dv.setFloat32(p + 4 * i, v, true));
+      return !!this.m.FPDFPageObj_SetMatrix(h, p);
+    } finally {
+      this.free(p);
+    }
+  }
+
+  private readFloat(get: (ptr: number) => number | boolean): number | null {
+    const p = this.malloc(4);
+    try {
+      if (!get(p)) return null;
+      return new DataView(this.heap().buffer).getFloat32(p, true);
+    } finally {
+      this.free(p);
+    }
+  }
+
+  private readColor(get: (r: number, g: number, b: number, a: number) => number | boolean): Rgba | null {
+    const p = this.malloc(16);
+    try {
+      if (!get(p, p + 4, p + 8, p + 12)) return null;
+      const dv = new DataView(this.heap().buffer);
+      return [dv.getUint32(p, true), dv.getUint32(p + 4, true), dv.getUint32(p + 8, true), dv.getUint32(p + 12, true)];
+    } finally {
+      this.free(p);
+    }
   }
 
   private bounds(h: number): Bounds | null {

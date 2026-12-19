@@ -1,6 +1,6 @@
 // Module worker hosting PDFium for content editing. Requests are processed strictly in arrival order.
 import { init } from "@embedpdf/pdfium";
-import { EditWorkerError, type Tx, type WorkerReply, type WorkerRequest } from "../protocol";
+import { EditWorkerError, type Matrix6, type Tx, type WorkerReply, type WorkerRequest } from "../protocol";
 import { PdfiumEngine, type PdfiumModule } from "./pdfiumDoc";
 
 interface WorkerScope {
@@ -30,30 +30,81 @@ function optStr(v: unknown, what: string): string | undefined {
   return v === undefined || v === null ? undefined : str(v, what);
 }
 
+function strs(v: unknown, what: string): string[] {
+  if (!Array.isArray(v)) throw bad(what);
+  const list: unknown[] = v;
+  return list.map((x, i) => str(x, `${what}[${i}]`));
+}
+
 function int(v: unknown, what: string): number {
   if (typeof v !== "number" || !Number.isInteger(v)) throw bad(what);
   return v;
 }
 
-function bytes(v: unknown): Uint8Array {
-  if (!(v instanceof Uint8Array)) throw bad("bytes");
+function posInt(v: unknown, what: string): number {
+  const n = int(v, what);
+  if (n <= 0) throw bad(what);
+  return n;
+}
+
+function num(v: unknown, what: string): number {
+  if (typeof v !== "number" || !Number.isFinite(v)) throw bad(what);
   return v;
 }
 
+function bytes(v: unknown, what = "bytes"): Uint8Array {
+  if (!(v instanceof Uint8Array)) throw bad(what);
+  return v;
+}
+
+function matrix6(v: unknown, what: string): Matrix6 {
+  if (!Array.isArray(v) || v.length !== 6) throw bad(what);
+  const [a, b, c, d, e, f] = v as unknown[];
+  return [num(a, what), num(b, what), num(c, what), num(d, what), num(e, what), num(f, what)];
+}
+
 function tx(v: unknown): Tx {
-  const t = v as Partial<Tx> | null;
-  if (
-    !t ||
-    t.op !== "translate" ||
-    typeof t.id !== "string" ||
-    typeof t.dx !== "number" ||
-    typeof t.dy !== "number" ||
-    !Number.isFinite(t.dx) ||
-    !Number.isFinite(t.dy)
-  ) {
-    throw bad("tx");
+  if (typeof v !== "object" || v === null) throw bad("tx");
+  const t = v as Record<string, unknown>;
+  switch (t.op) {
+    case "translate":
+      return { op: "translate", id: str(t.id, "tx.id"), dx: num(t.dx, "tx.dx"), dy: num(t.dy, "tx.dy") };
+    case "scale":
+      return {
+        op: "scale",
+        id: str(t.id, "tx.id"),
+        sx: num(t.sx, "tx.sx"),
+        sy: num(t.sy, "tx.sy"),
+        anchorX: num(t.anchorX, "tx.anchorX"),
+        anchorY: num(t.anchorY, "tx.anchorY"),
+      };
+    case "transform":
+      return { op: "transform", id: str(t.id, "tx.id"), matrix: matrix6(t.matrix, "tx.matrix") };
+    case "setMatrix": {
+      const base = { op: "setMatrix" as const, id: str(t.id, "tx.id"), matrix: matrix6(t.matrix, "tx.matrix") };
+      return t.clipTransform === undefined || t.clipTransform === null
+        ? base
+        : { ...base, clipTransform: matrix6(t.clipTransform, "tx.clipTransform") };
+    }
+    case "remove":
+      return { op: "remove", id: str(t.id, "tx.id") };
+    case "restore":
+      return { op: "restore", detachToken: str(t.detachToken, "tx.detachToken") };
+    case "editText":
+      return { op: "editText", id: str(t.id, "tx.id"), text: str(t.text, "tx.text") };
+    case "swap":
+      return { op: "swap", id: str(t.id, "tx.id"), detachToken: str(t.detachToken, "tx.detachToken") };
+    case "replaceImage":
+      return {
+        op: "replaceImage",
+        id: str(t.id, "tx.id"),
+        width: posInt(t.width, "tx.width"),
+        height: posInt(t.height, "tx.height"),
+        rgba: bytes(t.rgba, "tx.rgba"),
+      };
+    default:
+      throw bad("tx.op");
   }
-  return { op: "translate", id: t.id, dx: t.dx, dy: t.dy };
 }
 
 function need(): PdfiumEngine {
@@ -83,9 +134,12 @@ async function dispatch(method: string, args: unknown[]): Promise<Outcome> {
     case "listPage":
       return { result: e.listPage(str(args[0], "sessionId"), int(args[1], "page")) };
     case "apply": {
-      const t = tx(args[1]);
-      return { result: e.translate(str(args[0], "sessionId"), t.id, t.dx, t.dy) };
+      const sessionId = str(args[0], "sessionId");
+      return { result: e.apply(sessionId, tx(args[1])) };
     }
+    case "discardDetached":
+      e.discardDetached(str(args[0], "sessionId"), strs(args[1], "tokens"));
+      return { result: null };
     case "getViewerBytes": {
       const buf = e.save(str(args[0], "sessionId"));
       return { result: new Uint8Array(buf), transfer: [buf] };

@@ -65,7 +65,7 @@ describe("EditClient", () => {
     await expect(a).rejects.toMatchObject({ code: "internal", message: "boom" });
     await flush();
     expect(w.sent.map((m) => m.method)).toEqual(["apply", "apply"]);
-    expect((w.msg(1).args[1] as Tx).dx).toBe(2);
+    expect((w.msg(1).args[1] as Extract<Tx, { op: "translate" }>).dx).toBe(2);
 
     w.reply(1, { changed: [] });
     await expect(b).resolves.toEqual({ changed: [] });

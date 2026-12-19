@@ -34,6 +34,7 @@ class FakeClient {
     return Promise.resolve(this.objs.filter((o) => o.page === page).map((o) => ({ ...o })));
   }
   apply(sessionId: string, tx: Tx): Promise<ApplyResult> {
+    if (tx.op !== "translate") return Promise.reject(new Error(`unsupported fake op ${tx.op}`));
     this.calls.push(`apply:${sessionId}:${tx.id}:${tx.dx}:${tx.dy}`);
     if (this.applyError) return Promise.reject(this.applyError);
     const o = this.objs.find((x) => x.id === tx.id);

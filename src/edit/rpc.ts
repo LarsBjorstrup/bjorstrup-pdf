@@ -1,4 +1,11 @@
-import { EditWorkerError, type ApplyResult, type ObjInfo, type ProbeResult, type Tx, type WorkerReply } from "./protocol";
+import {
+  EditWorkerError,
+  type ObjInfo,
+  type ProbeResult,
+  type Tx,
+  type TxResult,
+  type WorkerReply,
+} from "./protocol";
 
 export interface WorkerLike {
   postMessage(msg: unknown, transfer?: Transferable[]): void;
@@ -95,8 +102,32 @@ export class EditClient {
     return entry.done;
   }
 
-  apply(sessionId: string, tx: Tx): Promise<ApplyResult> {
-    return this.enqueue(() => this.call<ApplyResult>("apply", [sessionId, tx]));
+  /**
+   * Runs one edit in the mutation queue. `replaceImage` pixels are copied at call time unless `transferOwnership`
+   * hands the caller's buffer to the worker without a copy (it becomes detached), as in `open`.
+   */
+  apply<T extends Tx>(sessionId: string, tx: T, transferOwnership = false): Promise<TxResult<T>> {
+    const t: Tx = tx;
+    let wire: Tx = t;
+    const transfer: Transferable[] = [];
+    if (t.op === "replaceImage") {
+      const own = t.rgba.buffer;
+      if (transferOwnership && own instanceof ArrayBuffer && t.rgba.byteOffset === 0 && t.rgba.byteLength === own.byteLength) {
+        transfer.push(own);
+      } else {
+        const { copy, buffer } = copyForTransfer(t.rgba);
+        wire = { ...t, rgba: copy };
+        transfer.push(buffer);
+      }
+    }
+    return this.enqueue(() => this.call<TxResult<T>>("apply", [sessionId, wire], transfer));
+  }
+
+  /** Destroys detached objects (from remove/editText/swap/replaceImage) the undo history no longer reaches. */
+  discardDetached(sessionId: string, tokens: readonly string[]): Promise<void> {
+    if (tokens.length === 0) return Promise.resolve();
+    const list = [...tokens];
+    return this.enqueue(() => this.call<unknown>("discardDetached", [sessionId, list]).then(() => undefined));
   }
 
   getViewerBytes(sessionId: string): Promise<Uint8Array> {
