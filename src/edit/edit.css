@@ -2,7 +2,7 @@
 .bjpdf-edit-layer {
   position: absolute;
   inset: 0;
-  z-index: 30;
+  z-index: 15;
   pointer-events: auto;
   cursor: default;
   touch-action: none;

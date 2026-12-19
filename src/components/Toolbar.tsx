@@ -289,8 +289,8 @@ export function ToolPill(p: ToolbarProps) {
       </div>
       <span className="pill-divider" aria-hidden="true" />
       <div className="tb-group">
-        <IconButton icon="undo" label="Undo" shortcut="Ctrl+Z" disabled={!on || !p.canUndo} onClick={a.undo} />
-        <IconButton icon="redo" label="Redo" shortcut="Ctrl+Y" disabled={!on || !p.canRedo} onClick={a.redo} />
+        <IconButton icon="undo" label="Undo" shortcut="Ctrl+Z" disabled={!p.enabled || !p.canUndo} onClick={a.undo} />
+        <IconButton icon="redo" label="Redo" shortcut="Ctrl+Y" disabled={!p.enabled || !p.canRedo} onClick={a.redo} />
       </div>
     </div>
   );
