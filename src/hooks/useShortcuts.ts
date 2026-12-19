@@ -28,6 +28,10 @@ export interface ShortcutHandlers {
   previousPage(): void;
   /** v1.13: Edit/Done (sideindhold). */
   toggleEdit(): void;
+  /** v1.15: Enter åbner inline tekstredigering for valgt tekstlinje (returnerer true hvis håndteret). */
+  editText(): boolean;
+  /** v1.15: Piletaster flytter valgt objekt i rette-tilstand (returnerer true hvis håndteret). */
+  nudge(dx: number, dy: number): boolean;
   /** Returns true when Escape did something (deselect a page object, close search, leave fullscreen). */
   escape(): boolean;
 }
@@ -109,6 +113,11 @@ export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean): void
         case "PageDown": return run(h.nextPage);
         case "PageUp": return run(h.previousPage);
         case "Delete": case "Backspace": if (doc) deferUnlessHandled(e, h.deleteSelection); return;
+        case "Enter": if (doc && h.editText()) e.preventDefault(); return;
+        case "ArrowLeft": if (doc && h.nudge(e.shiftKey ? -10 : -1, 0)) e.preventDefault(); return;
+        case "ArrowRight": if (doc && h.nudge(e.shiftKey ? 10 : 1, 0)) e.preventDefault(); return;
+        case "ArrowUp": if (doc && h.nudge(0, e.shiftKey ? 10 : 1)) e.preventDefault(); return;
+        case "ArrowDown": if (doc && h.nudge(0, e.shiftKey ? -10 : -1)) e.preventDefault(); return;
       }
     };
     window.addEventListener("keydown", onKeyDown);

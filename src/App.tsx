@@ -143,6 +143,29 @@ export default function App({
   const [edit, setEdit] = useState<EditState | null>(null);
   const [editStatus, setEditStatus] = useState<string | null>(null);
   const editActive = edit?.active ?? false;
+  const replaceImgInputRef = useRef<HTMLInputElement | null>(null);
+  const editUndo = useStableCallback(() => { void editRef.current?.undo(); });
+  const editRedo = useStableCallback(() => { void editRef.current?.redo(); });
+  const handleReplaceImageFile = useStableCallback(async (file: File | undefined) => {
+    if (!file || !editRef.current) return;
+    try {
+      const bmp = await createImageBitmap(file);
+      try {
+        const cv = document.createElement("canvas");
+        cv.width = bmp.width;
+        cv.height = bmp.height;
+        const ctx = cv.getContext("2d");
+        if (!ctx) throw new Error("Canvas context unavailable");
+        ctx.drawImage(bmp, 0, 0);
+        const data = ctx.getImageData(0, 0, bmp.width, bmp.height);
+        await editRef.current.replaceImageSelected(bmp.width, bmp.height, new Uint8Array(data.data.buffer, data.data.byteOffset, data.data.byteLength));
+      } finally {
+        bmp.close();
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not load the selected image.", "error");
+    }
+  });
 
   const docOpen = view === "document";
   const chrome = docOpen || (view === "loading" && !booting);
@@ -869,9 +892,9 @@ export default function App({
     },
     tool: selectTool,
     param: setToolParam,
-    // v1.13 (#8): ingen fortryd/gentag af noter under indholdsredigering (også Ctrl+Z/Ctrl+Y).
-    undo: () => { if (!editActive) controller?.undo(); },
-    redo: () => { if (!editActive) controller?.redo(); },
+    // v1.15 (dl2): i rette-tilstand går Ctrl+Z/Ctrl+Y og knapperne til EditController; ellers til noter.
+    undo: () => { if (editActive) editUndo(); else controller?.undo(); },
+    redo: () => { if (editActive) editRedo(); else controller?.redo(); },
     toggleSearch: () => (searchOpen ? setSearchOpen(false) : openSearch()),
     toggleNight: () => void changeNight(!night),
     cycleTheme: () => void changeTheme(THEME_ORDER[(THEME_ORDER.indexOf(themePref) + 1) % THEME_ORDER.length] ?? "light"),
@@ -897,7 +920,14 @@ export default function App({
       fitWidth: () => controller?.setScale("page-width"),
       undo: actions.undo,
       redo: actions.redo,
-      deleteSelection: () => controller?.deleteSelected(),
+      deleteSelection: () => { if (editActive) void editRef.current?.deleteSelected(); else controller?.deleteSelected(); },
+      editText: () => (editActive ? (editRef.current?.startInlineTextEdit() ?? false) : false),
+      nudge: (dx, dy) => {
+        const ec = editRef.current;
+        if (!editActive || !ec || !ec.state().selectedId || ec.state().editingText) return false;
+        void ec.moveSelected(dx, dy);
+        return true;
+      },
       tool: selectTool,
       night: actions.toggleNight,
       fullscreen: actions.toggleFullscreen,
@@ -912,6 +942,7 @@ export default function App({
       escape: () => {
         // v1.13 (#9): Esc fravælger først et markeret objekt (og kun det); dialoger har deres egen Esc.
         if (document.querySelector('[aria-modal="true"]')) return false;
+        if (editRef.current?.cancelInlineTextEdit()) return true;
         if (editRef.current?.deselect()) return true;
         if (searchOpen) {
           setSearchOpen(false);
@@ -977,7 +1008,7 @@ export default function App({
   const activeTool: ToolName = signatureOpen ? "signature" : editor.tool;
   const toolbarProps = (toolParams: ToolParams) => ({
     enabled: docOpen, page, pageCount, scale, preset, spread, sidebarOpen, searchOpen, tool: activeTool, params: toolParams,
-    canUndo: editor.canUndo, canRedo: editor.canRedo, dirty: editor.dirty, night, theme: themePref, fullscreen,
+    canUndo: editActive ? (edit?.canUndo ?? false) : editor.canUndo, canRedo: editActive ? (edit?.canRedo ?? false) : editor.canRedo, dirty: editor.dirty, night, theme: themePref, fullscreen,
     printing: printing !== null, actions, editActive, onToggleEdit: () => void toggleEdit(),
   });
 
@@ -988,7 +1019,37 @@ export default function App({
       {docOpen && editActive && (
         <div className="bjpdf-edit-status" role="status" aria-live="polite">
           <span>{editStatus ?? "Editing page content. Click an object to select it, then drag it to move it. Choose Done (E) to finish."}</span>
-          {edit?.busy && <span className="bjpdf-edit-status-busy">Applying…</span>}
+          <span className="bjpdf-edit-status-actions">
+            {edit?.selectedId && edit.selectedType === "text" && (
+              <button type="button" className="bjpdf-edit-status-btn" onClick={() => editRef.current?.startInlineTextEdit()}>
+                Edit text
+              </button>
+            )}
+            {edit?.selectedId && edit.selectedType === "image" && (
+              <>
+                <button type="button" className="bjpdf-edit-status-btn" onClick={() => replaceImgInputRef.current?.click()}>
+                  Replace image…
+                </button>
+                <input
+                  ref={replaceImgInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    void handleReplaceImageFile(f);
+                  }}
+                />
+              </>
+            )}
+            {edit?.selectedId && (
+              <button type="button" className="bjpdf-edit-status-btn is-danger" onClick={() => void editRef.current?.deleteSelected()}>
+                Delete
+              </button>
+            )}
+            {edit?.busy && <span className="bjpdf-edit-status-busy">Applying…</span>}
+          </span>
         </div>
       )}
       <main className="workspace" style={workspaceStyle}>

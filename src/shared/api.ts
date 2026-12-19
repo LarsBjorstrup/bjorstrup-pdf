@@ -248,10 +248,29 @@ export interface FolioEditTestState { active: boolean; busy: boolean; selectedId
 export interface FolioEditTestHooks {
   enter(): Promise<{ ok: boolean; refused?: string }>;
   exit(): Promise<void>;
-  state(): FolioEditTestState;
-  listObjects(page1: number): Promise<FolioEditTestObj[]>;
+  state(): {
+    active: boolean;
+    busy: boolean;
+    selectedId: string | null;
+    selectedType: string | null;
+    selectedText: string | null;
+    editingText: boolean;
+    canUndo: boolean;
+    canRedo: boolean;
+    reloadMs: number[];
+    reloadCount: number;
+    lastError: string | null;
+  };
+  listObjects(page1: number): Promise<{ id: string; page: number; z: number; type: string; bounds: [number, number, number, number]; editable: boolean; text?: string; fontSize?: number; fontName?: string; invisible?: boolean }[]>;
   selectAt(page1: number, x: number, y: number): Promise<string | null>;
   moveSelected(dx: number, dy: number): Promise<void>;
+  scaleSelected(sx: number, sy: number, anchorX: number, anchorY: number): Promise<boolean>;
+  deleteSelected(): Promise<boolean>;
+  editTextSelected(newText: string): Promise<boolean>;
+  replaceImageSelected(width: number, height: number, rgba: number[]): Promise<boolean>;
+  startInlineTextEdit(): boolean;
+  undo(): Promise<boolean>;
+  redo(): Promise<boolean>;
   waitIdle(): Promise<void>;
 }
 

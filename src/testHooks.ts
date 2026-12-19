@@ -224,6 +224,13 @@ export function installTestHooks({ isTest, platform, controller: c, actions, edi
       listObjects: (page1) => needEdit().listObjects(page1),
       selectAt: (page1, x, y) => needEdit().selectAt(page1, x, y),
       moveSelected: (dx, dy) => needEdit().moveSelected(dx, dy),
+      scaleSelected: (sx, sy, anchorX, anchorY) => needEdit().scaleSelected(sx, sy, anchorX, anchorY),
+      deleteSelected: () => needEdit().deleteSelected(),
+      editTextSelected: (newText) => needEdit().editTextSelected(newText),
+      replaceImageSelected: (width, height, rgba) => needEdit().replaceImageSelected(width, height, new Uint8Array(rgba)),
+      startInlineTextEdit: () => needEdit().startInlineTextEdit(),
+      undo: () => needEdit().undo(),
+      redo: () => needEdit().redo(),
       waitIdle: () => needEdit().waitIdle(),
     },
   };
