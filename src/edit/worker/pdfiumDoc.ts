@@ -135,7 +135,17 @@ const MAX_LOADED_PAGES = 32;
 const TEXT_RENDER_INVISIBLE = 3;
 const FPDF_BITMAP_BGRA = 4;
 /** RED-015: tab, line feed and carriage return are allowed. */
-const CONTROL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F]/;
+const CONTROL_CHARS = /[\x00-\x1F\x7F]/;
+const WINANSI_EXTRA = new Set([0x20ac, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x017d, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x017e, 0x0178]);
+function unsupportedWinAnsi(text: string): string[] {
+  const bad: string[] = [];
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const ok = (cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xff) || WINANSI_EXTRA.has(cp);
+    if (!ok && !bad.includes(ch)) bad.push(ch);
+  }
+  return bad;
+}
 
 /**
  * v1.15: object ids are `p<page>-s<serial>` and follow the object handle, so removing or inserting objects never
@@ -450,7 +460,7 @@ export class PdfiumEngine {
       throw new EditWorkerError("wrong_type", "Only text objects can be edited as text.");
     }
     const mode = m.FPDFTextObj_GetTextRenderMode(r.h);
-    if (mode === TEXT_RENDER_INVISIBLE) {
+    if (mode === TEXT_RENDER_INVISIBLE || mode === 7) {
       throw new EditWorkerError("invisible", "This text is an invisible layer (scanned page) and can't be edited.");
     }
     if (CONTROL_CHARS.test(text)) {
@@ -458,6 +468,10 @@ export class PdfiumEngine {
     }
     if (text.length === 0) {
       throw new EditWorkerError("invalid_text", "Text cannot be empty. Use Delete to remove the line.");
+    }
+    const badChars = unsupportedWinAnsi(text);
+    if (badChars.length > 0) {
+      throw new EditWorkerError("invalid_text", `Unsupported characters for standard PDF font: ${badChars.slice(0, 6).join(" ")}`);
     }
     const size = this.readFloat((p) => m.FPDFTextObj_GetFontSize(r.h, p));
     if (size === null || !(size > 0)) throw this.fail("internal", "FPDFTextObj_GetFontSize failed");
@@ -726,8 +740,12 @@ export class PdfiumEngine {
   /** Concatenates `t` onto the object (and its clip path); undone exactly through the saved matrix. */
   private transformBy(s: Session, r: ObjRef, t: Matrix6): MatrixResult {
     const m = this.m;
-    const inv = invertMatrix(t);
-    if (!inv) throw new EditWorkerError("invalid_transform", "The transformation is not invertible.");
+    const det = t[0] * t[3] - t[1] * t[2];
+    const inRange =
+      Math.abs(t[0]) <= 1e4 && Math.abs(t[1]) <= 1e4 && Math.abs(t[2]) <= 1e4 && Math.abs(t[3]) <= 1e4 &&
+      Math.abs(t[4]) <= 1e6 && Math.abs(t[5]) <= 1e6 && Math.abs(det) >= 1e-8;
+    const inv = inRange ? invertMatrix(t) : null;
+    if (!inv) throw new EditWorkerError("invalid_transform", "The transformation is out of range or not invertible.");
     const before = this.readMatrix(r.h);
     if (!before) throw new EditWorkerError("wrong_type", `Object ${r.id} cannot be transformed.`);
     // #6: FPDFPageObj_Transform leaves the clip path in place; transform it too, or the object is cut off.
@@ -838,7 +856,8 @@ export class PdfiumEngine {
       if (size !== null) info.fontSize = size;
       const font = this.fontName(h);
       if (font !== undefined) info.fontName = font;
-      info.invisible = m.FPDFTextObj_GetTextRenderMode(h) === TEXT_RENDER_INVISIBLE;
+      const rm = m.FPDFTextObj_GetTextRenderMode(h);
+      info.invisible = rm === TEXT_RENDER_INVISIBLE || rm === 7;
     }
     return info;
   }

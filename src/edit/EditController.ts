@@ -459,16 +459,19 @@ export class EditController {
   /** v1.15: sletter det valgte objekt; Fortryd lægger det tilbage på samme plads i z-rækkefølgen. */
   async deleteSelected(): Promise<boolean> {
     const id = this.st.selectedId;
+    const page = this.selPage;
     if (!this.st.active || !id || !this.sid) return false;
     this.cancelInlineTextEdit();
-    return this.edit(async (c, sid) => {
+    this.clearSel(EDIT_STATUS);
+    const ok = await this.edit(async (c, sid) => {
       const res = await c.apply(sid, { op: "remove", id });
       if (this.sid !== sid) return null; // the detached object died with the session
       this.dropFromCache(res.page, res.removedId);
       this.merge(res.changed);
-      if (this.st.selectedId === id) this.clearSel(EDIT_STATUS);
       return { kind: "delete", id, page: res.page, detachToken: res.detachToken };
     });
+    if (!ok && this.sid && this.st.active && this.st.selectedId === null) this.reselect(id, page);
+    return ok;
   }
 
   /** v1.15 (RED-020/021/022): erstatter teksten i det valgte tekstobjekt. */
@@ -670,7 +673,14 @@ export class EditController {
       const entry = (undo ? this.undoStack : this.redoStack).pop();
       if (!entry) return;
       // A failed step is dropped, not put back: the worker refused it and would refuse it again.
-      await this.runStep(c, sid, entry, undo);
+      try {
+        await this.runStep(c, sid, entry, undo);
+      } catch (e) {
+        if ("detachToken" in entry && entry.detachToken) {
+          void c.discardDetached(sid, [entry.detachToken]).catch(() => undefined);
+        }
+        throw e;
+      }
       if (this.sid !== sid) return;
       (undo ? this.redoStack : this.undoStack).push(entry);
       this.contentEdited = true;

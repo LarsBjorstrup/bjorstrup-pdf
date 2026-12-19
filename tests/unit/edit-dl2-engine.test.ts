@@ -211,4 +211,35 @@ describe("PdfiumEngine v1.15 (delleverance 2)", () => {
     e.close(sid2);
     expect(remaining).toEqual(["Behold denne linje"]);
   });
+
+  it("afviser linjeskift, tabulator og tegn uden for WinAnsi (Opus-review F3)", async () => {
+    const e = await engine();
+    const pdf = await makeTextPdf(["Hello"]);
+    const sid = e.open(pdf);
+    try {
+      const id = e.listPage(sid, 0)[0].id;
+      expect(() => e.editText(sid, id, "Linje1\nLinje2")).toThrowError(EditWorkerError);
+      expect(() => e.editText(sid, id, "A\tB")).toThrowError(EditWorkerError);
+      expect(() => e.editText(sid, id, "Pil → slut")).toThrowError(EditWorkerError);
+    } finally {
+      e.close(sid);
+    }
+  });
+
+  it("RED-020 / RED-071 / F2: slettede billeder efterlader ingen forældreløse billedstrømme efter FPDF_NO_INCREMENTAL", async () => {
+    const e = await engine();
+    const orig = new Uint8Array(readFileSync("tests/fixtures/korpus/06-billeder-figurer.pdf"));
+    expect(Buffer.from(orig).toString("latin1")).toMatch(/\/Subtype\s*\/Image/);
+    const sid = e.open(orig);
+    const imgs = e.listPage(sid, 0).filter((o) => o.type === "image");
+    expect(imgs.length).toBeGreaterThan(0);
+    for (const im of imgs) {
+      const rm = e.remove(sid, im.id);
+      e.discardDetached(sid, [rm.detachToken]);
+    }
+    const viewer = new Uint8Array(e.save(sid));
+    e.close(sid);
+    const clean = new Uint8Array(e.rewrite(viewer));
+    expect(Buffer.from(clean).toString("latin1")).not.toMatch(/\/Subtype\s*\/Image/);
+  });
 });

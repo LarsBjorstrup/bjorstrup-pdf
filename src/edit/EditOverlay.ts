@@ -135,9 +135,9 @@ export class EditOverlay {
     if (p.root.parentElement !== view.div) view.div.appendChild(p.root);
     // v1.15: pdf.js erstattede siden (genindlæsning), mens tekstfeltet var åbent – flyt det med over.
     const ed = this.editor;
-    if (ed?.page === pageIndex && ed.input.parentElement !== p.root) {
-      p.root.appendChild(ed.input);
-      ed.input.focus({ preventScroll: true });
+    if (ed?.page === pageIndex) {
+      if (ed.input.parentElement !== p.root) p.root.appendChild(ed.input);
+      if (document.activeElement !== ed.input) ed.input.focus({ preventScroll: true });
     }
     this.render(pageIndex);
     void this.d.ensureObjects(pageIndex).then(() => this.render(pageIndex));
@@ -210,7 +210,11 @@ export class EditOverlay {
       e.stopPropagation();
     });
     input.addEventListener("blur", () => {
-      if (this.editor === ed) this.finishEditor(true);
+      window.setTimeout(() => {
+        if (this.editor !== ed || !input.isConnected) return;
+        if (document.activeElement === input) return; // window lost focus (e.g. Alt+Tab)
+        this.finishEditor(true);
+      }, 0);
     });
     fit();
     this.editor = ed;
@@ -360,7 +364,7 @@ export class EditOverlay {
   }
 
   private onDown(i: number, p: PageLayer, e: PointerEvent): void {
-    if (e.button !== 0 || this.inEditor(e)) return;
+    if (e.button !== 0 || this.inEditor(e) || p.drag) return;
     e.preventDefault();
     // A press elsewhere ends inline editing first (committing a change), as a blur would.
     if (this.editor) this.finishEditor(true);
@@ -372,6 +376,9 @@ export class EditOverlay {
     // v1.15 (A5): a press on a note never moves or scales anything, wherever it is released.
     if (this.inAnnotation(i, x, y)) {
       mode = "blocked";
+    } else if (this.d.annotRects(i) === undefined) {
+      mode = "select";
+      void this.d.ensureObjects(i);
     } else if (o) {
       const handle = handleOf(e.target);
       if (handle) {
@@ -460,10 +467,11 @@ export class EditOverlay {
     const o = this.selectedObj(i);
     const base = o ? this.baseBounds(p, o) : null;
     const [dx, dy] = this.dragDelta(p, drag, base);
-    if (o && base) p.expected = { id: o.id, bounds: shift(base, dx, dy) };
+    const exp = o && base ? { id: o.id, bounds: shift(base, dx, dy) } : null;
+    if (exp) p.expected = exp;
     this.render(i);
     void this.d.move(dx, dy).finally(() => {
-      p.expected = null;
+      if (exp && p.expected === exp) p.expected = null;
       this.render(i);
     });
   }
@@ -476,10 +484,11 @@ export class EditOverlay {
       this.render(i);
       return;
     }
-    p.expected = { id: o.id, bounds: r.bounds };
+    const exp = { id: o.id, bounds: r.bounds };
+    p.expected = exp;
     this.render(i);
     void this.d.scale(r.sx, r.sy, g.ax, g.ay).finally(() => {
-      p.expected = null;
+      if (p.expected === exp) p.expected = null;
       this.render(i);
     });
   }

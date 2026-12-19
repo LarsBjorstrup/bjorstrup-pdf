@@ -149,18 +149,22 @@ export default function App({
   const handleReplaceImageFile = useStableCallback(async (file: File | undefined) => {
     if (!file || !editRef.current) return;
     try {
-      const bmp = await createImageBitmap(file);
+      const raw = await createImageBitmap(file);
+      const maxDim = 4096;
+      const scale = Math.min(1, maxDim / Math.max(raw.width, raw.height, 1));
+      const w = Math.max(1, Math.round(raw.width * scale));
+      const h = Math.max(1, Math.round(raw.height * scale));
       try {
         const cv = document.createElement("canvas");
-        cv.width = bmp.width;
-        cv.height = bmp.height;
+        cv.width = w;
+        cv.height = h;
         const ctx = cv.getContext("2d");
         if (!ctx) throw new Error("Canvas context unavailable");
-        ctx.drawImage(bmp, 0, 0);
-        const data = ctx.getImageData(0, 0, bmp.width, bmp.height);
-        await editRef.current.replaceImageSelected(bmp.width, bmp.height, new Uint8Array(data.data.buffer, data.data.byteOffset, data.data.byteLength));
+        ctx.drawImage(raw, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h);
+        await editRef.current.replaceImageSelected(w, h, new Uint8Array(data.data.buffer, data.data.byteOffset, data.data.byteLength));
       } finally {
-        bmp.close();
+        raw.close();
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : "Could not load the selected image.", "error");
@@ -920,8 +924,8 @@ export default function App({
       fitWidth: () => controller?.setScale("page-width"),
       undo: actions.undo,
       redo: actions.redo,
-      deleteSelection: () => { if (editActive) void editRef.current?.deleteSelected(); else controller?.deleteSelected(); },
-      editText: () => (editActive ? (editRef.current?.startInlineTextEdit() ?? false) : false),
+      deleteSelection: () => { if (editActive) { if (!editRef.current?.state().editingText) void editRef.current?.deleteSelected(); } else controller?.deleteSelected(); },
+      editText: () => (editActive && !editRef.current?.state().editingText ? (editRef.current?.startInlineTextEdit() ?? false) : false),
       nudge: (dx, dy) => {
         const ec = editRef.current;
         if (!editActive || !ec || !ec.state().selectedId || ec.state().editingText) return false;
@@ -1018,8 +1022,21 @@ export default function App({
       {!fullscreen && <TitleBar title={file?.name ?? (view === "loading" ? loadingName : null)} dirty={editor.dirty} />}
       {chrome && params && <Toolbar {...toolbarProps(params)} />}
       {docOpen && editActive && (
-        <div className="bjpdf-edit-status" role="status" aria-live="polite">
-          <span>{editStatus ?? "Editing page content. Click an object to select it, then drag it to move it. Choose Done (E) to finish."}</span>
+        <div className="bjpdf-edit-status">
+          <span role="status" aria-live="polite">
+            {editStatus ?? "Editing page content. Click an object to select it, then drag it to move it. Choose Done (E) to finish."}
+          </span>
+          <input
+            ref={replaceImgInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              void handleReplaceImageFile(f);
+            }}
+          />
           <span className="bjpdf-edit-status-actions">
             {edit?.selectedId && edit.selectedType === "text" && (
               <button type="button" className="bjpdf-edit-status-btn" onClick={() => editRef.current?.startInlineTextEdit()}>
@@ -1027,29 +1044,16 @@ export default function App({
               </button>
             )}
             {edit?.selectedId && edit.selectedType === "image" && (
-              <>
-                <button type="button" className="bjpdf-edit-status-btn" onClick={() => replaceImgInputRef.current?.click()}>
-                  Replace image…
-                </button>
-                <input
-                  ref={replaceImgInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  hidden
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = "";
-                    void handleReplaceImageFile(f);
-                  }}
-                />
-              </>
+              <button type="button" className="bjpdf-edit-status-btn" onClick={() => replaceImgInputRef.current?.click()}>
+                Replace image…
+              </button>
             )}
             {edit?.selectedId && (
               <button type="button" className="bjpdf-edit-status-btn is-danger" onClick={() => void editRef.current?.deleteSelected()}>
                 Delete
               </button>
             )}
-            {edit?.busy && <span className="bjpdf-edit-status-busy">Applying…</span>}
+            {edit?.busy && <span className="bjpdf-edit-status-busy" role="status" aria-live="polite">Applying…</span>}
           </span>
         </div>
       )}
