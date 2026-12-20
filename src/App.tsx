@@ -1222,7 +1222,7 @@ export default function App({
       )}
       {dialog === "info" && controller && file && docOpen && <DocInfoDialog controller={controller} file={file} onClose={() => setDialog(null)} />}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
-      {dialog === "about" && <AboutDialog platform={platform} notify={notify} onClose={() => setDialog(null)} />}
+      {dialog === "about" && <AboutDialog platform={platform} dirty={controller?.isDirty() ?? false} notify={notify} onClose={() => setDialog(null)} />}
       {dialog === "font" && <FontDialog value={uiFont} size={uiFontSize} onChange={(f) => void changeUiFont(f)} onChangeSize={(sz) => void changeUiFontSize(sz)} onClose={() => setDialog(null)} />}
       {missing && (
         <MissingFileDialog name={missing.name} onKeep={() => setMissing(null)}

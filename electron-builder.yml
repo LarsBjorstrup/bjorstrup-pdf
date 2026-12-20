@@ -47,6 +47,8 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Bjorstrup-PDF
+  guid: 775c17e1-9347-568d-a93f-95e4b5067c90
+  uninstallDisplayName: Bjorstrup-PDF
   deleteAppDataOnUninstall: false
   runAfterFinish: true
   artifactName: Bjorstrup-PDF-Setup-${version}.exe

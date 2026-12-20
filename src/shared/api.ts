@@ -28,6 +28,8 @@ export const IPC = {
   isFullscreen: "folio:is-fullscreen",
   getAppInfo: "folio:get-app-info",
   openInstallFolder: "folio:open-install-folder",
+  getUninstallInfo: "folio:get-uninstall-info",
+  uninstallApp: "folio:uninstall-app",
   checkForUpdates: "folio:check-for-updates",
   downloadUpdate: "folio:download-update",
   quitAndInstall: "folio:quit-and-install",
@@ -138,6 +140,20 @@ export interface UpdateStatus {
   message?: string;
 }
 
+export interface UninstallInfo {
+  mode: "installed" | "portable" | "unavailable";
+  uninstallerPath: string | null;
+  executablePath: string | null;
+}
+
+export interface UninstallOutcome {
+  ok: boolean;
+  mode: "installed" | "portable" | "unavailable";
+  message?: string;
+  executablePath?: string | null;
+  launchedPath?: string;
+}
+
 export interface AppInfo {
   version: string;
   edition: Edition;
@@ -187,6 +203,8 @@ export interface FolioApi {
   isFullscreen(): Promise<boolean>;
   getAppInfo(): Promise<AppInfo>;
   openInstallFolder(): Promise<boolean>;
+  getUninstallInfo(): Promise<UninstallInfo>;
+  uninstallApp(): Promise<UninstallOutcome>;
   /** manual=true for an explicit user check; it never downloads automatically when auto-updates are off. */
   checkForUpdates(manual: boolean): Promise<UpdateStatus>;
   downloadUpdate(): Promise<UpdateStatus>;

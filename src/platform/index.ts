@@ -13,6 +13,7 @@ import type {
   Unsubscribe,
   UpdateStatus,
 } from "../shared/api";
+import type { UninstallInfo, UninstallOutcome } from "../shared/api";
 import { DEFAULT_UI_FONT_SIZE, migrateUiFontSize, sanitizeUiFont, sanitizeUiFontSize } from "../lib/uiFont";
 
 /** A PDF loaded into memory. `path` is null for browser files. */
@@ -71,6 +72,8 @@ export interface Platform {
   quitAndInstall(): Promise<boolean>;
   getUpdateStatus(): Promise<UpdateStatus>;
   openInstallFolder(): Promise<boolean>;
+  getUninstallInfo(): Promise<UninstallInfo>;
+  uninstallApp(): Promise<UninstallOutcome>;
   openExternal(url: string): Promise<boolean>;
   onOpenPath(cb: (path: string) => void): Unsubscribe;
   onCloseRequested(cb: (request: CloseRequest) => void): Unsubscribe;
@@ -138,6 +141,8 @@ function createElectronPlatform(api: FolioApi): Platform {
     quitAndInstall: () => api.quitAndInstall(),
     getUpdateStatus: () => api.getUpdateStatus(),
     openInstallFolder: () => api.openInstallFolder(),
+    getUninstallInfo: () => api.getUninstallInfo(),
+    uninstallApp: () => api.uninstallApp(),
     openExternal: (url) => api.openExternal(url),
     onOpenPath: (cb) => api.onOpenPath(cb),
     onCloseRequested: (cb) => api.onCloseRequested(cb),
@@ -270,6 +275,8 @@ function createBrowserPlatform(): Platform {
     quitAndInstall: async () => false,
     getUpdateStatus: async () => unsupported,
     openInstallFolder: async () => false,
+    getUninstallInfo: async () => ({ mode: "unavailable", uninstallerPath: null, executablePath: null }),
+    uninstallApp: async () => ({ ok: false, mode: "unavailable", message: "Afinstallation er kun tilgængelig i Windows-programmet." }),
     openExternal: async (url) => {
       if (!/^https?:\/\//i.test(url)) return false;
       window.open(url, "_blank", "noopener,noreferrer");

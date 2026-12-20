@@ -1,13 +1,15 @@
 // Bjorstrup-PDF Electron main process: lifecycle, window, protocol, security and IPC wiring.
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, session, shell } from "electron";
 import type { IpcMainEvent, IpcMainInvokeEvent, OpenDialogOptions, SaveDialogOptions, Session, WebContents } from "electron";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { APP_ORIGIN, IPC } from "../src/shared/api";
-import type { AppInfo, CloseReason, PathResult, ReadFileResult, SaveResult, Settings, ThemePreference, TitleBarTheme } from "../src/shared/api";
+import type { AppInfo, CloseReason, UninstallInfo, UninstallOutcome, PathResult, ReadFileResult, SaveResult, Settings, ThemePreference, TitleBarTheme } from "../src/shared/api";
 import { constrainBounds } from "./boundsCore";
 import { CLOSE_ANSWER_TIMEOUT_MS, CloseGuard } from "./closeGuardCore";
 import { detectEdition, installDirFor, userDataDirFor } from "./editionCore";
+import { NSIS_UNINSTALL_GUID, portableUninstallMessage, resolveUninstallInfo } from "./uninstallCore";
 import { readPdf, savePdf } from "./files";
 import { handleAppProtocol, registerAppScheme } from "./protocol";
 import { SettingsStore } from "./settings";
@@ -567,6 +569,91 @@ function registerIpc(up: UpdaterService): void {
     const dir = installDir();
     if (!dir) return false;
     return (await shell.openPath(dir)) === "";
+  });
+
+  const lookupRegistryUninstaller = (): string | null => {
+    if (process.platform !== "win32") return null;
+    const regExe = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe");
+    const key = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_GUID}`;
+    try {
+      const details = execFileSync(regExe, ["query", key, "/v", "UninstallString"], {
+        encoding: "utf8",
+        timeout: 3000,
+        windowsHide: true,
+      });
+      const m = /UninstallString\s+REG_\w+\s+(.+)/i.exec(details);
+      return m?.[1]?.trim() ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const getUninstallInfo = (): UninstallInfo =>
+    resolveUninstallInfo({
+      edition,
+      platform: process.platform,
+      execPath: process.execPath,
+      env: process.env,
+      testHooks: isTest,
+      fileExists: existsSync,
+      lookupRegistryUninstaller,
+    });
+
+  handle(IPC.getUninstallInfo, (): UninstallInfo => getUninstallInfo());
+
+  let uninstallStarted = false;
+  handle(IPC.uninstallApp, async (): Promise<UninstallOutcome> => {
+    const info = getUninstallInfo();
+    if (info.mode !== "installed" || !info.uninstallerPath) {
+      return {
+        ok: false,
+        mode: info.mode,
+        executablePath: info.executablePath,
+        message: portableUninstallMessage(info.executablePath),
+      };
+    }
+    // I e2e-testtilstand (BJPDF_TEST=1) starter vi aldrig et rigtigt afinstallationsprogram og lukker ikke appen.
+    if (isTest) {
+      return {
+        ok: true,
+        mode: "installed",
+        launchedPath: info.uninstallerPath,
+        executablePath: info.executablePath,
+      };
+    }
+    if (uninstallStarted) {
+      return { ok: true, mode: "installed", launchedPath: info.uninstallerPath, executablePath: info.executablePath };
+    }
+    uninstallStarted = true;
+    try {
+      const child = spawn(info.uninstallerPath, ["/currentuser"], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+      });
+      // H2: vent på 'spawn' eller 'error', så en fejl aldrig giver en ufanget undtagelse eller lukker appen uden afinstallation.
+      await new Promise<void>((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.once("error", reject);
+      });
+      child.unref();
+    } catch (err) {
+      uninstallStarted = false;
+      return {
+        ok: false,
+        mode: "installed",
+        executablePath: info.executablePath,
+        message: `Afinstallationsprogrammet kunne ikke startes: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    forceClose = true;
+    setImmediate(() => app.quit());
+    return {
+      ok: true,
+      mode: "installed",
+      launchedPath: info.uninstallerPath,
+      executablePath: info.executablePath,
+    };
   });
 
   handle(IPC.checkForUpdates, (raw) => up.checkForUpdates(raw === true));

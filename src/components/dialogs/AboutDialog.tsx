@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { forgetSignature } from "../../lib/db";
 import type { Platform } from "../../platform";
-import type { AppInfo, Edition, Settings, UpdateStatus } from "../../shared/api";
+import type { AppInfo, Edition, Settings, UninstallInfo, UpdateStatus } from "../../shared/api";
 import { Logo } from "../Icon";
 import { Modal } from "../Modal";
 import { displayVersion } from "../../lib/version";
 
 interface AboutDialogProps {
   platform: Platform;
+  dirty?: boolean;
   onClose(): void;
   notify(text: string, kind?: "info" | "success" | "error"): void;
 }
@@ -34,13 +35,17 @@ function statusText(s: UpdateStatus | null): string {
   }
 }
 
-export function AboutDialog({ platform, onClose, notify }: AboutDialogProps) {
+export function AboutDialog({ platform, dirty = false, onClose, notify }: AboutDialogProps) {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [feed, setFeed] = useState("");
   const [feedError, setFeedError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [uninstallInfo, setUninstallInfo] = useState<UninstallInfo | null>(null);
+  const [uninstallOpen, setUninstallOpen] = useState(false);
+  const [uninstalling, setUninstalling] = useState(false);
+  const [uninstallNotice, setUninstallNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -101,6 +106,35 @@ export function AboutDialog({ platform, onClose, notify }: AboutDialogProps) {
   const forget = async (): Promise<void> => {
     await forgetSignature();
     notify("Saved signature removed from this computer.", "success");
+  };
+
+  const openUninstallDialog = async (): Promise<void> => {
+    setUninstallNotice(null);
+    try {
+      const ui = await platform.getUninstallInfo();
+      setUninstallInfo(ui);
+    } catch {
+      setUninstallInfo({ mode: "unavailable", uninstallerPath: null, executablePath: null });
+    }
+    setUninstallOpen(true);
+  };
+
+  const confirmUninstall = async (): Promise<void> => {
+    setUninstalling(true);
+    setUninstallNotice(null);
+    try {
+      const res = await platform.uninstallApp();
+      if (res.ok) {
+        notify("Afinstallationsprogrammet er startet.", "info");
+        setUninstallOpen(false);
+      } else {
+        setUninstallNotice(res.message ?? "Afinstallation kunne ikke gennemføres.");
+      }
+    } catch (err) {
+      setUninstallNotice(err instanceof Error ? err.message : "Afinstallationsprogrammet kunne ikke startes.");
+    } finally {
+      setUninstalling(false);
+    }
   };
 
   const edition = info ? EDITIONS[info.edition] : null;
@@ -188,6 +222,70 @@ export function AboutDialog({ platform, onClose, notify }: AboutDialogProps) {
         </p>
         <button type="button" className="btn" onClick={() => void forget()}>Forget saved signature</button>
       </section>
+
+      {platform.isDesktop && (
+        <section className="about-section" aria-labelledby="program-heading">
+          <h3 id="program-heading">Program</h3>
+          <p className="muted small">
+            Fjern Bjorstrup-PDF fra denne computer. Hvis du kører den installerede udgave, startes Windows-afinstallationsprogrammet.
+          </p>
+          <button type="button" className="btn" onClick={() => void openUninstallDialog()}>
+            Afinstaller Bjorstrup-PDF…
+          </button>
+        </section>
+      )}
+
+      {uninstallOpen && (
+        <Modal
+          title="Afinstaller Bjorstrup-PDF"
+          onCancel={() => !uninstalling && setUninstallOpen(false)}
+          footer={
+            uninstallInfo?.mode === "installed" ? (
+              <>
+                <button type="button" className="btn" disabled={uninstalling} onClick={() => setUninstallOpen(false)}>
+                  Annuller
+                </button>
+                <button type="button" className="btn primary" disabled={uninstalling} onClick={() => void confirmUninstall()}>
+                  {uninstalling ? "Starter…" : "Afinstaller nu"}
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn primary" onClick={() => setUninstallOpen(false)}>
+                Forstået
+              </button>
+            )
+          }
+        >
+          {uninstallInfo?.mode === "installed" ? (
+            <>
+              <p>
+                Er du sikker på, at du vil afinstallere <strong>Bjorstrup-PDF</strong>? Programmet lukkes, og Windows-afinstallationsprogrammet startes.
+              </p>
+              {dirty && (
+                <p className="form-error" role="alert">
+                  Advarsel: Du har ugemte ændringer i det åbne dokument. Gem dem først, hvis du vil beholde dem.
+                </p>
+              )}
+              {uninstallNotice && (
+                <p className="form-error" role="alert">
+                  {uninstallNotice}
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <p>
+                Dette er <strong>portable-udgaven</strong> af Bjorstrup-PDF (ikke installeret i Windows). Du fjerner programmet ved at lukke det og slette <code>.exe</code>-filen.
+              </p>
+              {uninstallInfo?.executablePath && (
+                <p className="muted small" data-testid="portable-uninstall-path">
+                  Filsti: <code>{uninstallInfo.executablePath}</code>
+                </p>
+              )}
+            </>
+          )}
+        </Modal>
+      )}
     </Modal>
   );
 }
