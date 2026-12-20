@@ -264,6 +264,10 @@ export interface FolioEditTestHooks {
   listObjects(page1: number): Promise<{ id: string; page: number; z: number; type: string; bounds: [number, number, number, number]; editable: boolean; text?: string; fontSize?: number; fontName?: string; invisible?: boolean }[]>;
   selectAt(page1: number, x: number, y: number): Promise<string | null>;
   moveSelected(dx: number, dy: number): Promise<void>;
+  moveSelectedToPage(targetPage1: number, x: number, y: number): Promise<string | null>;
+  copySelected(): Promise<boolean>;
+  cutSelected(): Promise<boolean>;
+  pasteAtPage(targetPage1: number): Promise<string | null>;
   scaleSelected(sx: number, sy: number, anchorX: number, anchorY: number): Promise<boolean>;
   deleteSelected(): Promise<boolean>;
   editTextSelected(newText: string): Promise<boolean>;

@@ -1,5 +1,6 @@
 import {
   EditWorkerError,
+  type ExtractedObject,
   type ObjInfo,
   type ProbeResult,
   type Tx,
@@ -121,6 +122,11 @@ export class EditClient {
       }
     }
     return this.enqueue(() => this.call<TxResult<T>>("apply", [sessionId, wire], transfer));
+  }
+
+  /** v1.18: extracts full pixel data or text metadata of an object (runs in the mutation queue). */
+  extractObject(sessionId: string, id: string): Promise<ExtractedObject> {
+    return this.enqueue(() => this.call<ExtractedObject>("extractObject", [sessionId, id]));
   }
 
   /** Destroys detached objects (from remove/editText/swap/replaceImage) the undo history no longer reaches. */

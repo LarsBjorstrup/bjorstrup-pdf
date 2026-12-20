@@ -121,3 +121,17 @@
 .bjpdf-edit-layer.is-insert-text {
   cursor: text;
 }
+
+/* v1.18: cross-page drag-and-drop preview ghost on the target page. */
+.bjpdf-edit-drop-ghost {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  outline: 2px dashed var(--accent);
+  outline-offset: 1px;
+  background: var(--accent-soft);
+  border-radius: 2px;
+}
+.bjpdf-edit-sel.is-leaving {
+  opacity: 0.35;
+}

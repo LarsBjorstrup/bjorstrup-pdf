@@ -95,6 +95,26 @@ export type TxResult<T extends Tx> = T extends { op: "scale" | "transform" | "se
         ? DetachResult
         : ApplyResult;
 
+/** v1.18: extracted payload of an existing image or text object for cross-page move and clipboard copy/cut/paste. */
+export type ExtractedObject =
+  | {
+      type: "image";
+      width: number;
+      height: number;
+      rgba: Uint8Array;
+      bounds: Bounds;
+      matrix: Matrix6;
+    }
+  | {
+      type: "text";
+      text: string;
+      fontSize: number;
+      fontName?: string;
+      color: [number, number, number, number];
+      bounds: Bounds;
+      matrix: Matrix6;
+    };
+
 export type StepStatus = "ok" | "failed" | "skipped";
 
 /** `m` followed by `t` (same convention as PDFium's CFX_Matrix::Concat). */

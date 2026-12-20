@@ -23,6 +23,8 @@ export interface OverlayDelegate {
   doubleClick(pageIndex: number, x: number, y: number): void;
   selection(): { id: string; page: number } | null;
   move(dx: number, dy: number): Promise<void>;
+  /** v1.18: flytter det valgte objekt til en anden side ved PDF-koordinaterne (x, y). */
+  moveToPage?(targetPageIndex: number, x: number, y: number): Promise<void>;
   scale(sx: number, sy: number, anchorX: number, anchorY: number): Promise<void>;
   editText(text: string): Promise<boolean>;
   /** v1.17: user clicked on a page while Ny tekst (T) is active. */
@@ -56,14 +58,23 @@ interface Drag {
   moving: boolean;
   free: boolean;            // Shift held
   grip: Grip | null;
+  /** v1.18: cross-page drag metadata (PDF points). */
+  grabDx: number;
+  grabDy: number;
+  objW: number;
+  objH: number;
+  crossPageAllowed: boolean;
+  targetPage: number | null;
 }
 interface PageLayer {
   view: PageViewLike;
   root: HTMLDivElement;
   hover: HTMLDivElement;
   sel: HTMLDivElement;
+  dropGhost: HTMLDivElement;
   drag: Drag | null;
   expected: { id: string; bounds: Bounds } | null;
+  movingOut: boolean;
   hoverId: string | null;
   /** Consecutive real clicks; a double-click only counts after two of them (A5). */
   clicks: number;
@@ -115,6 +126,14 @@ function handleOf(target: EventTarget | null): Handle | null {
 
 const shift = (b: Bounds, dx: number, dy: number): Bounds => [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy];
 
+const AUTO_SCROLL_EDGE_PX = 48;
+const AUTO_SCROLL_MAX_PX = 14;
+
+function clampSpan(pos: number, min: number, max: number, size: number): number {
+  if (size >= max - min) return min;
+  return Math.min(Math.max(pos, min), max - size);
+}
+
 /** Plain DOM overlay: one layer per rendered page, hover/selection frames, drag-to-move, handles and inline text editing. */
 export class EditOverlay {
   private readonly pages = new Map<number, PageLayer>();
@@ -123,6 +142,9 @@ export class EditOverlay {
   private editor: TextEditor | null = null;
   private paused = false;
   private insertMode: "select" | "addText" = "select";
+  private scrollRaf: number | null = null;
+  private scrollEl: HTMLElement | null = null;
+  private scrollSpeed = 0;
 
   constructor(getView: (pageIndex: number) => PageViewLike | null, delegate: OverlayDelegate) {
     this.getView = getView;
@@ -165,6 +187,8 @@ export class EditOverlay {
   }
 
   destroy(): void {
+    this.stopAutoScroll();
+    this.clearDropGhosts();
     const ed = this.editor;
     this.editor = null; // before removal, so its blur does not commit
     ed?.input.remove();
@@ -238,7 +262,11 @@ export class EditOverlay {
   setPaused(paused: boolean): void {
     if (this.paused === paused) return;
     this.paused = paused;
-    if (paused) this.finishEditor(false);
+    if (paused) {
+      this.finishEditor(false);
+      this.stopAutoScroll();
+      this.clearDropGhosts();
+    }
     for (const p of this.pages.values()) {
       p.drag = null;
       p.hoverId = null;
@@ -359,6 +387,7 @@ export class EditOverlay {
     root.classList.toggle("is-insert-text", this.insertMode === "addText");
     const hover = div("bjpdf-edit-hover");
     const sel = div("bjpdf-edit-sel");
+    const dropGhost = div("bjpdf-edit-drop-ghost");
     for (const h of HANDLES) {
       const el = div(`bjpdf-edit-handle bjpdf-edit-handle-${h}`);
       el.dataset.handle = h;
@@ -366,12 +395,15 @@ export class EditOverlay {
     }
     hover.hidden = true;
     sel.hidden = true;
-    root.append(hover, sel);
-    const p: PageLayer = { view, root, hover, sel, drag: null, expected: null, hoverId: null, clicks: 0 };
+    dropGhost.hidden = true;
+    root.append(hover, sel, dropGhost);
+    const p: PageLayer = { view, root, hover, sel, dropGhost, drag: null, expected: null, movingOut: false, hoverId: null, clicks: 0 };
     const cancel = (e: PointerEvent): void => {
       if (p.drag?.pointerId !== e.pointerId) return;
       p.drag = null;
       p.clicks = 0;
+      this.stopAutoScroll();
+      this.clearDropGhosts();
       this.render(i);
     };
     root.addEventListener("pointerdown", (e) => this.onDown(i, p, e));
@@ -501,7 +533,31 @@ export class EditOverlay {
         mode = "move";
       }
     }
-    p.drag = { pointerId: e.pointerId, mode, csx: e.clientX, csy: e.clientY, vsx: vx, vsy: vy, vx, vy, moving: false, free: e.shiftKey, grip };
+    const b0 = o ? this.baseBounds(p, o) : null;
+    const minX = b0 ? Math.min(b0[0], b0[2]) : 0;
+    const minY = b0 ? Math.min(b0[1], b0[3]) : 0;
+    const objW = b0 ? Math.max(8, Math.abs(b0[2] - b0[0])) : 0;
+    const objH = b0 ? Math.max(8, Math.abs(b0[3] - b0[1])) : 0;
+    const crossPageAllowed = !!o && (o.type === "image" || (o.type === "text" && !o.invisible)) && !!this.d.moveToPage;
+    p.drag = {
+      pointerId: e.pointerId,
+      mode,
+      csx: e.clientX,
+      csy: e.clientY,
+      vsx: vx,
+      vsy: vy,
+      vx,
+      vy,
+      moving: false,
+      free: e.shiftKey,
+      grip,
+      grabDx: b0 ? x - minX : 0,
+      grabDy: b0 ? y - minY : 0,
+      objW,
+      objH,
+      crossPageAllowed,
+      targetPage: null,
+    };
     p.hoverId = null;
     try {
       p.root.setPointerCapture(e.pointerId);
@@ -519,7 +575,27 @@ export class EditOverlay {
       drag.vx = vx;
       drag.vy = vy;
       drag.free = e.shiftKey;
-      if (drag.moving && (drag.mode === "move" || drag.mode === "scale")) this.render(i);
+      if (drag.moving && drag.mode === "move") {
+        if (drag.crossPageAllowed) {
+          this.updateAutoScroll(p.root, e.clientY);
+          const targetIdx = this.findPageAt(e.clientX, e.clientY);
+          if (targetIdx !== null && targetIdx !== i) {
+            const targetP = this.pages.get(targetIdx);
+            if (targetP) {
+              drag.targetPage = targetIdx;
+              const destBounds = this.dropBoundsOn(targetP, e.clientX, e.clientY, drag);
+              this.showDropGhost(targetIdx, destBounds);
+              this.render(i);
+              return;
+            }
+          }
+        }
+        drag.targetPage = null;
+        this.clearDropGhosts();
+        this.render(i);
+      } else if (drag.moving && drag.mode === "scale") {
+        this.render(i);
+      }
       return;
     }
     if (this.insertMode === "addText") {
@@ -563,10 +639,23 @@ export class EditOverlay {
       else this.render(i);
       return;
     }
+    this.stopAutoScroll();
     if (drag.mode === "move" && drag.moving) {
+      if (drag.crossPageAllowed) {
+        const targetIdx = this.findPageAt(e.clientX, e.clientY);
+        if (targetIdx !== null && targetIdx !== i) {
+          const targetP = this.pages.get(targetIdx);
+          if (targetP) {
+            this.commitMoveToPage(i, targetIdx, targetP, e.clientX, e.clientY, drag);
+            return;
+          }
+        }
+      }
+      this.clearDropGhosts();
       this.commitMove(i, p, drag);
       return;
     }
+    this.clearDropGhosts();
     this.render(i);
     if (!click) return; // A5: a drag never selects what lies under the release point
     const [x, y] = this.toPdf(p, drag.vsx, drag.vsy);
@@ -594,6 +683,113 @@ export class EditOverlay {
     void this.d.move(dx, dy).finally(() => {
       if (exp && p.expected === exp) p.expected = null;
       this.render(i);
+    });
+  }
+
+  private findPageAt(clientX: number, clientY: number): number | null {
+    for (const [idx, layer] of this.pages) {
+      const r = layer.view.div.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        return idx;
+      }
+    }
+    return null;
+  }
+
+  private dropBoundsOn(targetP: PageLayer, clientX: number, clientY: number, drag: Drag): Bounds {
+    const r = targetP.root.getBoundingClientRect();
+    const v = targetP.view.viewport;
+    const vx = ((clientX - r.left) * v.width) / (r.width || 1);
+    const vy = ((clientY - r.top) * v.height) / (r.height || 1);
+    const [tx, ty] = this.toPdf(targetP, vx, vy);
+    const [ax, ay] = this.toPdf(targetP, 0, 0);
+    const [bx, by] = this.toPdf(targetP, v.width, v.height);
+    const x0 = Math.min(ax, bx), x1 = Math.max(ax, bx), y0 = Math.min(ay, by), y1 = Math.max(ay, by);
+    const x = clampSpan(tx - drag.grabDx, x0, x1, drag.objW);
+    const y = clampSpan(ty - drag.grabDy, y0, y1, drag.objH);
+    return [x, y, x + drag.objW, y + drag.objH];
+  }
+
+  private showDropGhost(targetIdx: number, bounds: Bounds): void {
+    for (const [idx, layer] of this.pages) {
+      if (idx === targetIdx) {
+        place(layer.dropGhost, this.box(layer, bounds), layer.view.viewport);
+      } else {
+        layer.dropGhost.hidden = true;
+      }
+    }
+  }
+
+  private clearDropGhosts(): void {
+    for (const layer of this.pages.values()) {
+      layer.dropGhost.hidden = true;
+    }
+  }
+
+  private updateAutoScroll(root: HTMLElement, clientY: number): void {
+    const scroller = root.closest<HTMLElement>(".viewer-container");
+    if (!scroller) {
+      this.stopAutoScroll();
+      return;
+    }
+    const r = scroller.getBoundingClientRect();
+    let speed = 0;
+    if (clientY < r.top + AUTO_SCROLL_EDGE_PX) {
+      const ratio = Math.min(1, (r.top + AUTO_SCROLL_EDGE_PX - clientY) / AUTO_SCROLL_EDGE_PX);
+      speed = -Math.max(4, Math.round(ratio * AUTO_SCROLL_MAX_PX));
+    } else if (clientY > r.bottom - AUTO_SCROLL_EDGE_PX) {
+      const ratio = Math.min(1, (clientY - (r.bottom - AUTO_SCROLL_EDGE_PX)) / AUTO_SCROLL_EDGE_PX);
+      speed = Math.max(4, Math.round(ratio * AUTO_SCROLL_MAX_PX));
+    }
+    this.scrollSpeed = speed;
+    this.scrollEl = scroller;
+    if (speed === 0) {
+      this.stopAutoScroll();
+    } else if (this.scrollRaf === null) {
+      const tick = (): void => {
+        if (!this.scrollEl || this.scrollSpeed === 0) {
+          this.scrollRaf = null;
+          return;
+        }
+        this.scrollEl.scrollTop += this.scrollSpeed;
+        this.scrollRaf = window.requestAnimationFrame(tick);
+      };
+      this.scrollRaf = window.requestAnimationFrame(tick);
+    }
+  }
+
+  private stopAutoScroll(): void {
+    this.scrollSpeed = 0;
+    this.scrollEl = null;
+    if (this.scrollRaf !== null) {
+      window.cancelAnimationFrame(this.scrollRaf);
+      this.scrollRaf = null;
+    }
+  }
+
+  private commitMoveToPage(
+    sourceIdx: number,
+    targetIdx: number,
+    targetP: PageLayer,
+    clientX: number,
+    clientY: number,
+    drag: Drag,
+  ): void {
+    const srcP = this.pages.get(sourceIdx);
+    const destBounds = this.dropBoundsOn(targetP, clientX, clientY, drag);
+    if (srcP) srcP.movingOut = true;
+    this.showDropGhost(targetIdx, destBounds);
+    this.render(sourceIdx);
+    const fn = this.d.moveToPage;
+    if (!fn) {
+      if (srcP) srcP.movingOut = false;
+      this.clearDropGhosts();
+      return;
+    }
+    void fn(targetIdx, destBounds[0], destBounds[1]).finally(() => {
+      if (srcP) srcP.movingOut = false;
+      this.clearDropGhosts();
+      this.renderAll();
     });
   }
 
@@ -669,8 +865,10 @@ export class EditOverlay {
         selBounds = this.scaleFor(p, drag)?.bounds ?? selBounds;
       }
     }
-    place(p.sel, selBounds ? this.box(p, selBounds) : null, v);
+    const leaving = p.movingOut || (live && drag?.mode === "move" && drag.targetPage !== null && drag.targetPage !== i);
+    place(p.sel, p.movingOut ? null : selBounds ? this.box(p, selBounds) : null, v);
     p.sel.classList.toggle("is-ghost", live || !!p.expected);
+    p.sel.classList.toggle("is-leaving", leaving);
     const ed = this.editor;
     p.sel.classList.toggle("is-editing", ed?.page === i && ed.id === sel?.id);
     const hov = !drag && p.hoverId && p.hoverId !== sel?.id ? this.d.objects(i)?.find((o) => o.id === p.hoverId) : undefined;

@@ -1016,6 +1016,25 @@ export default function App({
       },
       tool: selectTool,
       addImage: triggerAddImage,
+      copy: () => {
+        const ec = editRef.current;
+        if (!pdfiumActive || !ec || !ec.state().selectedId || ec.state().editingText) return false;
+        void ec.copySelected();
+        return true;
+      },
+      cut: () => {
+        const ec = editRef.current;
+        if (!pdfiumActive || !ec || !ec.state().selectedId || ec.state().editingText) return false;
+        void ec.cutSelected();
+        return true;
+      },
+      paste: () => {
+        const ec = editRef.current;
+        if (!pdfiumActive || !ec || ec.state().editingText) return false;
+        const targetPage = Math.max(1, ctrlRef.current?.getViewState().page ?? page);
+        void ec.pasteAtPage(targetPage);
+        return true;
+      },
       night: actions.toggleNight,
       fullscreen: actions.toggleFullscreen,
       sidebar: toggleSidebar,

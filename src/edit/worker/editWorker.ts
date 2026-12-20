@@ -169,6 +169,12 @@ async function dispatch(method: string, args: unknown[]): Promise<Outcome> {
       const sessionId = str(args[0], "sessionId");
       return { result: e.apply(sessionId, tx(args[1])) };
     }
+    case "extractObject": {
+      const extracted = e.extractObject(str(args[0], "sessionId"), str(args[1], "id"));
+      return extracted.type === "image"
+        ? { result: extracted, transfer: [extracted.rgba.buffer] }
+        : { result: extracted };
+    }
     case "discardDetached":
       e.discardDetached(str(args[0], "sessionId"), strs(args[1], "tokens"));
       return { result: null };

@@ -30,6 +30,10 @@ export interface ShortcutHandlers {
   toggleEdit(): void;
   /** v1.17: Indsæt nyt billede (I) i Rediger-tilstand. */
   addImage(): void;
+  /** v1.18: Kopiér/klip/sæt ind (Ctrl+C/X/V) i Rediger-tilstand (returnerer true hvis håndteret). */
+  copy(): boolean;
+  cut(): boolean;
+  paste(): boolean;
   /** v1.15: Enter åbner inline tekstredigering for valgt tekstlinje (returnerer true hvis håndteret). */
   editText(): boolean;
   /** v1.15: Piletaster flytter valgt objekt i rette-tilstand (returnerer true hvis håndteret). */
@@ -94,6 +98,9 @@ export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean, editA
           case "0": return run(h.fitWidth);
           case "z": if (doc) { if (editing) run(e.shiftKey ? h.redo : h.undo); else deferUnlessHandled(e, e.shiftKey ? h.redo : h.undo); } return;
           case "y": if (doc) { if (editing) run(h.redo); else deferUnlessHandled(e, h.redo); } return;
+          case "c": if (!e.repeat && doc && pdfiumActive && h.copy()) e.preventDefault(); return;
+          case "x": if (!e.repeat && doc && pdfiumActive && h.cut()) e.preventDefault(); return;
+          case "v": if (!e.repeat && doc && pdfiumActive && h.paste()) e.preventDefault(); return;
         }
         return;
       }

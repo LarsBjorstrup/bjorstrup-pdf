@@ -85,7 +85,44 @@ type UndoEntry =
   /** `detachToken` holder altid den version, der ikke står på siden. */
   | { kind: "editText" | "replaceImage"; id: string; page: number; detachToken: string }
   /** v1.17: `detachToken` holder det indsatte objekt efter Fortryd (klar til Gentag); null mens det står på siden. */
-  | { kind: "add"; id: string; page: number; detachToken: string | null };
+  | { kind: "add"; id: string; page: number; detachToken: string | null }
+  /**
+   * v1.18: atomisk flytning af objekt mellem to sider.
+   * I undoStack holder `detachToken` det oprindelige objekt på `fromPage`; i redoStack holder det objektet på `toPage`.
+   */
+  | { kind: "moveToPage"; fromId: string; fromPage: number; toId: string; toPage: number; detachToken: string };
+
+type ClipboardItem =
+  | {
+      kind: "image";
+      width: number;
+      height: number;
+      rgba: Uint8Array;
+      drawWidth: number;
+      drawHeight: number;
+      sourcePage: number;
+      sourceBounds: Bounds;
+    }
+  | {
+      kind: "text";
+      text: string;
+      fontSize: number;
+      color: [number, number, number, number];
+      baselineOffset: number;
+      sourcePage: number;
+      sourceBounds: Bounds;
+    };
+
+function clampCoord(pos: number, min: number, max: number, size: number): number {
+  if (size >= max - min) return min;
+  return Math.min(Math.max(pos, min), max - size);
+}
+
+function baselineOffsetOf(matrixY: number, bottomY: number, fontSize: number): number {
+  const diff = matrixY - bottomY;
+  if (Number.isFinite(diff) && diff >= 0 && diff <= fontSize * 0.6) return diff;
+  return Math.max(0, fontSize * 0.2);
+}
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -137,6 +174,10 @@ export class EditController {
   private selPage = -1;
   private newTextFontSize = 16;
   private newTextColorHex = "#1F1D1A";
+  private clipboard: ClipboardItem | null = null;
+  private pendingClip: Promise<void> | null = null;
+  private pasteCount = 0;
+  private lastPastePage = -1;
   private selToken = 0;
   private readonly cache = new Map<number, ObjInfo[]>();
   private readonly loading = new Map<number, Promise<ObjInfo[]>>();
@@ -624,6 +665,298 @@ export class EditController {
     return createdId;
   }
 
+  /**
+   * v1.18: flytter det valgte objekt (billede eller tekst) atomisk fra nuværende side til `targetPage1` (1-baseret)
+   * ved PDF-koordinaterne `(targetX, targetY)`, med ét samlet fortryd-/gendan-trin.
+   */
+  async moveSelectedToPage(targetPage1: number, targetX: number, targetY: number): Promise<string | null> {
+    if (!this.st.active || !this.sid || this.st.paused) return null;
+    const fromId = this.st.selectedId;
+    const fromPage = this.selPage;
+    if (!fromId || fromPage < 0) return null;
+    const toPage = targetPage1 - 1;
+    if (toPage < 0 || toPage >= this.host.pageCount()) return null;
+    if (toPage === fromPage) {
+      const o = this.selectedObj();
+      if (!o) return null;
+      const b = norm(o.bounds);
+      await this.moveSelected(targetX - b[0], targetY - b[1]);
+      return fromId;
+    }
+    await Promise.all([this.listObjects(fromPage + 1), this.listObjects(targetPage1)]);
+    let movedId: string | null = null;
+    await this.edit(async (c, sid) => {
+      if (this.st.paused || this.st.selectedId !== fromId || this.selPage !== fromPage) return null;
+      let extracted;
+      try {
+        extracted = await c.extractObject(sid, fromId);
+      } catch (e) {
+        if (e instanceof EditWorkerError) {
+          this.host.toast(e.message, "info");
+          return null;
+        }
+        throw e;
+      }
+      if (this.sid !== sid) return null;
+      const toBox = this.pageBox(toPage) ?? [0, 0, 595, 842];
+      const srcBounds = norm(extracted.bounds);
+      let addRes;
+      if (extracted.type === "image") {
+        const drawWidth = Math.max(8, srcBounds[2] - srcBounds[0]);
+        const drawHeight = Math.max(8, srcBounds[3] - srcBounds[1]);
+        const x = clampCoord(targetX, toBox[0], toBox[2], drawWidth);
+        const y = clampCoord(targetY, toBox[1], toBox[3], drawHeight);
+        addRes = await c.apply(
+          sid,
+          { op: "addImage", page: toPage, width: extracted.width, height: extracted.height, rgba: extracted.rgba, x, y, drawWidth, drawHeight },
+          true,
+        );
+      } else {
+        const w = Math.max(8, srcBounds[2] - srcBounds[0]);
+        const h = Math.max(8, srcBounds[3] - srcBounds[1]);
+        const x = clampCoord(targetX, toBox[0], toBox[2], w);
+        const y = clampCoord(targetY, toBox[1], toBox[3], h);
+        const baseOff = baselineOffsetOf(extracted.matrix[5], srcBounds[1], extracted.fontSize);
+        addRes = await c.apply(sid, {
+          op: "addText",
+          page: toPage,
+          x,
+          y: y + baseOff,
+          text: extracted.text,
+          fontSize: extracted.fontSize,
+          color: extracted.color,
+        });
+      }
+      if (this.sid !== sid) return null;
+      const created = addRes.changed[0];
+      if (!created) return null;
+      let rem;
+      try {
+        rem = await c.apply(sid, { op: "remove", id: fromId });
+      } catch (e) {
+        // Rul indsættelsen på målsiden tilbage, så objektet ikke dubleres ved fejl.
+        await c
+          .apply(sid, { op: "remove", id: created.id })
+          .then((r) => c.discardDetached(sid, [r.detachToken]))
+          .catch(() => undefined);
+        throw e;
+      }
+      if (this.sid !== sid) return null;
+      this.dropFromCache(fromPage, rem.removedId);
+      this.merge(rem.changed);
+      this.merge(addRes.changed);
+      movedId = created.id;
+      this.setSel(created.id, toPage, describe(created));
+      return { kind: "moveToPage", fromId, fromPage, toId: created.id, toPage, detachToken: rem.detachToken };
+    });
+    return movedId;
+  }
+
+  hasClipboard(): boolean {
+    return this.clipboard !== null;
+  }
+
+  /** v1.18: kopierer det valgte billede- eller tekstobjekt til redigeringens udklipsholder (Ctrl+C). */
+  async copySelected(): Promise<boolean> {
+    if (!this.st.active || !this.sid || this.st.paused || this.st.editingText) return false;
+    const id = this.st.selectedId;
+    const page = this.selPage;
+    if (!id || page < 0) return false;
+    let ok = false;
+    const task = this.enqueue(async () => {
+      const sid = this.sid;
+      const c = this.client;
+      if (!sid || !c || this.st.paused || this.st.selectedId !== id || this.selPage !== page) return;
+      let extracted;
+      try {
+        extracted = await c.extractObject(sid, id);
+      } catch (e) {
+        if (e instanceof EditWorkerError) {
+          this.host.toast(e.message, "info");
+          return;
+        }
+        throw e;
+      }
+      if (this.sid !== sid) return;
+      this.storeClipboard(extracted, page);
+      ok = true;
+      this.host.toast("Kopieret", "info");
+    });
+    this.pendingClip = task;
+    try {
+      await task;
+    } finally {
+      if (this.pendingClip === task) this.pendingClip = null;
+    }
+    return ok;
+  }
+
+  /** v1.18: klipper det valgte objekt (kopierer + sletter som ét fortrydeligt trin, Ctrl+X). */
+  async cutSelected(): Promise<boolean> {
+    if (!this.st.active || !this.sid || this.st.paused || this.st.editingText) return false;
+    const id = this.st.selectedId;
+    const page = this.selPage;
+    if (!id || page < 0) return false;
+    let releaseClip!: () => void;
+    const clipGate = new Promise<void>((r) => {
+      releaseClip = r;
+    });
+    this.pendingClip = clipGate;
+    try {
+      const ok = await this.edit(async (c, sid) => {
+      if (this.st.paused || this.st.selectedId !== id || this.selPage !== page) return null;
+      let extracted;
+      try {
+        extracted = await c.extractObject(sid, id);
+      } catch (e) {
+        if (e instanceof EditWorkerError) {
+          this.host.toast(e.message, "info");
+          return null;
+        }
+        throw e;
+      }
+      if (this.sid !== sid) return null;
+      const res = await c.apply(sid, { op: "remove", id });
+      if (this.sid !== sid) return null;
+      this.storeClipboard(extracted, page);
+      this.dropFromCache(res.page, res.removedId);
+      this.merge(res.changed);
+      if (this.st.selectedId === id) this.clearSel(EDIT_STATUS);
+      this.host.toast("Klippet", "info");
+      return { kind: "delete", id, page: res.page, detachToken: res.detachToken };
+      });
+      return ok;
+    } finally {
+      releaseClip();
+      if (this.pendingClip === clipGate) this.pendingClip = null;
+    }
+  }
+
+  /**
+   * v1.18: indsætter fra redigeringens udklipsholder (eller system-udklipsholder som fallback) på `targetPage1` (1-baseret).
+   */
+  async pasteAtPage(targetPage1: number): Promise<string | null> {
+    // H2: vent på igangværende Ctrl+C / Ctrl+X, så hurtig Ctrl+C -> Ctrl+V altid ser den friske udklipsholder.
+    if (this.pendingClip) await this.pendingClip;
+    if (!this.st.active || !this.sid || this.st.paused || this.st.editingText) return null;
+    const toPage = Math.max(0, Math.min(this.host.pageCount() - 1, targetPage1 - 1));
+    const page1 = toPage + 1;
+    const item = this.clipboard;
+    if (!item) {
+      return this.pasteFromSystemClipboard(page1);
+    }
+    const box = this.pageBox(toPage) ?? [0, 0, 595, 842];
+    const src = item.sourceBounds;
+    const w = item.kind === "image" ? item.drawWidth : Math.max(16, src[2] - src[0]);
+    const h = item.kind === "image" ? item.drawHeight : Math.max(12, src[3] - src[1]);
+    let x: number;
+    let y: number;
+    if (toPage === item.sourcePage) {
+      this.pasteCount = this.lastPastePage === toPage ? this.pasteCount + 1 : 1;
+      this.lastPastePage = toPage;
+      const step = 16 * this.pasteCount;
+      x = clampCoord(src[0] + step, box[0], box[2], w);
+      y = clampCoord(src[1] - step, box[1], box[3], h);
+    } else {
+      const sameTargetAgain = this.lastPastePage === toPage;
+      this.pasteCount = sameTargetAgain ? this.pasteCount + 1 : 0;
+      this.lastPastePage = toPage;
+      const step = 16 * this.pasteCount;
+      const fitsSource = src[0] >= box[0] && src[0] + w <= box[2] && src[1] >= box[1] && src[1] + h <= box[3];
+      const baseX = fitsSource ? src[0] : box[0] + Math.max(0, (box[2] - box[0] - w) / 2);
+      const baseY = fitsSource ? src[1] : box[1] + Math.max(0, (box[3] - box[1] - h) / 2);
+      x = clampCoord(baseX + step, box[0], box[2], w);
+      y = clampCoord(baseY - step, box[1], box[3], h);
+    }
+    if (item.kind === "image") {
+      // Kopiér bufferen: addImage overfører ArrayBuffer-ejerskab til workeren, så udklipsholderen skal beholde sin egen kopi.
+      return this.addImage(page1, item.width, item.height, item.rgba.slice(), {
+        x,
+        y,
+        drawWidth: item.drawWidth,
+        drawHeight: item.drawHeight,
+      });
+    }
+    return this.addText(page1, x, y + item.baselineOffset, item.text, item.fontSize, item.color);
+  }
+
+  private storeClipboard(extracted: import("./protocol").ExtractedObject, sourcePage: number): void {
+    const b = norm(extracted.bounds);
+    this.pasteCount = 0;
+    this.lastPastePage = -1;
+    if (extracted.type === "image") {
+      this.clipboard = {
+        kind: "image",
+        width: extracted.width,
+        height: extracted.height,
+        rgba: extracted.rgba,
+        drawWidth: Math.max(8, b[2] - b[0]),
+        drawHeight: Math.max(8, b[3] - b[1]),
+        sourcePage,
+        sourceBounds: b,
+      };
+    } else {
+      this.clipboard = {
+        kind: "text",
+        text: extracted.text,
+        fontSize: extracted.fontSize,
+        color: extracted.color,
+        baselineOffset: baselineOffsetOf(extracted.matrix[5], b[1], extracted.fontSize),
+        sourcePage,
+        sourceBounds: b,
+      };
+      // Best-effort kopi til systemets udklipsholder for tekst (må aldrig blokere eller smide fejl).
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(extracted.text).catch(() => undefined);
+      }
+    }
+  }
+
+  private async pasteFromSystemClipboard(page1: number): Promise<string | null> {
+    if (typeof navigator === "undefined" || !navigator.clipboard) return null;
+    try {
+      if (navigator.clipboard.read) {
+        const items = await navigator.clipboard.read();
+        for (const ci of items) {
+          const imgType = ci.types.find((t) => t === "image/png" || t === "image/jpeg" || t === "image/webp");
+          if (imgType && typeof createImageBitmap === "function") {
+            const blob = await ci.getType(imgType);
+            const bmp = await createImageBitmap(blob);
+            try {
+              const canvas = document.createElement("canvas");
+              canvas.width = bmp.width;
+              canvas.height = bmp.height;
+              const ctx = canvas.getContext("2d");
+              if (ctx) {
+                ctx.drawImage(bmp, 0, 0);
+                const data = ctx.getImageData(0, 0, bmp.width, bmp.height);
+                return await this.addImage(page1, bmp.width, bmp.height, new Uint8Array(data.data.buffer));
+              }
+            } finally {
+              bmp.close();
+            }
+          }
+        }
+      }
+    } catch {
+      // System-udklipsholder kan kræve fokus/tilladelse eller være tom.
+    }
+    try {
+      if (navigator.clipboard.readText) {
+        const text = (await navigator.clipboard.readText()).trim();
+        if (text.length > 0) {
+          const box = this.pageBox(page1 - 1) ?? [0, 0, 595, 842];
+          const x = box[0] + Math.min(72, (box[2] - box[0]) * 0.12);
+          const y = box[1] + (box[3] - box[1]) * 0.5;
+          return await this.addText(page1, x, y, text);
+        }
+      }
+    } catch {
+      // Ignorér ved manglende udklipsholder-adgang.
+    }
+    return null;
+  }
+
   private wantPaused = false;
   private pauseRecon: Promise<void> | null = null;
 
@@ -779,6 +1112,9 @@ export class EditController {
     this.sid = null;
     this.cache.clear();
     this.annots.clear();
+    this.clipboard = null;
+    this.pasteCount = 0;
+    this.lastPastePage = -1;
     this.resetHistory();
     if (wasActive) {
       void this.host.setAnnotationEditing(true).catch(() => undefined);
@@ -819,6 +1155,7 @@ export class EditController {
       },
       selection: () => (this.st.selectedId ? { id: this.st.selectedId, page: this.selPage } : null),
       move: (dx, dy) => this.moveSelected(dx, dy),
+      moveToPage: (targetPageIndex, x, y) => this.moveSelectedToPage(targetPageIndex + 1, x, y).then(() => undefined),
       scale: (sx, sy, anchorX, anchorY) => this.scaleSelected(sx, sy, anchorX, anchorY).then(() => undefined),
       editText: (text) => this.editTextSelected(text),
       placeText: (pageIndex, x, y) => {
@@ -969,6 +1306,33 @@ export class EditController {
           this.merge(res.changed);
           if (this.st.selectedId === s.id) this.clearSel(EDIT_STATUS);
         }
+        return;
+      }
+      case "moveToPage": {
+        const removeId = undo ? s.toId : s.fromId;
+        const removePage = undo ? s.toPage : s.fromPage;
+        const restoreId = undo ? s.fromId : s.toId;
+        const restorePage = undo ? s.fromPage : s.toPage;
+        const rem = await c.apply(sid, { op: "remove", id: removeId });
+        try {
+          await c.apply(sid, { op: "restore", detachToken: s.detachToken });
+        } catch (e) {
+          await c.apply(sid, { op: "restore", detachToken: rem.detachToken }).catch(() => undefined);
+          throw e;
+        }
+        s.detachToken = rem.detachToken;
+        if (this.sid !== sid) return;
+        this.dropFromCache(removePage, rem.removedId);
+        this.merge(rem.changed);
+        try {
+          const list = await c.listPage(sid, restorePage);
+          if (this.sid !== sid) return;
+          this.cache.set(restorePage, list);
+        } catch (e) {
+          this.cache.delete(restorePage);
+          this.fail(e, false);
+        }
+        this.reselect(restoreId, restorePage);
         return;
       }
       case "add": {

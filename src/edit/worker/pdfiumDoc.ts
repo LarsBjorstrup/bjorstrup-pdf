@@ -6,6 +6,7 @@ import {
   type Bounds,
   type DetachResult,
   type EditTextResult,
+  type ExtractedObject,
   type Matrix6,
   type MatrixResult,
   type ObjInfo,
@@ -70,6 +71,14 @@ export interface PdfiumModule {
   FPDFBitmap_CreateEx(width: number, height: number, format: number, firstScan: number, stride: number): number;
   FPDFBitmap_Destroy(bitmap: number): void;
   FPDFImageObj_SetBitmap(pages: number, count: number, imageObj: number, bitmap: number): number | boolean;
+  FPDFImageObj_GetBitmap(imageObj: number): number;
+  FPDFImageObj_GetRenderedBitmap(doc: number, page: number, imageObj: number): number;
+  FPDFPageObj_HasTransparency?(obj: number): number | boolean;
+  FPDFBitmap_GetWidth(bitmap: number): number;
+  FPDFBitmap_GetHeight(bitmap: number): number;
+  FPDFBitmap_GetStride(bitmap: number): number;
+  FPDFBitmap_GetFormat(bitmap: number): number;
+  FPDFBitmap_GetBuffer(bitmap: number): number;
   FPDFPage_GenerateContent(page: number): number;
   PDFiumExt_OpenFileWriter(): number;
   FPDF_SaveAsCopy(doc: number, writer: number, flags: number): number;
@@ -680,7 +689,146 @@ export class PdfiumEngine {
     return { changed: [this.describeOne({ page, pg, ids }, img, z)], page, z };
   }
 
-    /** Destroys detached objects the history can no longer reach. Unknown tokens are ignored. */
+    /**
+   * v1.18: extracts full pixel data (RGBA) from an image object or text/font/color metadata from a text object,
+   * so it can be cloned onto the same or another page (cross-page drag-and-drop and Ctrl+C/X/V).
+   */
+  extractObject(sessionId: string, id: string): ExtractedObject {
+    const m = this.m;
+    const s = this.session(sessionId);
+    const r = this.resolve(s, id);
+    const type = objType(m.FPDFPageObj_GetType(r.h));
+    const bounds = this.bounds(r.h);
+    if (!bounds) throw new EditWorkerError("wrong_type", `Object ${id} has no readable bounds.`);
+    const matrix: Matrix6 = this.readMatrix(r.h) ?? [1, 0, 0, 1, bounds[0], bounds[1]];
+
+    if (type === "image") {
+      // M1 & M2: Brug GetBitmap for fuld originalopløsning; brug GetRenderedBitmap ved transparens/maske eller hvis rå bitmap er for stor/ukendt.
+      const readBmp = (bmp: number): { width: number; height: number; rgba: Uint8Array } | null => {
+        const width = m.FPDFBitmap_GetWidth(bmp);
+        const height = m.FPDFBitmap_GetHeight(bmp);
+        const stride = m.FPDFBitmap_GetStride(bmp);
+        const fmt = m.FPDFBitmap_GetFormat(bmp);
+        const bufPtr = m.FPDFBitmap_GetBuffer(bmp);
+        if (width <= 0 || height <= 0 || width > 4096 || height > 4096 || stride <= 0 || !bufPtr || fmt < 1 || fmt > 5) {
+          return null;
+        }
+        const heap = this.heap();
+        const rgba = new Uint8Array(width * height * 4);
+        for (let y = 0; y < height; y++) {
+          const srcRow = bufPtr + y * stride;
+          const dstRow = y * width * 4;
+          if (fmt === 4) {
+            for (let x = 0; x < width; x++) {
+              const sp = srcRow + x * 4;
+              const dp = dstRow + x * 4;
+              rgba[dp] = heap[sp + 2]!;
+              rgba[dp + 1] = heap[sp + 1]!;
+              rgba[dp + 2] = heap[sp]!;
+              rgba[dp + 3] = heap[sp + 3]!;
+            }
+          } else if (fmt === 5) {
+            // FPDFBitmap_BGRA_Premul -> un-premultiply til lige RGBA
+            for (let x = 0; x < width; x++) {
+              const sp = srcRow + x * 4;
+              const dp = dstRow + x * 4;
+              const a = heap[sp + 3]!;
+              if (a > 0 && a < 255) {
+                rgba[dp] = Math.min(255, Math.round((heap[sp + 2]! * 255) / a));
+                rgba[dp + 1] = Math.min(255, Math.round((heap[sp + 1]! * 255) / a));
+                rgba[dp + 2] = Math.min(255, Math.round((heap[sp]! * 255) / a));
+              } else {
+                rgba[dp] = heap[sp + 2]!;
+                rgba[dp + 1] = heap[sp + 1]!;
+                rgba[dp + 2] = heap[sp]!;
+              }
+              rgba[dp + 3] = a;
+            }
+          } else if (fmt === 3) {
+            for (let x = 0; x < width; x++) {
+              const sp = srcRow + x * 4;
+              const dp = dstRow + x * 4;
+              rgba[dp] = heap[sp + 2]!;
+              rgba[dp + 1] = heap[sp + 1]!;
+              rgba[dp + 2] = heap[sp]!;
+              rgba[dp + 3] = 255;
+            }
+          } else if (fmt === 2) {
+            for (let x = 0; x < width; x++) {
+              const sp = srcRow + x * 3;
+              const dp = dstRow + x * 4;
+              rgba[dp] = heap[sp + 2]!;
+              rgba[dp + 1] = heap[sp + 1]!;
+              rgba[dp + 2] = heap[sp]!;
+              rgba[dp + 3] = 255;
+            }
+          } else {
+            // fmt === 1 (FPDFBitmap_Gray)
+            for (let x = 0; x < width; x++) {
+              const g = heap[srcRow + x]!;
+              const dp = dstRow + x * 4;
+              rgba[dp] = g;
+              rgba[dp + 1] = g;
+              rgba[dp + 2] = g;
+              rgba[dp + 3] = 255;
+            }
+          }
+        }
+        return { width, height, rgba };
+      };
+
+      const hasAlpha = !!m.FPDFPageObj_HasTransparency?.(r.h);
+      const tryFirst = (): number => (hasAlpha ? m.FPDFImageObj_GetRenderedBitmap(s.doc, r.pg, r.h) : m.FPDFImageObj_GetBitmap(r.h));
+      const trySecond = (): number => (hasAlpha ? m.FPDFImageObj_GetBitmap(r.h) : m.FPDFImageObj_GetRenderedBitmap(s.doc, r.pg, r.h));
+
+      let decoded: { width: number; height: number; rgba: Uint8Array } | null = null;
+      const bmp1 = tryFirst();
+      if (bmp1) {
+        try {
+          decoded = readBmp(bmp1);
+        } finally {
+          m.FPDFBitmap_Destroy(bmp1);
+        }
+      }
+      if (!decoded) {
+        const bmp2 = trySecond();
+        if (bmp2) {
+          try {
+            decoded = readBmp(bmp2);
+          } finally {
+            m.FPDFBitmap_Destroy(bmp2);
+          }
+        }
+      }
+      if (!decoded) {
+        throw new EditWorkerError("invalid_image", "Unsupported image dimensions or format.");
+      }
+      return { type: "image", width: decoded.width, height: decoded.height, rgba: decoded.rgba, bounds, matrix };
+    }
+
+    if (type === "text") {
+      const rm = m.FPDFTextObj_GetTextRenderMode(r.h);
+      if (rm === TEXT_RENDER_INVISIBLE || rm === 7) {
+        throw new EditWorkerError("invisible", "Invisible text cannot be copied or moved across pages.");
+      }
+      const text = this.withTextPage(r.pg, (tp) => this.textOf(r.h, tp)) ?? "";
+      if (text.length === 0) {
+        throw new EditWorkerError("invalid_text", "Empty text object cannot be copied.");
+      }
+      const rawSize = this.readFloat((p) => m.FPDFTextObj_GetFontSize(r.h, p)) ?? 14;
+      const scaleY = Math.hypot(matrix[2], matrix[3]);
+      const scaleX = Math.hypot(matrix[0], matrix[1]);
+      const scale = scaleY > 0.01 ? scaleY : scaleX > 0.01 ? scaleX : 1;
+      const fontSize = Math.min(400, Math.max(4, rawSize * scale));
+      const color = this.readColor((cr, cg, cb, ca) => m.FPDFPageObj_GetFillColor(r.h, cr, cg, cb, ca)) ?? [31, 29, 26, 255];
+      const fontName = this.fontName(r.h);
+      return { type: "text", text, fontSize, fontName, color, bounds, matrix };
+    }
+
+    throw new EditWorkerError("wrong_type", `Objects of type "${type}" cannot be copied or moved across pages.`);
+  }
+
+  /** Destroys detached objects the history can no longer reach. Unknown tokens are ignored. */
   discardDetached(sessionId: string, tokens: readonly string[]): void {
     const s = this.session(sessionId);
     for (const token of tokens) {
