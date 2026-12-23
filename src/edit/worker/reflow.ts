@@ -2,7 +2,8 @@
 // PDF-koordinater: punkter, origo nederst til venstre, y opad.
 
 export type Box = [left: number, bottom: number, right: number, top: number];
-export interface Glyph { c: string; x: number; l: number; r: number }
+/** x = tegnets origo, l/r = blækkassen, a = hvor næste tegn begynder ifølge skriftens tegnbredde. */
+export interface Glyph { c: string; x: number; l: number; r: number; a?: number }
 export interface FlowObject {
   key: number;
   kind: "text" | "path" | "image" | "other";
@@ -74,6 +75,12 @@ export interface Plan {
 const BULLET = /^\s*([•‣◦▪●·*]|[-–—](?=\s)|\d{1,3}[.)](?=\s)|[a-zæøåA-ZÆØÅ][)](?=\s))/u;
 
 const overlapX = (a: Box, b: Box): number => Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+/** Mindste afstand (andel af skriftstørrelsen) mellem et tegns bredde og næste tegn, der tæller som mellemrum. */
+const WORD_GAP = 0.15;
+/** Forkortelser, hvor punktummet ikke slutter sætningen («pr.» / «1. januar»). */
+const OPEN_ABBREVIATION = /(^|[\s(])(pr|d|ca|nr|kl|jf|bl\.a|f\.eks|fx|inkl|ekskl)\.$/i;
+/** «1. januar» er en dato, ikke et punkttegn – også når justeringen har sat «1.» i sit eget objekt. */
+const MONTH = /^\s*(januar|februar|marts|april|maj|juni|juli|august|september|oktober|november|december)(?![\p{L}])/u;
 const MARKER_ONLY = /^\s*([•‣◦▪●·*\-–—]|\d{1,3}[.)]|[a-zæøåA-ZÆØÅ][)])\s*$/u;
 
 /** Vandret overlap – også for meget smalle glyffer (l, i, mellemrum uden bredde). */
@@ -121,7 +128,8 @@ function makeLine(ps: Piece[]): Line {
   const glyphs = ps.flatMap((p) => p.glyphs.map((g) => ({ g, style: p.style, size: p.size }))).sort((a, b) => a.g.x - b.g.x);
   let text = "";
   const styles: number[] = [];
-  let prevR: number | null = null;
+  // Mellemrum udledes af tegnbredden, ikke af blækket: «1» i Helvetica har meget luft omkring sig.
+  let prevEnd: number | null = null;
   let prevStyle = glyphs[0]?.style ?? 0;
   const push = (s: string, style: number): void => {
     text += s;
@@ -131,12 +139,12 @@ function makeLine(ps: Piece[]): Line {
     const space = g.c.trim() === "";
     if (space) {
       if (text && !text.endsWith(" ")) push(" ", prevStyle);
-      prevR = null;
+      prevEnd = null;
       continue;
     }
-    if (prevR !== null && g.l - prevR > 0.17 * size && !text.endsWith(" ")) push(" ", prevStyle);
+    if (prevEnd !== null && g.x - prevEnd > WORD_GAP * size && !text.endsWith(" ")) push(" ", prevStyle);
     push(g.c, style);
-    prevR = g.r;
+    prevEnd = g.a ?? g.r;
     prevStyle = style;
   }
   while (text.endsWith(" ")) {
@@ -215,7 +223,8 @@ export function buildLines(page: FlowPage): Line[] {
     for (let n = 0; n < parts.length - 1; n++) {
       marker += parts[n]!.glyphs.map((g) => g.c).join("");
       const next = parts[n + 1]!;
-      if (MARKER_ONLY.test(marker) && next.x - parts[n]!.end > 0.25 * l.size) {
+      const date = /^\s*\d{1,2}\.\s*$/.test(marker) && MONTH.test(parts.slice(n + 1).flatMap((p) => p.glyphs.map((g) => g.c)).join(""));
+      if (!date && MARKER_ONLY.test(marker) && next.x - parts[n]!.end > 0.25 * l.size) {
         cut = n + 1;
         break;
       }
@@ -256,7 +265,7 @@ function continues(upper: Line, lower: Line, members: Line[], lines: Line[]): bo
     // «24. december» og «– og så» midt i en sætning er ikke en punktopstilling.
     const inSentence =
       /^\s*(\d{1,3}\.|[-–—])\s+\p{Ll}/u.test(lower.text) &&
-      !/[.!?:;]$/.test(upper.text) &&
+      (!/[.!?:;]$/.test(upper.text) || OPEN_ABBREVIATION.test(upper.text)) &&
       Math.abs(upper.left - lower.left) <= 0.6 * size &&
       !BULLET.test((members[0] ?? upper).text);
     // Følger der endnu en punktlinje, er det en liste (fx efter en indledning uden kolon).
@@ -452,11 +461,9 @@ function wrap(text: string, styles: number[], from: number, widthOf: (row: numbe
 
 const EMPTY = (): Plan => ({ ok: true, remove: [], add: [], move: [], lines: [], lineDelta: 0 });
 
-export function planEdit(page: FlowPage, block: Block, newText: string, measure: Measure): Plan {
+/** Stil pr. tegn i den nye tekst: uændret begyndelse/slutning beholder deres; indsat tekst arver stilen foran. */
+export function restyle(block: Block, newText: string): { styles: number[]; pre: number; suf: number } {
   const old = block.text;
-  if (newText === old) return { ...EMPTY(), lines: block.lines.map((l) => l.text) };
-
-  // Stil: uændret begyndelse/slutning beholder deres; indsat tekst arver stilen foran.
   let pre = 0;
   while (pre < old.length && pre < newText.length && old[pre] === newText[pre]) pre++;
   let suf = 0;
@@ -468,6 +475,14 @@ export function planEdit(page: FlowPage, block: Block, newText: string, measure:
     ...new Array<number>(newText.length - pre - suf).fill(inherit),
     ...block.styles.slice(old.length - suf),
   ];
+  return { styles, pre, suf };
+}
+
+/** `full`: hele afsnittet skrives om (ensartet skrift), også de linjer, hvis tekst er uændret. */
+export function planEdit(page: FlowPage, block: Block, newText: string, measure: Measure, full = false): Plan {
+  const old = block.text;
+  if (newText === old) return { ...EMPTY(), lines: block.lines.map((l) => l.text) };
+  const { styles, pre, suf } = restyle(block, newText);
 
   // Hvor begynder hver oprindelig linje i den gamle tekst?
   const starts: number[] = [];
@@ -480,7 +495,7 @@ export function planEdit(page: FlowPage, block: Block, newText: string, measure:
     at = i + Math.max(1, l.text.length - 1);
   }
   let k = 0;
-  while (k + 1 < starts.length && starts[k + 1]! <= pre) k++;
+  while (!full && k + 1 < starts.length && starts[k + 1]! <= pre) k++;
   // Et ord kan være blevet kort nok til at rykke en linje op.
   if (k > 0 && !block.hard[k - 1]) {
     const firstWord = newText.slice(starts[k]!).split(/[ \n]/)[0]!;
@@ -497,7 +512,7 @@ export function planEdit(page: FlowPage, block: Block, newText: string, measure:
   const shift = newText.length - old.length;
   let tail = block.lines.length;
   let used = wrapped.length;
-  for (let w = 1; w < wrapped.length && tail === block.lines.length; w++) {
+  for (let w = 1; !full && w < wrapped.length && tail === block.lines.length; w++) {
     const s = wrapped[w]!.start;
     const oi = s - shift;
     const j = starts.indexOf(oi);
@@ -585,7 +600,16 @@ function push(page: FlowPage, block: Block, plan: Plan, delta: number, newCount:
 
   const content = others.filter((o) => !fixed.has(o.key));
   const lowest = Math.min(bl[1], ...content.map((o) => o.box[1]));
-  const limit = Math.max(footTop > 0 ? footTop + 2 : 0, Math.min(36, lowest));
+  // Bundmargen som sidens topmargen (36–72 pt). Står der allerede indhold længere nede, gælder dets underkant.
+  // Et løbende sidehoved (øverst og adskilt fra resten) tæller ikke som topmargen.
+  const texts = page.objects.filter((o) => o.kind === "text" && !o.invisible && o.box[3] > o.box[1]).map((o) => o.box).sort((a, b) => b[3] - a[3]);
+  const head = texts.filter((b) => b[1] >= page.height - 0.065 * page.height);
+  const headLow = Math.min(...head.map((b) => b[1]));
+  const body = texts.filter((b) => b[3] <= headLow);
+  const apart = head.length > 0 && body.length > 0 && headLow - body[0]![3] > 2 * (head[0]![3] - head[0]![1]);
+  const top = (apart ? body[0] : texts[0])?.[3] ?? 0;
+  const margin = Math.max(36, Math.min(72, page.height - top));
+  const limit = Math.max(footTop > 0 ? footTop + 2 : 0, Math.min(margin, lowest));
 
   // Celle/ramme: kanterne flyttes aldrig. Er afsnittet i et felt, skubbes kun indholdet i det inderste felt, inden for feltet.
   const boxed = frames.filter((f) => f.box[2] - f.box[0] < 0.95 * page.width || f.box[3] - f.box[1] < 0.95 * page.height);

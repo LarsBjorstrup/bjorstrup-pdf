@@ -42,8 +42,12 @@ export function createEditHost(viewer: ViewerController, opts: EditHostOptions):
     getAnnotationRects: (pageIndex: number): Promise<Bounds[]> => viewer.getAnnotationRects(pageIndex),
     onPageRendered: (cb: (pageIndex: number) => void) => viewer.onPageRendered(cb),
     markContentDirty: () => {
-      viewer.markContentDirty();
+      const revert = viewer.markContentDirty();
       opts.onDirty();
+      return () => {
+        revert();
+        opts.onDirty();
+      };
     },
     toast: (message: string, kind?: "info" | "error") => opts.toast(message, kind),
     setStatus: (message: string | null) => opts.setStatus(message),

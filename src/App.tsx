@@ -470,7 +470,7 @@ export default function App({
 
   /** Runs `run` now, or after the unsaved-changes dialog was resolved. */
   const guard = useStableCallback((run: () => void) => {
-    if (ctrlRef.current?.isDirty()) setPending((p) => p ?? { kind: "action", run });
+    if (ctrlRef.current?.isDirty() || editRef.current?.hasPendingText()) setPending((p) => p ?? { kind: "action", run });
     else run();
   });
 
@@ -547,7 +547,7 @@ export default function App({
       platform.onCloseRequested(({ id, reason }) => {
         let dirty = true; // fejler beregningen, spørges brugeren hellere end at tabe data (Opus-fund 4)
         try {
-          dirty = ctrlRef.current?.hasUnsavedChanges() ?? false;
+          dirty = (ctrlRef.current?.hasUnsavedChanges() ?? false) || (editRef.current?.hasPendingText() ?? false);
         } catch {
           dirty = true;
         }
@@ -756,6 +756,13 @@ export default function App({
       const ok = await save();
       setPendingBusy(false);
       if (!ok) return; // keep the dialog: the user can retry, discard or cancel
+      // v1.20: en afvist rettelse er ikke med i filen: bliv i dokumentet, så teksten ikke går tabt.
+      if (editRef.current?.hasPendingText()) {
+        setPending(null);
+        if (p.kind !== "action") platform.cancelClose(p.id);
+        notify("Filen er gemt, men teksten i redigeringsfeltet kunne ikke være der og er ikke med. Ret den, eller tryk Esc.", "error");
+        return;
+      }
     }
     setPending(null);
     if (p.kind === "action") {

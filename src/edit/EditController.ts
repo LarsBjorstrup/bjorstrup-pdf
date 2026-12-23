@@ -33,7 +33,8 @@ export interface EditHost {
   hasPendingAnnotations?(): boolean;
   getAnnotationRects(pageIndex: number): Promise<Bounds[]>;
   onPageRendered(cb: (pageIndex: number) => void): () => void;
-  markContentDirty(): void;
+  /** Må returnere en funktion, der fortryder markeringen (bruges, når en rettelse afvises). */
+  markContentDirty(): void | (() => void);
   toast(message: string, kind?: "info" | "error"): void;
   setStatus(message: string | null): void;
 }
@@ -559,6 +560,7 @@ export class EditController {
         if (this.st.selectedId === id || !this.st.selectedId) this.reselect(res.selectId ?? id, page);
         if (res.usedFallbackFont) this.host.toast("Den oprindelige skrifttype manglede tegn – en standardskrift er brugt.", "info");
         if ((this.annots.get(page)?.length ?? 0) > 0) this.host.toast("Noter og links på siden flytter ikke med teksten – tjek deres placering.", "info");
+        if (res.mixedFont) this.host.toast("Der var ikke plads til hele afsnittet i standardskriften, så kun de ændrede linjer har fået den.", "info");
         if (res.decorKept) this.host.toast("Understregning eller streger flytter ikke med teksten – tjek deres placering.", "info");
         return { kind: "block", page, detachToken: res.detachToken, before: id, after: res.selectId };
       } catch (e) {
@@ -1096,6 +1098,11 @@ export class EditController {
     return this.overlay.openTextEditor(this.selPage, o);
   }
 
+  /** v1.20: skrevet tekst, der endnu ikke er i dokumentet – der skal spørges, før den kasseres. */
+  hasPendingText(): boolean {
+    return this.overlay?.hasPendingText() ?? false;
+  }
+
   /** v1.15: lukker inline tekstredigering uden at gemme; true hvis den var åben (Esc gør så ikke mere). */
   cancelInlineTextEdit(): boolean {
     return this.overlay?.closeTextEditor(false) ?? false;
@@ -1235,13 +1242,16 @@ export class EditController {
   private async edit(run: (c: EditClient, sid: string) => Promise<UndoEntry | null>): Promise<boolean> {
     const t0 = performance.now();
     // #16: optimistic, so closing the window while the worker applies the edit still asks to save.
-    this.host.markContentDirty();
+    const revert = this.host.markContentDirty();
     let ok = false;
     await this.enqueue(async () => {
       const sid = this.sid;
       const c = this.client;
       if (!sid || !c) return;
+      this.rejected = false;
       const step = await run(c, sid);
+      // Afvist rettelse (ikke plads, tegn findes ikke): dokumentet er urørt og skal ikke stå som ændret.
+      if (!step && this.rejected) revert?.();
       if (!step || this.sid !== sid) return;
       this.contentEdited = true;
       this.host.markContentDirty(); // again after the fact: a reload fetched before the edit must not count it

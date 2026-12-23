@@ -88,6 +88,8 @@ export interface PdfiumModule {
   FPDFText_GetUnicode(textPage: number, index: number): number;
   FPDFText_IsHyphen?(textPage: number, index: number): number;
   FPDFText_GetCharOrigin(textPage: number, index: number, x: number, y: number): number | boolean;
+  /** Tegnets fulde boks efter skriftens tegnbredde (FS_RECTF: left, top, right, bottom). */
+  FPDFText_GetLooseCharBox?(textPage: number, index: number, rect: number): number | boolean;
   FPDFText_GetCharBox(textPage: number, index: number, l: number, r: number, b: number, t: number): number | boolean;
   FPDFPage_GetCropBox?(page: number, l: number, b: number, r: number, t: number): number | boolean;
   FPDFPage_GetMediaBox?(page: number, l: number, b: number, r: number, t: number): number | boolean;
@@ -664,6 +666,7 @@ export class PdfiumEngine {
         selectId: added[0]?.id ?? null,
         usedFallbackFont: built.usedFallbackFont,
         ...(plan.decorKept ? { decorKept: true } : {}),
+        ...(built.mixedFont ? { mixedFont: true } : {}),
       };
     }
   }

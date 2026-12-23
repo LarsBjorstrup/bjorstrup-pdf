@@ -114,6 +114,7 @@ export interface BlockResult extends DetachResult {
   usedFallbackFont: boolean;
   /** Understregning/gennemstregning blev ikke flyttet med. */
   decorKept?: boolean;
+  mixedFont?: boolean;
 }
 
 export type TxResult<T extends Tx> = T extends { op: "editParagraph" | "toggleBlock" }

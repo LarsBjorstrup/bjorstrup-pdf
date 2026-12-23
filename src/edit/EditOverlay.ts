@@ -142,6 +142,18 @@ function clampSpan(pos: number, min: number, max: number, size: number): number 
   return Math.min(Math.max(pos, min), max - size);
 }
 
+/** PageUp/PageDown i et tekstfelt flytter markøren til start/slut; dokumentet bagved må ikke rulle. */
+function holdPaging(e: KeyboardEvent, input: HTMLInputElement | HTMLTextAreaElement): boolean {
+  if (e.key !== "PageUp" && e.key !== "PageDown") return false;
+  e.preventDefault();
+  if (e.ctrlKey || e.metaKey || e.altKey) return true;
+  const to = e.key === "PageUp" ? 0 : input.value.length;
+  const anchor = input.selectionDirection === "backward" ? (input.selectionEnd ?? to) : (input.selectionStart ?? to);
+  if (e.shiftKey) input.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? "backward" : "forward");
+  else input.setSelectionRange(to, to);
+  return true;
+}
+
 /** Plain DOM overlay: one layer per rendered page, hover/selection frames, drag-to-move, handles and inline text editing. */
 export class EditOverlay {
   private readonly pages = new Map<number, PageLayer>();
@@ -292,6 +304,7 @@ export class EditOverlay {
       }
       e.stopPropagation();
       if (e.isComposing) return;
+      if (holdPaging(e, input)) return;
       // Chromium binder kun Ctrl+Y til gentag på Windows.
       if (mod && !e.altKey && (key === "y" || (key === "z" && e.shiftKey))) {
         e.preventDefault();
@@ -451,6 +464,7 @@ export class EditOverlay {
     input.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.isComposing) return;
+      if (holdPaging(e, input)) return;
       if (e.key === "Enter") {
         e.preventDefault();
         if (this.editor === ed) this.finishEditor(true);
@@ -481,6 +495,14 @@ export class EditOverlay {
     /** Closes the inline text editor; true when one was open. */
   closeTextEditor(commit = false): boolean {
     return this.finishEditor(commit);
+  }
+
+  /** Tekst, brugeren har skrevet, men som ikke er i dokumentet (åbent felt eller husket udkast). */
+  hasPendingText(): boolean {
+    const ed = this.editor;
+    if (this.drafts.size > 0) return true;
+    if (!ed) return false;
+    return ed.newPos ? ed.input.value.trim().length > 0 : ed.input.value !== ed.original;
   }
 
   editingId(): string | null {
@@ -768,7 +790,10 @@ export class EditOverlay {
     drag.vy = vy;
     drag.free = e.shiftKey;
     if (Math.hypot(e.clientX - drag.csx, e.clientY - drag.csy) >= DRAG_THRESHOLD_PX) drag.moving = true;
-    const click = !drag.moving && (drag.mode === "select" || drag.mode === "move");
+    // Et tryk på et håndtag uden træk tæller også som klik: om et lille tekstobjekt (ét tegn, fx fra Chrome)
+    // dækker håndtagene hele tegnet, så dobbeltklikkets andet tryk ellers gik tabt.
+    const onHandle = drag.mode === "scale" && this.selectedObj(i)?.type === "text" && this.tinySelection(p);
+    const click = !drag.moving && (drag.mode === "select" || drag.mode === "move" || onHandle);
     p.clicks = click ? p.clicks + 1 : 0;
     if (drag.mode === "blocked") {
       this.render(i);
@@ -801,6 +826,12 @@ export class EditOverlay {
     if (!click) return; // A5: a drag never selects what lies under the release point
     const [x, y] = this.toPdf(p, drag.vsx, drag.vsy);
     this.d.click(i, x, y);
+  }
+
+  /** Markeringen er så lille på skærmen, at håndtagene dækker den. */
+  private tinySelection(p: PageLayer): boolean {
+    const r = p.sel.getBoundingClientRect();
+    return r.width < 24;
   }
 
   private onDouble(i: number, p: PageLayer, e: MouseEvent): void {

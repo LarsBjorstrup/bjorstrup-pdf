@@ -704,13 +704,25 @@ export class ViewerController {
     if (!this.doc) return false;
     return this.fingerprint() !== "" || this.hasUncommittedText();
   }
-  /** Indholdet er ændret uden for pdf.js; hasUnsavedChanges() er sand indtil markSaved(). */
-  markContentDirty(): void {
-    if (!this.doc) return;
+  /**
+   * Indholdet er ændret uden for pdf.js; hasUnsavedChanges() er sand indtil markSaved().
+   * Returnerer en funktion, der fortryder markeringen, hvis ændringen afvises uden at røre dokumentet.
+   */
+  markContentDirty(): () => void {
+    if (!this.doc) return () => undefined;
+    const wasContentDirty = this.contentDirty;
+    const wasDirty = this.state.dirty;
     this.contentDirty = true;
-    this.contentVersion++;
+    const version = ++this.contentVersion;
     this.modSeq++;
     if (!this.state.dirty) this.setState({ dirty: true });
+    return () => {
+      // Er der sket andet imens, bliver dokumentet ved med at være ændret.
+      if (wasContentDirty || this.contentVersion !== version) return;
+      this.contentDirty = false;
+      if (!wasDirty) this.setState({ dirty: false });
+      this.recomputeDirty(false);
+    };
   }
   /** v1.13 (#1): tæller for indholdsændringer; EditController læser den, før bytes til genindlæsning hentes. */
   getContentVersion(): number {

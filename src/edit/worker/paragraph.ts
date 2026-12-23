@@ -1,6 +1,6 @@
 // v1.19: afsnitsredigering – trækker sidens objekter ud, planlægger ombrydning (reflow.ts) og udfører den atomisk.
 import { EditWorkerError, type BlockInfo, type Bounds } from "../protocol";
-import { buildLines, findBlock, planEdit, type Block, type FlowObject, type FlowPage, type Glyph, type Plan } from "./reflow";
+import { buildLines, findBlock, planEdit, restyle, type Block, type FlowObject, type FlowPage, type Glyph, type Plan } from "./reflow";
 import type { PdfiumModule } from "./pdfiumDoc";
 
 export interface Style {
@@ -105,9 +105,15 @@ export function extractModel(a: PageAccess): Model {
       const x = v.getFloat64(buf, true) - ox;
       const l = v.getFloat64(buf + 16, true) - ox;
       const r = v.getFloat64(buf + 24, true) - ox;
+      const ink = Math.max(r, x);
+      let adv = ink;
+      if (m.FPDFText_GetLooseCharBox?.(tp, i, buf + 16)) {
+        const end = a.view().getFloat32(buf + 24, true) - ox;
+        if (Number.isFinite(end) && end > x) adv = end;
+      }
       let list = glyphs.get(key);
       if (!list) glyphs.set(key, (list = []));
-      list.push({ c: String.fromCodePoint(code), x, l: Math.min(l, x), r: Math.max(r, x) });
+      list.push({ c: String.fromCodePoint(code), x, l: Math.min(l, x), r: ink, a: adv });
     }
   } finally {
     a.free(buf);
@@ -198,13 +204,15 @@ export interface Built {
   /** Nye, endnu ikke indsatte tekstobjekter. */
   handles: number[];
   usedFallbackFont: boolean;
+  /** Hele afsnittet kunne ikke være der med standardskriften; kun de nødvendige linjer har fået den. */
+  mixedFont?: boolean;
 }
 
 /** Planlægger og bygger de nye objekter. `forceStandard` indeholder stilarter, der ikke kunne skrives med originalfonten. */
 export function build(a: PageAccess, model: Model, block: Block, text: string, forceStandard: Set<number>): Built & { styleOf: number[] } {
   const m = a.m;
-  const oldChars = new Set(block.text);
-  const fresh = [...new Set(text)].filter((c) => c !== "\n" && c !== " " && !oldChars.has(c));
+  const next = restyle(block, text).styles;
+  let uniform = false;
   const choices = new Map<number, FontChoice>();
   const choose = (s: number): FontChoice => {
     let c = choices.get(s);
@@ -212,11 +220,11 @@ export function build(a: PageAccess, model: Model, block: Block, text: string, f
     const st = model.styles[s]!;
     const set = model.chars.get(st.font) ?? new Set<string>();
     const needed = new Set<string>();
-    // Alle tegn, stilen kan komme til at skrive: dens egne i afsnittet plus de nye.
+    // Alle tegn, stilen kan komme til at skrive: dens egne i afsnittet før og efter rettelsen.
     for (let i = 0; i < block.text.length; i++) if (block.styles[i] === s) needed.add(block.text[i]!);
-    for (const ch of fresh) needed.add(ch);
+    for (let i = 0; i < text.length; i++) if (next[i] === s && text[i] !== "\n") needed.add(text[i]!);
     const marker = [...set].find((ch) => ch.trim() !== "");
-    const ok = !forceStandard.has(s) && !!m.FPDFPageObj_CreateTextObj && !!marker && [...needed].every((ch) => ch.trim() === "" || set.has(ch));
+    const ok = !uniform && !forceStandard.has(s) && !!m.FPDFPageObj_CreateTextObj && !!marker && [...needed].every((ch) => ch.trim() === "" || set.has(ch));
     if (ok) c = { original: true, marker: marker! };
     else {
       const f = a.standardFont(st.fontName);
@@ -262,11 +270,36 @@ export function build(a: PageAccess, model: Model, block: Block, text: string, f
     return w;
   };
 
+  // Skifter en del af afsnittet til en anden skrift, skrives hele afsnittet om med standardskrift,
+  // så skrift og linjeafstand er ens. Kan hele teksten ikke vises med den, røres kun de nødvendige linjer.
+  const replaced = [...new Set(next)].some((s) => {
+    const c = choose(s);
+    return !c.original && c.name !== model.styles[s]!.fontName;
+  });
+  if (replaced && a.winAnsiMissing(text.replace(/\n/g, "")).length === 0) {
+    uniform = true;
+    choices.clear();
+  }
+
   const handles: number[] = [];
   const styleOf: number[] = [];
   let done = false;
   try {
-    const plan = planEdit(model.page, block, text, measure);
+    let plan = planEdit(model.page, block, text, measure, uniform);
+    let mixedFont = false;
+    if (uniform && !plan.ok) {
+      // Standardskriften fylder mere (celle, bundmargen, streger): prøv som før med kun de nødvendige linjer.
+      uniform = false;
+      choices.clear();
+      cache.clear();
+      for (const p of probes.values()) m.FPDFPageObj_Destroy(p.h);
+      probes.clear();
+      const partial = planEdit(model.page, block, text, measure);
+      if (partial.ok) {
+        plan = partial;
+        mixedFont = true;
+      }
+    }
     let usedFallbackFont = false;
     if (plan.ok) {
       const [ox, oy] = model.origin;
@@ -304,7 +337,7 @@ export function build(a: PageAccess, model: Model, block: Block, text: string, f
       }
     }
     done = true;
-    return { plan, handles, styleOf, usedFallbackFont };
+    return { plan, handles, styleOf, usedFallbackFont, ...(mixedFont ? { mixedFont } : {}) };
   } finally {
     for (const p of probes.values()) m.FPDFPageObj_Destroy(p.h);
     if (!done) for (const h of handles) m.FPDFPageObj_Destroy(h);
