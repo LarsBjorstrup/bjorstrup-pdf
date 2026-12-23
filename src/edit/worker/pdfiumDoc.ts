@@ -1,3 +1,5 @@
+import { blockInfo, blockOfKey, build, extractModel, type PageAccess } from "./paragraph";
+import type { BlockInfo, BlockResult } from "../protocol";
 import {
   EditWorkerError,
   concatMatrix,
@@ -80,6 +82,18 @@ export interface PdfiumModule {
   FPDFBitmap_GetFormat(bitmap: number): number;
   FPDFBitmap_GetBuffer(bitmap: number): number;
   FPDFPage_GenerateContent(page: number): number;
+  FPDFPageObj_CreateTextObj?(doc: number, font: number, fontSize: number): number;
+  FPDFText_CountChars(textPage: number): number;
+  FPDFText_GetTextObject(textPage: number, index: number): number;
+  FPDFText_GetUnicode(textPage: number, index: number): number;
+  FPDFText_IsHyphen?(textPage: number, index: number): number;
+  FPDFText_GetCharOrigin(textPage: number, index: number, x: number, y: number): number | boolean;
+  FPDFText_GetCharBox(textPage: number, index: number, l: number, r: number, b: number, t: number): number | boolean;
+  FPDFPage_GetCropBox?(page: number, l: number, b: number, r: number, t: number): number | boolean;
+  FPDFPage_GetMediaBox?(page: number, l: number, b: number, r: number, t: number): number | boolean;
+  FPDF_GetPageWidthF(page: number): number;
+  FPDF_GetPageHeightF(page: number): number;
+  FPDFPage_GetRotation(page: number): number;
   PDFiumExt_OpenFileWriter(): number;
   FPDF_SaveAsCopy(doc: number, writer: number, flags: number): number;
   PDFiumExt_GetFileWriterSize(writer: number): number;
@@ -114,6 +128,23 @@ interface Session {
   ids: Map<number, PageIds>;
   detached: Map<string, DetachedEntry>;
   detachSerial: number;
+  /** v1.19: fortrydelige afsnitstrin. */
+  batches: Map<string, Batch>;
+}
+
+interface BatchObject {
+  id: string;
+  h: number;
+  z: number;
+}
+
+/** `applied`: nye objekter står på siden og de gamle er taget af – ellers omvendt. */
+interface Batch {
+  page: number;
+  removed: BatchObject[];
+  added: BatchObject[];
+  moves: { h: number; dy: number }[];
+  applied: boolean;
 }
 
 /** A resolved object id. */
@@ -310,6 +341,7 @@ export class PdfiumEngine {
       ids: new Map(),
       detached: new Map(),
       detachSerial: 0,
+      batches: new Map(),
     });
     return id;
   }
@@ -339,6 +371,10 @@ export class PdfiumEngine {
         return this.editText(sessionId, t.id, t.text);
       case "swap":
         return this.swap(sessionId, t.id, t.detachToken);
+      case "editParagraph":
+        return this.editParagraph(sessionId, t.id, t.text);
+      case "toggleBlock":
+        return this.toggleBlock(sessionId, t.detachToken);
       case "replaceImage":
         return this.replaceImage(sessionId, t.id, t.width, t.height, t.rgba);
       case "addText":
@@ -514,6 +550,186 @@ export class PdfiumEngine {
     rebindId(r.ids, id, r.h, nh);
     const detachToken = this.detach(s, { page: r.page, handle: r.h, id, z: r.z });
     return { changed: [this.describeOne(r, nh, r.z)], detachToken, usedFallbackFont: font.fallback };
+  }
+
+  /** v1.19: afsnittet for et tekstobjekt; null hvis det ikke kan ombrydes (drejet, usynligt, ikke tekst). */
+  blockAt(sessionId: string, id: string): BlockInfo | null {
+    const s = this.session(sessionId);
+    const r = this.resolve(s, id);
+    const a = this.access(s, r.pg);
+    const model = extractModel(a);
+    const block = blockOfKey(a, model, r.z);
+    return block ? blockInfo(model, block) : null;
+  }
+
+  private editParagraph(sessionId: string, id: string, raw: string): BlockResult {
+    const m = this.m;
+    const s = this.session(sessionId);
+    const r = this.resolve(s, id);
+    const text = raw.replace(/\r\n?/g, "\n").replace(/\t/g, " ");
+    if (objType(m.FPDFPageObj_GetType(r.h)) !== "text") {
+      throw new EditWorkerError("wrong_type", "Kun tekst kan rettes som tekst.");
+    }
+    const mode = m.FPDFTextObj_GetTextRenderMode(r.h);
+    if (mode === TEXT_RENDER_INVISIBLE || mode === 7) {
+      throw new EditWorkerError("invisible", "Teksten er et usynligt lag (skannet side) og kan ikke rettes.");
+    }
+    if (CONTROL_CHARS.test(text.replace(/\n/g, ""))) {
+      throw new EditWorkerError("invalid_text", "Teksten indeholder styretegn, der ikke kan bruges.");
+    }
+    if (text.trim().length === 0) throw new EditWorkerError("invalid_text", "Teksten må ikke være tom. Brug Slet.");
+    if (text.length > 20_000) throw new EditWorkerError("invalid_text", "Teksten er for lang (højst 20.000 tegn).");
+    const a = this.access(s, r.pg);
+    const model = extractModel(a);
+    const block = blockOfKey(a, model, r.z);
+    if (!block) {
+      throw new EditWorkerError("no_block", "Teksten kan ikke ombrydes (drejet tekst eller side).");
+    }
+    const inBlock = new Set(block.keys);
+    if (model.page.objects.some((o) => o.lossy && inBlock.has(o.key))) {
+      throw new EditWorkerError("invalid_text", "Afsnittet indeholder tegn uden Unicode, som ville gå tabt. Det kan ikke rettes.");
+    }
+
+    const forceStandard = new Set<number>();
+    for (let attempt = 0; ; attempt++) {
+      const built = build(a, model, block, text, forceStandard);
+      const { plan, handles } = built;
+      if (!plan.ok) {
+        for (const h of handles) m.FPDFPageObj_Destroy(h);
+        if (plan.reason === "decorated") {
+          throw new EditWorkerError(
+            "overflow",
+            "Afsnittet har understregning eller gennemstregning (fx et link), som ikke kan flytte med. Ret uden at ændre de linjer, eller tryk Esc.",
+          );
+        }
+        const lines = Math.max(1, Math.ceil((plan.overflowPt ?? 0) / Math.max(1, block.leading)));
+        throw new EditWorkerError(
+          "overflow",
+          plan.reason === "cell-full"
+            ? "Teksten kan ikke være i feltet/cellen. Forkort den, eller tryk Esc for at annullere."
+            : `Teksten kan ikke være på siden: den går ca. ${lines} linje(r) ud over bundmargenen. Forkort den, eller tryk Esc for at annullere.`,
+        );
+      }
+      const ids = r.ids;
+      const hs = model.handles;
+      const removed: BatchObject[] = plan.remove
+        .map((z) => ({ h: hs[z]!, z, id: idOf(ids, r.page, hs[z]!) }))
+        .sort((p, q) => p.z - q.z);
+      const moves = plan.move.filter((mv) => Math.abs(mv.dy) > 0.001).map((mv) => ({ h: hs[mv.key]!, dy: mv.dy }));
+      const first = removed[0]?.z ?? m.FPDFPage_CountObjects(r.pg);
+      const added: BatchObject[] = handles.map((h, i) => ({ h, z: first + i, id: objId(r.page, ids.next++) }));
+      // Det rettede objekts id følger med til den nye tekst.
+      if (added[0] && removed.some((o) => o.id === id)) added[0].id = id;
+      if (added.length === 0 && removed.length === 0 && moves.length === 0) {
+        throw new EditWorkerError("unchanged", "Ingen ændring.");
+      }
+      const batch: Batch = { page: r.page, removed, added, moves, applied: false };
+      this.switchBatch(r.pg, ids, batch, false);
+
+      // Kontrol: kan de nye objekter læses tilbage? Ellers skrives stilen med en standardskrift.
+      const bad = this.withTextPage(r.pg, (ref) => {
+        const tp = this.textPage(ref);
+        const squash = (t: string): string => t.replace(/\s+/g, "").replace(/[\u0002\u00ad\ufffe]/g, "-");
+        const wanted = squash(text);
+        const out = new Set<number>();
+        added.forEach((o, i) => {
+          const got = squash(tp ? (this.textOf(o.h, ref) ?? "") : "");
+          if (!got || !(wanted.includes(got) || squash(block.text).includes(got))) out.add(built.styleOf[i]!);
+        });
+        return out;
+      });
+      const retry = [...bad].filter((st) => !forceStandard.has(st));
+      if (retry.length > 0 && attempt < 2) {
+        this.switchBatch(r.pg, ids, batch, true);
+        for (const h of handles) m.FPDFPageObj_Destroy(h);
+        for (const st of retry) forceStandard.add(st);
+        continue;
+      }
+      if (bad.size > 0 || !m.FPDFPage_GenerateContent(r.pg)) {
+        const err =
+          bad.size > 0
+            ? new EditWorkerError("invalid_text", "Teksten kan ikke skrives med skrifttypen.")
+            : this.fail("internal", "FPDFPage_GenerateContent failed");
+        this.switchBatch(r.pg, ids, batch, true);
+        for (const h of handles) m.FPDFPageObj_Destroy(h);
+        throw err;
+      }
+      s.edited.add(r.page);
+      const token = `b${++s.detachSerial}`;
+      s.batches.set(token, batch);
+      return {
+        changed: this.describeFrom(r.page, r.pg, ids, 0),
+        detachToken: token,
+        page: r.page,
+        selectId: added[0]?.id ?? null,
+        usedFallbackFont: built.usedFallbackFont,
+        ...(plan.decorKept ? { decorKept: true } : {}),
+      };
+    }
+  }
+
+  private toggleBlock(sessionId: string, token: string): BlockResult {
+    const s = this.session(sessionId);
+    const b = s.batches.get(token);
+    if (!b) throw new EditWorkerError("internal", `Unknown batch ${token}`);
+    const pg = this.page(s, b.page);
+    const ids = this.ids(s, b.page, pg);
+    this.switchBatch(pg, ids, b, b.applied);
+    if (!this.m.FPDFPage_GenerateContent(pg)) {
+      const err = this.fail("internal", "FPDFPage_GenerateContent failed");
+      this.switchBatch(pg, ids, b, b.applied);
+      throw err;
+    }
+    s.edited.add(b.page);
+    return {
+      changed: this.describeFrom(b.page, pg, ids, 0),
+      detachToken: token,
+      page: b.page,
+      selectId: (b.applied ? b.added : b.removed)[0]?.id ?? null,
+      usedFallbackFont: false,
+    };
+  }
+
+  /** Skifter mellem før og efter. `revert` = fra efter til før. */
+  private switchBatch(pg: number, ids: PageIds, b: Batch, revert: boolean): void {
+    const m = this.m;
+    const out = revert ? b.added : b.removed;
+    const into = revert ? b.removed : b.added;
+    for (const o of out) {
+      if (!m.FPDFPage_RemoveObject(pg, o.h)) throw this.fail("internal", "FPDFPage_RemoveObject failed");
+      unbindId(ids, o.id, o.h);
+    }
+    for (const o of into) {
+      const z = Math.min(o.z, m.FPDFPage_CountObjects(pg));
+      if (!m.FPDFPage_InsertObjectAtIndex(pg, o.h, z)) throw this.fail("internal", "FPDFPage_InsertObjectAtIndex failed");
+      bindId(ids, o.id, o.h);
+    }
+    for (const mv of b.moves) {
+      const dy = revert ? -mv.dy : mv.dy;
+      m.FPDFPageObj_Transform(mv.h, 1, 0, 0, 1, 0, dy);
+      if (m.FPDFPageObj_GetClipPath(mv.h)) m.FPDFPageObj_TransformClipPath(mv.h, 1, 0, 0, 1, 0, dy);
+    }
+    b.applied = !revert;
+  }
+
+  private access(s: Session, pg: number): PageAccess {
+    return {
+      m: this.m,
+      doc: s.doc,
+      pg,
+      malloc: (n) => this.malloc(n),
+      free: (p) => this.free(p),
+      view: () => new DataView(this.heap().buffer),
+      fontName: (h) => this.fontName(h),
+      readMatrix: (h) => this.readMatrix(h),
+      readColor: (get) => this.readColor(get),
+      readFloat: (get) => this.readFloat(get),
+      bounds: (h) => this.bounds(h),
+      writeText: (h, t) => this.writeText(h, t),
+      textOf: (h, tp) => this.textOf(h, { pg, tp, tried: true }) ?? "",
+      standardFont,
+      winAnsiMissing: unsupportedWinAnsi,
+    };
   }
 
   /** Puts the detached object back in place of `id` (same z, same id); the replaced object gets a new token. */
@@ -832,6 +1048,12 @@ export class PdfiumEngine {
   discardDetached(sessionId: string, tokens: readonly string[]): void {
     const s = this.session(sessionId);
     for (const token of tokens) {
+      const b = s.batches.get(token);
+      if (b) {
+        s.batches.delete(token);
+        for (const o of b.applied ? b.removed : b.added) this.m.FPDFPageObj_Destroy(o.h);
+        continue;
+      }
       const d = s.detached.get(token);
       if (!d) continue;
       s.detached.delete(token);
@@ -888,6 +1110,8 @@ export class PdfiumEngine {
     // Detached objects may use document resources (fonts, images): destroy them while the document is open.
     for (const d of s.detached.values()) this.m.FPDFPageObj_Destroy(d.handle);
     s.detached.clear();
+    for (const b of s.batches.values()) for (const o of b.applied ? b.removed : b.added) this.m.FPDFPageObj_Destroy(o.h);
+    s.batches.clear();
     for (const pg of s.pages.values()) this.m.FPDF_ClosePage(pg);
     s.pages.clear();
     s.ids.clear();

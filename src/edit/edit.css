@@ -135,3 +135,18 @@
 .bjpdf-edit-sel.is-leaving {
   opacity: 0.35;
 }
+
+/* v1.19: afsnitsfeltet ligger præcis over teksten (ingen indre luft, outline i stedet for kant). */
+.bjpdf-edit-text-input.bjpdf-edit-text-area {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  transform: none;
+  transform-origin: left top;
+  font-size: 1rem;
+  overflow: hidden;
+  resize: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}

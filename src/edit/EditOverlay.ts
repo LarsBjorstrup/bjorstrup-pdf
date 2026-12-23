@@ -1,4 +1,4 @@
-import type { Bounds, ObjInfo, ObjType } from "./protocol";
+import type { BlockInfo, Bounds, ObjInfo, ObjType } from "./protocol";
 import type { PageViewLike } from "./EditController";
 import { boundsContain } from "./hitTest";
 
@@ -26,7 +26,12 @@ export interface OverlayDelegate {
   /** v1.18: flytter det valgte objekt til en anden side ved PDF-koordinaterne (x, y). */
   moveToPage?(targetPageIndex: number, x: number, y: number): Promise<void>;
   scale(sx: number, sy: number, anchorX: number, anchorY: number): Promise<void>;
-  editText(text: string): Promise<boolean>;
+  editText(text: string, target?: { id: string; page: number }): Promise<boolean>;
+  /** v1.19: afsnittet for et tekstobjekt (null = kan ikke ombrydes). */
+  block?(id: string): Promise<BlockInfo | null>;
+  /** v1.19: true, hvis den seneste tekstrettelse blev afvist (ikke plads m.m.) og feltet skal åbnes igen. */
+  textRejected?(): boolean;
+  notify?(message: string): void;
   /** v1.17: user clicked on a page while Ny tekst (T) is active. */
   placeText?(pageIndex: number, x: number, y: number): void;
   /** The inline text editor opened or closed. */
@@ -82,8 +87,11 @@ interface PageLayer {
 interface TextEditor {
   page: number;
   id: string | null;
-  input: HTMLInputElement;
+  input: HTMLInputElement | HTMLTextAreaElement;
   original: string;
+  /** v1.19: afsnittet, der rettes, og den vandrette kalibrering. */
+  block?: BlockInfo | null;
+  fit?: number;
   /** Non-null when placing new text at PDF (x, y). */
   newPos?: { x: number; y: number; fontSize: number };
   onCommit?: (text: string) => void;
@@ -140,6 +148,9 @@ export class EditOverlay {
   private readonly getView: (pageIndex: number) => PageViewLike | null;
   private readonly d: OverlayDelegate;
   private editor: TextEditor | null = null;
+  private pending: { page: number; id: string } | null = null;
+  /** v1.19: tekst, der blev afvist, mens et andet felt var åbent (pr. objekt-id). */
+  private drafts = new Map<string, string>();
   private paused = false;
   private insertMode: "select" | "addText" = "select";
   private scrollRaf: number | null = null;
@@ -194,13 +205,16 @@ export class EditOverlay {
     ed?.input.remove();
     for (const p of this.pages.values()) p.root.remove();
     this.pages.clear();
+    this.drafts.clear();
   }
 
-  /** v1.15: opens an inline text field exactly over the text object. */
+  /**
+   * v1.19: åbner et flerlinjet redigeringsfelt over hele tekstafsnittet. Afsnittet hentes først hos workeren;
+   * kan teksten ikke ombrydes (drejet tekst/side), rettes det enkelte tekstobjekt som før.
+   */
   openTextEditor(pageIndex: number, o: ObjInfo): boolean {
     if (o.type !== "text" || o.invisible) return false;
-    const p = this.pages.get(pageIndex);
-    if (!p) return false;
+    if (!this.pages.has(pageIndex)) return false;
     const open = this.editor;
     if (open) {
       if (open.page === pageIndex && open.id === o.id) {
@@ -209,37 +223,89 @@ export class EditOverlay {
       }
       this.finishEditor(true);
     }
-    const input = document.createElement("input");
-    input.type = "text";
-    input.className = "bjpdf-edit-text-input";
-    input.value = o.text ?? "";
+    const pending = { page: pageIndex, id: o.id };
+    this.pending = pending;
+    // Mens feltet hentes, må taster ikke ramme appens genveje (Delete, Ctrl+Z …). Esc annullerer.
+    const hold = (e: KeyboardEvent): void => {
+      if (this.pending !== pending) {
+        window.removeEventListener("keydown", hold, true);
+        return;
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === "Escape") this.finishEditor(false);
+    };
+    window.addEventListener("keydown", hold, true);
+    const release = (): boolean => {
+      window.removeEventListener("keydown", hold, true);
+      if (this.pending !== pending) return false; // annulleret eller et andet felt imens
+      this.pending = null;
+      return true;
+    };
+    const show = (block: BlockInfo | null): void => {
+      if (!release()) return;
+      // Objektet kan være erstattet af en rettelse, der lige er gemt.
+      const cur = this.d.objects(pageIndex)?.find((x) => x.id === o.id);
+      if (!cur) {
+        this.d.textEditorChanged();
+        return;
+      }
+      const original = block ? block.text : (cur.text ?? "");
+      const draft = this.drafts.get(cur.id);
+      this.drafts.delete(cur.id);
+      this.showTextEditor(pageIndex, cur, block, draft ?? original, original);
+    };
+    void (this.d.block ? this.d.block(o.id) : Promise.resolve(null)).then(show, () => show(null));
+    this.d.textEditorChanged();
+    return true;
+  }
+
+  private showTextEditor(pageIndex: number, o: ObjInfo, block: BlockInfo | null, value: string, original: string): void {
+    const p = this.pages.get(pageIndex);
+    if (!p) return;
+    const input = document.createElement("textarea");
+    input.className = "bjpdf-edit-text-input bjpdf-edit-text-area";
+    input.value = value;
+    input.rows = 1;
     input.spellcheck = false;
     input.autocomplete = "off";
-    input.setAttribute("aria-label", "Edit text");
-    const ed: TextEditor = { page: pageIndex, id: o.id, input, original: input.value };
-    // Presses inside the field are the field's own: they never start a drag or click on the overlay.
-    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "dblclick"] as const) {
+    input.wrap = "soft";
+    input.setAttribute("aria-label", "Ret tekst (Ctrl+Enter gemmer, Esc annullerer)");
+    input.title = "Enter = ny linje · Ctrl+Enter eller klik udenfor = gem · Esc = annullér";
+    const ed: TextEditor = { page: pageIndex, id: o.id, input, original, block, fit: 0 };
+    // Tryk, taster og udklipsholder i feltet er feltets egne: hverken overlay, pdf.js eller appens genveje må tage dem.
+    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "dblclick", "copy", "cut", "paste", "keyup"] as const) {
       input.addEventListener(type, (e) => {
         e.stopPropagation();
       });
     }
-    const fit = (): void => {
-      input.style.minWidth = `max(8rem, calc(${input.value.length + 2}ch + 1rem))`;
-    };
-    input.addEventListener("input", fit);
+    input.addEventListener("input", () => {
+      this.fitHeight(ed);
+    });
     input.addEventListener("keydown", (e) => {
-      e.stopPropagation(); // the app's shortcuts (E, Delete, Ctrl+Z …) must not act while typing
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && !e.altKey && (key === "s" || key === "p")) {
+        // Gem/udskriv: tag teksten med først, og lad appens genvej køre.
+        if (this.editor === ed) this.finishEditor(true);
+        return;
+      }
+      e.stopPropagation();
       if (e.isComposing) return;
-      if (e.key === "Enter") {
+      // Chromium binder kun Ctrl+Y til gentag på Windows.
+      if (mod && !e.altKey && (key === "y" || (key === "z" && e.shiftKey))) {
+        e.preventDefault();
+        document.execCommand("redo");
+        return;
+      }
+      // Et tekstafsnit kan have faste linjeskift; uden afsnit (én tekststump) gemmer Enter som før.
+      if (e.key === "Enter" && (mod || !block)) {
         e.preventDefault();
         if (this.editor === ed) this.finishEditor(true);
       } else if (e.key === "Escape") {
         e.preventDefault();
         if (this.editor === ed) this.finishEditor(false);
       }
-    });
-    input.addEventListener("keyup", (e) => {
-      e.stopPropagation();
     });
     input.addEventListener("blur", () => {
       window.setTimeout(() => {
@@ -248,14 +314,71 @@ export class EditOverlay {
         this.finishEditor(true);
       }, 0);
     });
-    fit();
     this.editor = ed;
     p.root.appendChild(input);
     this.render(pageIndex);
     input.focus({ preventScroll: true });
-    input.select();
+    if (value === original) input.select();
     this.d.textEditorChanged();
-    return true;
+  }
+
+  /** Feltet vokser med teksten. */
+  private fitHeight(ed: TextEditor): void {
+    const s = ed.input.style;
+    s.height = "0px";
+    s.height = `${ed.input.scrollHeight}px`;
+  }
+
+  /** Lægger feltet over afsnittet med samme bredde, skriftstørrelse og linjeafstand som i PDF'en. */
+  private placeBlockEditor(p: PageLayer, ed: TextEditor, block: BlockInfo): void {
+    const v = p.view.viewport;
+    const r = p.root.getBoundingClientRect();
+    const [left, bottom, right, top] = block.box;
+    const b = this.box(p, [left, bottom, right, top]);
+    const scale = r.width / v.width;
+    const pxPerPt = (b.w * scale) / Math.max(1, right - left);
+    const s = ed.input.style;
+    const name = block.fontName.replace(/^[A-Z]{6}\+/, "");
+    const family = /courier|mono|consol/i.test(name)
+      ? "'Courier New', 'Liberation Mono', Courier, monospace"
+      : /times|georgia|garamond|cambria|minion|palatino|serif/i.test(name) && !/sans/i.test(name)
+        ? "'Times New Roman', 'Liberation Serif', Times, serif"
+        : /calibri|carlito/i.test(name)
+          ? "Calibri, Carlito, Arial, sans-serif"
+          : "Arial, 'Liberation Sans', Helvetica, sans-serif";
+    const weight = /bold|black|heavy|semibold/i.test(name) ? "700" : "400";
+    const style = /italic|oblique/i.test(name) ? "italic" : "normal";
+    const size = block.size * pxPerPt;
+    if (!ed.fit) {
+      // Kalibrér vandret efter de rigtige linjebredder, så ombrydningen i feltet svarer til PDF'en.
+      const ctx = document.createElement("canvas").getContext("2d");
+      let css = 0;
+      let pdf = 0;
+      if (ctx) {
+        ctx.font = `${style} ${weight} 100px ${family}`;
+        for (const line of block.lines) {
+          css += (ctx.measureText(line.text).width / 100) * block.size;
+          pdf += line.width;
+        }
+      }
+      const ratio = css > 0 && pdf > 0 ? pdf / css : 1;
+      ed.fit = Math.min(1.25, Math.max(0.8, block.align === "justify" ? Math.min(ratio, 1) : ratio));
+    }
+    s.left = `${(b.x / v.width) * 100}%`;
+    s.top = `${(b.y / v.height) * 100}%`;
+    s.width = `${(b.w * scale) / ed.fit + 2}px`;
+    s.transform = `scaleX(${ed.fit})`;
+    s.fontFamily = family;
+    s.fontWeight = weight;
+    s.fontStyle = style;
+    s.fontSize = `${size}px`;
+    s.lineHeight = `${block.leading * pxPerPt}px`;
+    s.textAlign = block.align;
+    s.textIndent = block.firstIndent > 0 ? `${(block.firstIndent * pxPerPt) / ed.fit}px` : "0";
+    const [cr, cg, cb] = block.color;
+    s.color = `rgb(${cr} ${cg} ${cb})`;
+    s.background = cr + cg + cb > 600 ? "#333" : "#fff";
+    this.fitHeight(ed);
   }
 
   /** v1.17: pauses pointer events / hides overlay when an annotation sub-tool is active inside Rediger. */
@@ -361,13 +484,18 @@ export class EditOverlay {
   }
 
   editingId(): string | null {
-    if (!this.editor) return null;
+    if (!this.editor) return this.pending?.id ?? null;
     return this.editor.id ?? "__new__";
   }
 
   private finishEditor(commit: boolean): boolean {
+    const waiting = this.pending !== null;
+    this.pending = null;
     const ed = this.editor;
-    if (!ed) return false;
+    if (!ed) {
+      if (waiting) this.d.textEditorChanged();
+      return waiting;
+    }
     this.editor = null; // first: removing the field may fire blur
     const value = ed.input.value;
     ed.input.remove();
@@ -375,7 +503,20 @@ export class EditOverlay {
       if (commit && value.trim().length > 0) ed.onCommit?.(value);
       else ed.onCancel?.();
     } else if (commit && value !== ed.original) {
-      void this.d.editText(value);
+      // v1.19: målet sendes med, så et klik på et andet objekt ikke flytter rettelsen derhen.
+      void this.d.editText(value, ed.id === null ? undefined : { id: ed.id, page: ed.page }).then((ok) => {
+        // Afvist (fx ikke plads): vis feltet igen med brugerens tekst, så intet går tabt.
+        if (ok || !this.d.textRejected?.()) return;
+        const o = this.d.objects(ed.page)?.find((x) => x.id === ed.id);
+        if (!o) return;
+        if (this.editor || this.pending) {
+          // Et andet felt er åbent: gem teksten som udkast til næste gang.
+          if (ed.id !== null) this.drafts.set(ed.id, value);
+          this.d.notify?.("Din tekst kunne ikke gemmes. Den er husket og vises, når du åbner afsnittet igen.");
+          return;
+        }
+        this.showTextEditor(ed.page, o, ed.block ?? null, value, ed.original);
+      });
     }
     this.d.textEditorChanged();
     return true;
@@ -837,6 +978,10 @@ export class EditOverlay {
       s.width = "auto";
       const px = (hVp * r.height) / v.height;
       s.setProperty("--bjpdf-edit-text-size", `${Math.max(px, 12)}px`);
+      return;
+    }
+    if (ed.block) {
+      this.placeBlockEditor(p, ed, ed.block);
       return;
     }
     const o = this.d.objects(ed.page)?.find((x) => x.id === ed.id);

@@ -21,6 +21,23 @@ export interface ObjInfo {
   invisible?: boolean; // render mode 3, e.g. the OCR layer of a scanned page (RED-022)
 }
 
+/** v1.19: det tekstafsnit, et tekstobjekt hører til. */
+export interface BlockInfo {
+  /** Afsnittets tekst; "\n" er faste linjeskift. */
+  text: string;
+  /** Venstre, bund, ombrydningskant, top (PDF-punkter). */
+  box: Bounds;
+  baseline: number;
+  leading: number;
+  size: number;
+  fontName: string;
+  color: [number, number, number];
+  align: "left" | "justify" | "center" | "right";
+  firstIndent: number;
+  /** Nuværende linjer med bredde i punkter (til kalibrering af redigeringsfeltet). */
+  lines: { text: string; width: number }[];
+}
+
 export interface ProbeResult {
   pages: number;
   signatures: number;
@@ -48,6 +65,10 @@ export type Tx =
   | { op: "restore"; detachToken: string }
   | { op: "editText"; id: string; text: string }
   | { op: "swap"; id: string; detachToken: string }
+  /** v1.19: ret hele afsnittet, ombryd og skub efterfølgende indhold. */
+  | { op: "editParagraph"; id: string; text: string }
+  /** v1.19: fortryd/gentag et helt afsnitstrin i ét. */
+  | { op: "toggleBlock"; detachToken: string }
   | { op: "replaceImage"; id: string; width: number; height: number; rgba: Uint8Array }
   | { op: "addText"; page: number; x: number; y: number; text: string; fontSize: number; color: [number, number, number, number] }
   | { op: "addImage"; page: number; width: number; height: number; rgba: Uint8Array; x: number; y: number; drawWidth: number; drawHeight: number };
@@ -85,7 +106,19 @@ export interface EditTextResult extends DetachResult {
   usedFallbackFont: boolean;
 }
 
-export type TxResult<T extends Tx> = T extends { op: "scale" | "transform" | "setMatrix" }
+export interface BlockResult extends DetachResult {
+  /** `changed` er hele sidens objektliste. */
+  page: number;
+  /** Objektet, der bør være markeret bagefter. */
+  selectId: string | null;
+  usedFallbackFont: boolean;
+  /** Understregning/gennemstregning blev ikke flyttet med. */
+  decorKept?: boolean;
+}
+
+export type TxResult<T extends Tx> = T extends { op: "editParagraph" | "toggleBlock" }
+  ? BlockResult
+  : T extends { op: "scale" | "transform" | "setMatrix" }
   ? MatrixResult
   : T extends { op: "remove" }
     ? RemoveResult

@@ -412,6 +412,20 @@ function createWindow(): void {
     closeGuardReady = false;
     closeGuard.reset();
   });
+  // v1.19: højrekliksmenu i tekstfelter (klip, kopiér, sæt ind, markér alt). Tastaturgenvejene virker uden menu.
+  win.webContents.on("context-menu", (_event, params) => {
+    if (!params.isEditable) return;
+    Menu.buildFromTemplate([
+      { role: "undo", label: "Fortryd" },
+      { role: "redo", label: "Gentag" },
+      { type: "separator" },
+      { role: "cut", label: "Klip" },
+      { role: "copy", label: "Kopiér" },
+      { role: "paste", label: "Sæt ind" },
+      { type: "separator" },
+      { role: "selectAll", label: "Markér alt" },
+    ]).popup({ window: win });
+  });
   win.webContents.on("render-process-gone", (_event, details) => {
     closeGuardReady = false;
     closeGuard.reset();

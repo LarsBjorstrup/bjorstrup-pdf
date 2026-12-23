@@ -111,7 +111,7 @@ test("RED-019a / RED-055 / RED-056: ret tekstlinje (inline + API) og fortryd/gen
   const input = page.locator(".bjpdf-edit-text-input");
   await expect(input).toBeVisible();
   await input.fill("Rettet linje æøå ÆØÅ");
-  await input.press("Enter");
+  await input.press("Control+Enter"); // v1.19: Enter er ny linje i afsnitsfeltet
   await page.evaluate(() => window.__folioTest!.edit.waitIdle());
 
   let after = (await page.evaluate(() => window.__folioTest!.edit.listObjects(1))).find((o) => o.id === line!.id);

@@ -1,5 +1,6 @@
 import {
   EditWorkerError,
+  type BlockInfo,
   type ExtractedObject,
   type ObjInfo,
   type ProbeResult,
@@ -122,6 +123,11 @@ export class EditClient {
       }
     }
     return this.enqueue(() => this.call<TxResult<T>>("apply", [sessionId, wire], transfer));
+  }
+
+  /** v1.19: afsnittet, tekstobjektet hører til. */
+  blockAt(sessionId: string, id: string): Promise<BlockInfo | null> {
+    return this.enqueue(() => this.call<BlockInfo | null>("blockAt", [sessionId, id]));
   }
 
   /** v1.18: extracts full pixel data or text metadata of an object (runs in the mutation queue). */

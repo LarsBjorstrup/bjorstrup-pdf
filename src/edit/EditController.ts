@@ -66,6 +66,7 @@ export const NOT_APPLIED = "Your latest content edits could not be applied to th
 export const ENGINE_STOPPED = "The editing engine stopped, so page content editing has ended. Moves that were not yet shown on the page are lost.";
 export const INVISIBLE_TEXT = "This text is an invisible layer (scanned page) and can't be edited.";
 export const TEXT_OVERLAP = "The edited line overlaps another element or extends beyond the page. Press Ctrl+Z to undo.";
+export const TEXT_EDIT_STATUS = "Ret tekst: Enter = ny linje · Ctrl+Enter eller klik udenfor = gem · Esc = annullér";
 /** v1.15 (RED-057): mindst 50 trin. */
 export const MAX_UNDO = 100;
 const RELOAD_DEBOUNCE_MS = 60;
@@ -84,6 +85,8 @@ type UndoEntry =
   | { kind: "delete"; id: string; page: number; detachToken: string | null }
   /** `detachToken` holder altid den version, der ikke står på siden. */
   | { kind: "editText" | "replaceImage"; id: string; page: number; detachToken: string }
+  /** v1.19: et helt afsnit (ombrydning og skub) som ét trin. */
+  | { kind: "block"; page: number; detachToken: string; before: string; after: string | null }
   /** v1.17: `detachToken` holder det indsatte objekt efter Fortryd (klar til Gentag); null mens det står på siden. */
   | { kind: "add"; id: string; page: number; detachToken: string | null }
   /**
@@ -202,6 +205,10 @@ export class EditController {
   private lastReloadStart = -Infinity;
   private closing = false;
   private idleWaiters: (() => void)[] = [];
+
+  private status: string | null = null;
+  /** v1.19: seneste tekstrettelse blev afvist (feltet åbnes igen). */
+  private rejected = false;
 
   constructor(host: EditHost, clientFactory?: () => EditClient) {
     this.host = host;
@@ -533,8 +540,9 @@ export class EditController {
   }
 
   /** v1.15 (RED-020/021/022): erstatter teksten i det valgte tekstobjekt. */
-  async editTextSelected(newText: string): Promise<boolean> {
-    const o = this.selectedObj();
+  async editTextSelected(newText: string, target?: { id: string; page: number }): Promise<boolean> {
+    this.rejected = false;
+    const o = target ? this.cache.get(target.page)?.find((x) => x.id === target.id) : this.selectedObj();
     if (!this.st.active || !this.sid || !o || o.type !== "text") return false;
     if (o.invisible) {
       this.host.toast(INVISIBLE_TEXT, "info");
@@ -543,7 +551,27 @@ export class EditController {
     if (newText === (o.text ?? "")) return false;
     const { id, page } = o;
     return this.edit(async (c, sid) => {
-      const res = await c.apply(sid, { op: "editText", id, text: newText });
+      try {
+        const res = await c.apply(sid, { op: "editParagraph", id, text: newText });
+        if (this.sid !== sid) return null;
+        this.cache.set(page, res.changed);
+        // Har brugeren imens valgt noget andet, røres den markering (og dens felt) ikke.
+        if (this.st.selectedId === id || !this.st.selectedId) this.reselect(res.selectId ?? id, page);
+        if (res.usedFallbackFont) this.host.toast("Den oprindelige skrifttype manglede tegn – en standardskrift er brugt.", "info");
+        if ((this.annots.get(page)?.length ?? 0) > 0) this.host.toast("Noter og links på siden flytter ikke med teksten – tjek deres placering.", "info");
+        if (res.decorKept) this.host.toast("Understregning eller streger flytter ikke med teksten – tjek deres placering.", "info");
+        return { kind: "block", page, detachToken: res.detachToken, before: id, after: res.selectId };
+      } catch (e) {
+        const code = e instanceof EditWorkerError ? e.code : "";
+        if (code === "overflow" || code === "invalid_text") {
+          this.rejected = true;
+          this.host.toast(errText(e), "error");
+          return null;
+        }
+        if (code !== "no_block") throw e;
+      }
+      // Drejet tekst/side: ret kun det enkelte tekstobjekt som før.
+      const res = await c.apply(sid, { op: "editText", id, text: newText.replace(/\s*\n\s*/g, " ") });
       if (this.sid !== sid) return null;
       this.merge(res.changed);
       this.checkFit(page, id);
@@ -1157,7 +1185,14 @@ export class EditController {
       move: (dx, dy) => this.moveSelected(dx, dy),
       moveToPage: (targetPageIndex, x, y) => this.moveSelectedToPage(targetPageIndex + 1, x, y).then(() => undefined),
       scale: (sx, sy, anchorX, anchorY) => this.scaleSelected(sx, sy, anchorX, anchorY).then(() => undefined),
-      editText: (text) => this.editTextSelected(text),
+      editText: (text, target) => this.editTextSelected(text, target),
+      block: async (id) => {
+        const c = this.client;
+        const sid = this.sid;
+        return c && sid ? c.blockAt(sid, id) : null;
+      },
+      textRejected: () => this.rejected,
+      notify: (message) => this.host.toast(message, "info"),
       placeText: (pageIndex, x, y) => {
         if (!this.overlay || !this.st.active || this.st.paused) return;
         const size = this.newTextFontSize;
@@ -1178,6 +1213,9 @@ export class EditController {
         );
       },
       textEditorChanged: () => {
+        if (this.st.active) {
+          this.host.setStatus(this.overlay?.editingId() ? TEXT_EDIT_STATUS : this.st.selectedId ? this.status : EDIT_STATUS);
+        }
         this.emit();
       },
     };
@@ -1266,6 +1304,14 @@ export class EditController {
 
   private async runStep(c: EditClient, sid: string, s: UndoEntry, undo: boolean): Promise<void> {
     switch (s.kind) {
+      case "block": {
+        const res = await c.apply(sid, { op: "toggleBlock", detachToken: s.detachToken });
+        if (this.sid !== sid) return;
+        this.cache.set(s.page, res.changed);
+        const id = undo ? s.before : s.after;
+        if (id) this.reselect(id, s.page);
+        return;
+      }
       case "move": {
         const k = undo ? -1 : 1;
         const res = await c.apply(sid, { op: "translate", id: s.id, dx: k * s.dx, dy: k * s.dy });
@@ -1476,6 +1522,7 @@ export class EditController {
     if (editing !== null && editing !== id) this.overlay?.closeTextEditor(false);
     this.st.selectedId = id;
     this.selPage = page;
+    this.status = status;
     this.host.setStatus(status);
     this.emit();
   }

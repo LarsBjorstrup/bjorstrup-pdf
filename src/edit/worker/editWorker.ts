@@ -102,6 +102,10 @@ function tx(v: unknown): Tx {
       return { op: "restore", detachToken: str(t.detachToken, "tx.detachToken") };
     case "editText":
       return { op: "editText", id: str(t.id, "tx.id"), text: str(t.text, "tx.text") };
+    case "editParagraph":
+      return { op: "editParagraph", id: str(t.id, "tx.id"), text: str(t.text, "tx.text") };
+    case "toggleBlock":
+      return { op: "toggleBlock", detachToken: str(t.detachToken, "tx.detachToken") };
     case "swap":
       return { op: "swap", id: str(t.id, "tx.id"), detachToken: str(t.detachToken, "tx.detachToken") };
     case "replaceImage":
@@ -169,6 +173,8 @@ async function dispatch(method: string, args: unknown[]): Promise<Outcome> {
       const sessionId = str(args[0], "sessionId");
       return { result: e.apply(sessionId, tx(args[1])) };
     }
+    case "blockAt":
+      return { result: e.blockAt(str(args[0], "sessionId"), str(args[1], "id")) };
     case "extractObject": {
       const extracted = e.extractObject(str(args[0], "sessionId"), str(args[1], "id"));
       return extracted.type === "image"

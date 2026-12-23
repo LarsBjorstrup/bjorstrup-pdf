@@ -261,7 +261,7 @@ test("v1.18 (4): Ctrl+C, Ctrl+X og Ctrl+V på tekstobjekt (æøå ÆØÅ) på tv
   expect((await page.evaluate(() => window.__folioTest!.edit.listObjects(2))).filter((o) => o.text === "Side 1 tekst: æøå ÆØÅ")).toHaveLength(2);
 });
 
-test("v1.18 (5): Normal Ctrl+C/Ctrl+V inde i inline-tekstredigering (<input>) opsnappes ikke af objekt-clipboard", async () => {
+test("v1.18 (5): Normal Ctrl+C/Ctrl+V inde i inline-tekstredigering (tekstfeltet) opsnappes ikke af objekt-clipboard", async () => {
   const dir = tmpDir();
   const file = await makeTwoPageFile(dir, "inline-clipboard.pdf");
   l = await launch(tmpDir("folio-profile-"));
@@ -279,7 +279,7 @@ test("v1.18 (5): Normal Ctrl+C/Ctrl+V inde i inline-tekstredigering (<input>) op
 
   // Åbn inline tekstredigering -> hele teksten er valgt i <input>
   expect(await page.evaluate(() => window.__folioTest!.edit.startInlineTextEdit())).toBe(true);
-  const input = page.locator("input.bjpdf-edit-text-input");
+  const input = page.locator("textarea.bjpdf-edit-text-input");
   await expect(input).toBeVisible();
   await expect(input).toBeFocused();
 
@@ -289,10 +289,12 @@ test("v1.18 (5): Normal Ctrl+C/Ctrl+V inde i inline-tekstredigering (<input>) op
   await page.keyboard.type(" + ");
   await page.keyboard.press("Control+v");
   await expect(input).toHaveValue("Side 1 tekst: æøå ÆØÅ + Side 1 tekst: æøå ÆØÅ");
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("Control+Enter");
   await page.evaluate(() => window.__folioTest!.edit.waitIdle());
 
   const afterObjs = await page.evaluate(() => window.__folioTest!.edit.listObjects(1));
-  expect(afterObjs.length).toBe(beforeCount);
-  expect(afterObjs.some((o) => o.text === "Side 1 tekst: æøå ÆØÅ + Side 1 tekst: æøå ÆØÅ")).toBe(true);
+  // v1.19: den lange linje ombrydes nu inden for siden (to linjer i stedet for én ud over kanten).
+  expect(afterObjs.length).toBe(beforeCount + 1);
+  expect(afterObjs.map((o) => o.text).join(" ")).toBe("Side 1 tekst: æøå ÆØÅ + Side 1 tekst: æøå ÆØÅ");
+  for (const o of afterObjs) expect(o.bounds[2]).toBeLessThanOrEqual(420 - 36);
 });
