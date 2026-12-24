@@ -6,11 +6,14 @@ import type { Box, PdfRect, ViewportLike } from "../lib/signatureGeometry";
 import { detectSignatureTargets, documentHasDigitalSignature } from "./signatureDetect";
 import type { SignatureSuggestion } from "./signatureDetect";
 import type { SignatureHost } from "./types";
+import type { PenInk } from "../pen/penInk";
+import { InkImage } from "./InkImage";
 
 export interface PlacementImage {
   dataUrl: string;
   width: number;
   height: number;
+  ink?: PenInk;
 }
 
 export interface SignaturePlacementHandle {
@@ -345,7 +348,8 @@ const SignaturePlacement = forwardRef<SignaturePlacementHandle, SignaturePlaceme
               onPointerCancel={endDrag}
               onKeyDown={onKeyDown}
             >
-              <img src={image.dataUrl} alt="Signature" draggable={false} style={{ display: "block", width: "100%", height: "100%", pointerEvents: "none" }} />
+              <InkImage src={image.dataUrl} alt="Signature" hard={image.ink?.aa === false} fit="fill"
+                style={{ display: "block", width: "100%", height: "100%", pointerEvents: "none" }} />
               {CORNERS.map((c) => (
                 <span key={c} className={`sig-handle sig-handle-${c}`} aria-hidden="true" onPointerDown={(e) => startDrag(e, c)} />
               ))}

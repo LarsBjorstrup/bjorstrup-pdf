@@ -5,6 +5,7 @@ import type { ToolParams } from "../viewer/ViewerController";
 import { Icon, IconButton } from "./Icon";
 import type { IconName } from "./Icon";
 import { Popover } from "./Popover";
+import { PenOptions } from "../pen/PenOptions";
 
 export interface ToolbarActions {
   open(): void;
@@ -72,7 +73,7 @@ export interface ToolbarProps {
   onToggleEdit(): void;
 }
 
-const PEN_COLORS = [
+const TEXT_COLORS = [
   { name: "Ink black", value: "#1F1D1A" },
   { name: "Forest", value: "#2D5A43" },
   { name: "Blue", value: "#234B6E" },
@@ -266,6 +267,11 @@ export function ToolPill(p: ToolbarProps) {
 
   return (
     <div ref={pillRef} className="tool-pill" role="toolbar" aria-label="Redigeringsværktøjer">
+      {isDraw && on && (
+        <div className="pen-bar" role="group" aria-label="Pen">
+          <PenOptions kind="draw" value={p.params.pen} onChange={(v) => a.param("pen", v)} />
+        </div>
+      )}
       <div className="tb-group tools" aria-label="Indholdsværktøjer" role="group">
         <IconButton icon="cursor" label="Vælg" shortcut="V" active={isSelect} disabled={!on}
           onClick={() => a.tool("select")} />
@@ -276,7 +282,7 @@ export function ToolPill(p: ToolbarProps) {
             {() => (
               <div className="tool-options">
                 <span className="opt-label">Farve</span>
-                <Swatches colors={PEN_COLORS} value={p.params.textColor} onChange={(v) => a.param("textColor", v)} />
+                <Swatches colors={TEXT_COLORS} value={p.params.textColor} onChange={(v) => a.param("textColor", v)} />
                 <label className="opt-label" htmlFor="text-size">Størrelse</label>
                 <select id="text-size" value={p.params.textSize} onChange={(e) => a.param("textSize", Number(e.currentTarget.value))}>
                   {TEXT_SIZES.map((s) => <option key={s} value={s}>{s} pt</option>)}
@@ -304,16 +310,9 @@ export function ToolPill(p: ToolbarProps) {
         <div className="tool-split">
           <IconButton icon="pen" label="Tegn" shortcut="D" active={isDraw} disabled={!on}
             onClick={() => a.tool(isDraw ? "select" : "draw")} />
-          <Popover label="Tegneindstillinger" disabled={!on}>
-            {() => (
-              <div className="tool-options">
-                <span className="opt-label">Farve</span>
-                <Swatches colors={PEN_COLORS} value={p.params.inkColor} onChange={(v) => a.param("inkColor", v)} />
-                <label className="opt-label" htmlFor="ink-thickness">Tykkelse · {p.params.inkThickness} pt</label>
-                <input id="ink-thickness" type="range" min={1} max={20} value={p.params.inkThickness}
-                  onChange={(e) => a.param("inkThickness", Number(e.currentTarget.value))} />
-              </div>
-            )}
+          {/* v1.23: mens Tegn er valgt, står pennevalget i .pen-bar; popoveren dubleres ikke. */}
+          <Popover label="Tegneindstillinger" disabled={!on || isDraw}>
+            {() => <PenOptions kind="draw" value={p.params.pen} onChange={(v) => a.param("pen", v)} />}
           </Popover>
         </div>
         <IconButton icon="sign" label="Underskrift" shortcut="G" active={isSign} disabled={!on}

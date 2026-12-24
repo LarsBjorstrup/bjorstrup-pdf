@@ -83,7 +83,7 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
       busyRef.current = true;
       setBusy(true);
       try {
-        await hostRef.current.viewer.addStampFromDataUrl({ pageIndex, rect, dataUrl: sig.dataUrl, altText: "Signature" });
+        await hostRef.current.viewer.addStampFromDataUrl({ pageIndex, rect, dataUrl: sig.dataUrl, altText: "Signature", ...(sig.ink ? { ink: sig.ink } : {}) });
         if (hostRef.current.isTest) {
           const list = signatureTestRegistry.approvedSignatures ?? [];
           list.push({ pageIndex, rect: [...rect] });
@@ -101,7 +101,7 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
       // Saved for reuse only now that the user approved and the stamp exists.
       if (sig.remember) {
         try {
-          await saveSignature({ dataUrl: sig.dataUrl, width: sig.width, height: sig.height, savedAt: Date.now() });
+          await saveSignature({ dataUrl: sig.dataUrl, width: sig.width, height: sig.height, savedAt: Date.now(), ...(sig.ink ? { ink: sig.ink } : {}) });
         } catch {
           notify("The signature was added, but it could not be saved for reuse.", "error");
         }

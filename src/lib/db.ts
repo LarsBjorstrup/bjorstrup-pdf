@@ -1,4 +1,5 @@
 // IndexedDB persistence with a single cached connection. All helpers fail soft (log + fallback).
+import type { PenInk } from "../pen/penInk";
 
 export type ScaleSetting = number | string;
 
@@ -33,6 +34,8 @@ export interface SavedSignature {
   width: number;
   height: number;
   savedAt: number;
+  /** v1.23: penne-data for en tegnet underskrift. */
+  ink?: PenInk;
 }
 
 type StoreName = "recent" | "session" | "prefs" | "signature";

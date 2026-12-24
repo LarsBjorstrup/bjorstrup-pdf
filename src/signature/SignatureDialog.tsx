@@ -1,10 +1,16 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { ChangeEvent } from "react";
 import { Modal } from "../components/Modal";
 import { forgetSignature, getSavedSignature } from "../lib/db";
 import type { SavedSignature } from "../lib/db";
 import CameraCapture, { stopAllCameraTracks } from "./CameraCapture";
-import { loadImageFile, processSignature } from "./process";
+import { DrawPad, padOutline, PAD_EXPORT_SCALE, PAD_HEIGHT, PAD_WIDTH, type Stroke } from "./DrawPad";
+import { PenOptions } from "../pen/PenOptions";
+import { isPenInk, makeInk, renderInkCanvas } from "../pen/penInk";
+import { loadPen, normalizePen, savePen, type PenSettings } from "../pen/penSettings";
+import { transformOutline } from "../pen/strokeGeometry";
+import { InkImage } from "./InkImage";
+import { imageLikeToDataUrl, loadImageFile, processSignature } from "./process";
 import type { ProcessOptions, ProcessedSignature, QuarterTurn } from "./process";
 
 export interface SignatureResult extends ProcessedSignature {
@@ -22,14 +28,6 @@ interface SignatureDialogProps {
 
 type Tab = "draw" | "import" | "camera" | "saved";
 
-interface StrokePoint {
-  x: number;
-  y: number;
-  /** Line width in pad units (pressure-aware). */
-  w: number;
-}
-type Stroke = readonly StrokePoint[];
-
 interface Adjust {
   threshold: number;
   contrast: number;
@@ -38,7 +36,7 @@ interface Adjust {
 }
 
 type PreviewInput =
-  | { kind: "strokes"; strokes: readonly Stroke[] }
+  | { kind: "strokes"; strokes: readonly Stroke[]; pen: PenSettings }
   | { kind: "image"; image: ImageData; options: ProcessOptions };
 
 interface PreviewState {
@@ -52,165 +50,53 @@ type PreviewMap = Partial<Record<Tab, PreviewState>>;
 
 const BASE_TABS: readonly Tab[] = ["draw", "import", "camera"];
 const TAB_LABELS: Readonly<Record<Tab, string>> = { draw: "Draw", import: "Import", camera: "Camera", saved: "Saved" };
-const PAD_WIDTH = 600;
-const PAD_HEIGHT = 200;
-const PAD_EXPORT_SCALE = 2;
-const INK = "#1a1a1a";
 const PROCESS_DELAY_MS = 120;
 const NEXT_TURN: Readonly<Record<QuarterTurn, QuarterTurn>> = { 0: 90, 90: 180, 180: 270, 270: 0 };
 const IMPORT_ADJUST: Adjust = { threshold: 170, contrast: 0, flip: false, rotate: 0 };
 /** Flip defaults on to correct the mirroring of user-facing cameras. */
 const CAMERA_ADJUST: Adjust = { threshold: 150, contrast: 30, flip: true, rotate: 0 };
-const DRAW_OPTIONS: ProcessOptions = { removeBackground: false, threshold: 0, contrast: 0, flip: false, rotate: 0 };
+/** Tegnede underskrifter beskæres som processSignature: alfa over 8, 4 px luft. */
+const DRAW_TRIM_ALPHA = 8;
+const DRAW_TRIM_PADDING = 4;
 const NO_INK = "No ink was found. Adjust the threshold or contrast, or try another image.";
 
-function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, from: number): void {
-  ctx.strokeStyle = INK;
-  ctx.fillStyle = INK;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  const first = stroke[0];
-  if (!first) return;
-  if (stroke.length === 1) {
-    ctx.beginPath();
-    ctx.arc(first.x, first.y, first.w / 2, 0, Math.PI * 2);
-    ctx.fill();
-    return;
-  }
-  for (let i = Math.max(1, from); i < stroke.length; i++) {
-    const a = stroke[i - 1];
-    const b = stroke[i];
-    if (!a || !b) continue;
-    ctx.lineWidth = (a.w + b.w) / 2;
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-  }
-}
-
-function drawStrokes(ctx: CanvasRenderingContext2D, strokes: readonly Stroke[]): void {
-  for (const stroke of strokes) drawStroke(ctx, stroke, 0);
-}
-
-/** Renders strokes on a transparent canvas at export resolution. */
-function strokesToImageData(strokes: readonly Stroke[]): ImageData {
-  const canvas = document.createElement("canvas");
-  canvas.width = PAD_WIDTH * PAD_EXPORT_SCALE;
-  canvas.height = PAD_HEIGHT * PAD_EXPORT_SCALE;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+/**
+ * Tegnet underskrift: billedet plus penne-data, så den gemmes skarpt (vektor eller hårde pixels).
+ * Beskæringen beregnes her og bruges både til billedet og til vektorens forskydning, så de to dækker
+ * hinanden præcist (review P3-2). Før kom forskydningen fra autoTrim's box, som kunne afvige fra udsnittet.
+ */
+function drawnSignature(strokes: readonly Stroke[], pen: PenSettings): ProcessedSignature | null {
+  const width = PAD_WIDTH * PAD_EXPORT_SCALE;
+  const height = PAD_HEIGHT * PAD_EXPORT_SCALE;
+  const outline = padOutline(strokes, pen);
+  const ctx = renderInkCanvas(outline, width, height, pen.color, pen.antialias).getContext("2d");
   if (!ctx) throw new Error("Canvas is unavailable.");
-  ctx.scale(PAD_EXPORT_SCALE, PAD_EXPORT_SCALE);
-  drawStrokes(ctx, strokes);
-  return ctx.getImageData(0, 0, canvas.width, canvas.height);
-}
-
-function toPoint(canvas: HTMLCanvasElement, e: PointerEvent): StrokePoint {
-  const r = canvas.getBoundingClientRect();
-  // Map against the content box: the pad border is not part of the drawing surface.
-  const bx = canvas.clientLeft;
-  const by = canvas.clientTop;
-  const width = r.width - 2 * bx;
-  const height = r.height - 2 * by;
-  const pressure = e.pointerType !== "mouse" && e.pressure > 0 ? e.pressure : 0.5;
-  return {
-    x: ((e.clientX - r.left - bx) * PAD_WIDTH) / Math.max(1, width),
-    y: ((e.clientY - r.top - by) * PAD_HEIGHT) / Math.max(1, height),
-    w: 0.8 + pressure * 4.4,
+  const { data } = ctx.getImageData(0, 0, width, height);
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0, i = y * width * 4 + 3; x < width; x++, i += 4) {
+      if ((data[i] ?? 0) <= DRAW_TRIM_ALPHA) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < 0) return null;
+  const bx = Math.max(0, minX - DRAW_TRIM_PADDING);
+  const by = Math.max(0, minY - DRAW_TRIM_PADDING);
+  const box = {
+    x: bx,
+    y: by,
+    width: Math.min(width, maxX + 1 + DRAW_TRIM_PADDING) - bx,
+    height: Math.min(height, maxY + 1 + DRAW_TRIM_PADDING) - by,
   };
-}
-
-interface DrawPadProps {
-  strokes: readonly Stroke[];
-  onChange(next: readonly Stroke[]): void;
-}
-
-function DrawPad({ strokes, onChange }: DrawPadProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const active = useRef<{ pointerId: number; points: StrokePoint[] } | null>(null);
-  const [inking, setInking] = useState(false);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
-    canvas.width = Math.round(PAD_WIDTH * dpr);
-    canvas.height = Math.round(PAD_HEIGHT * dpr);
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawStrokes(ctx, strokes);
-  }, [strokes]);
-
-  const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>): void => {
-    if (active.current || (e.pointerType === "mouse" && e.button !== 0)) return;
-    e.preventDefault();
-    const canvas = e.currentTarget;
-    // Defekt D5: fokus uden at rulle, så et klik på feltet aldrig flytter visningen.
-    canvas.focus({ preventScroll: true });
-    canvas.setPointerCapture(e.pointerId);
-    const point = toPoint(canvas, e.nativeEvent);
-    active.current = { pointerId: e.pointerId, points: [point] };
-    setInking(true);
-    const ctx = canvas.getContext("2d");
-    if (ctx) drawStroke(ctx, [point], 0);
-  };
-
-  const onPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>): void => {
-    const stroke = active.current;
-    if (!stroke || stroke.pointerId !== e.pointerId) return;
-    const canvas = e.currentTarget;
-    const native = e.nativeEvent;
-    const batch = typeof native.getCoalescedEvents === "function" ? native.getCoalescedEvents() : [];
-    const from = stroke.points.length;
-    for (const ev of batch.length ? batch : [native]) stroke.points.push(toPoint(canvas, ev));
-    const ctx = canvas.getContext("2d");
-    if (ctx) drawStroke(ctx, stroke.points, from);
-  };
-
-  const finish = (e: ReactPointerEvent<HTMLCanvasElement>): void => {
-    const stroke = active.current;
-    if (!stroke || stroke.pointerId !== e.pointerId) return;
-    active.current = null;
-    setInking(false);
-    onChange([...strokes, stroke.points]);
-  };
-
-  const showHint = !strokes.length && !inking;
-
-  return (
-    <>
-      <div className="sig-pad-wrap">
-        <canvas
-          ref={canvasRef}
-          className="sig-pad"
-          width={PAD_WIDTH}
-          height={PAD_HEIGHT}
-          style={{ touchAction: "none" }}
-          tabIndex={0}
-          role="img"
-          aria-label="Signature drawing area. Draw with a mouse, pen or finger."
-          data-testid="sig-pad"
-          onMouseDown={(e) => e.preventDefault()}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={finish}
-          onPointerCancel={finish}
-        />
-        <span className="sig-pad-hint" data-testid="sig-pad-hint" aria-hidden="true" style={{ visibility: showHint ? "visible" : "hidden" }}>
-          Sign here
-        </span>
-      </div>
-      <div className="sig-row">
-        <button type="button" className="sig-btn" data-testid="sig-undo" disabled={!strokes.length} onClick={() => onChange(strokes.slice(0, -1))}>
-          Undo stroke
-        </button>
-        <button type="button" className="sig-btn" data-testid="sig-clear" disabled={!strokes.length} onClick={() => onChange([])}>
-          Clear
-        </button>
-      </div>
-    </>
-  );
+  const image = ctx.getImageData(box.x, box.y, box.width, box.height);
+  const ink = makeInk(transformOutline(outline, 1, -box.x, -box.y), box.width, box.height, pen.color, pen.antialias);
+  return { dataUrl: imageLikeToDataUrl(image), width: box.width, height: box.height, box, ink };
 }
 
 interface AdjustControlsProps {
@@ -277,6 +163,12 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
   const [cameraSource, setCameraSource] = useState<ImageData | null>(null);
   const [cameraAdjust, setCameraAdjust] = useState<Adjust>(CAMERA_ADJUST);
   const [remember, setRemember] = useState(false);
+  const [pen, setPen] = useState<PenSettings>(() => loadPen("sign"));
+  const changePen = (next: PenSettings): void => {
+    const valid = normalizePen(next, "sign");
+    setPen(valid);
+    savePen("sign", valid);
+  };
   const [previews, setPreviews] = useState<PreviewMap>({});
   const importToken = useRef(0);
 
@@ -299,7 +191,7 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
   const input = useMemo<PreviewInput | null>(() => {
     switch (tab) {
       case "draw":
-        return strokes.length ? { kind: "strokes", strokes } : null;
+        return strokes.length ? { kind: "strokes", strokes, pen } : null;
       case "import":
         return importSource ? { kind: "image", image: importSource, options: { removeBackground: true, ...importAdjust } } : null;
       case "camera":
@@ -307,7 +199,7 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
       case "saved":
         return null;
     }
-  }, [tab, strokes, importSource, importAdjust, cameraSource, cameraAdjust]);
+  }, [tab, strokes, pen, importSource, importAdjust, cameraSource, cameraAdjust]);
 
   useEffect(() => {
     if (!input) return;
@@ -318,7 +210,7 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
         let next: PreviewState;
         try {
           const result =
-            input.kind === "strokes" ? processSignature(strokesToImageData(input.strokes), DRAW_OPTIONS) : processSignature(input.image, input.options);
+            input.kind === "strokes" ? drawnSignature(input.strokes, input.pen) : processSignature(input.image, input.options);
           next = { input, result, error: result ? null : NO_INK };
         } catch (err) {
           next = { input, result: null, error: errorMessage(err, "The signature could not be processed.") };
@@ -346,7 +238,9 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
     if (!next.length) dropPreview("draw");
   };
 
-  const savedResult: ProcessedSignature | null = saved ? { dataUrl: saved.dataUrl, width: saved.width, height: saved.height } : null;
+  const savedResult: ProcessedSignature | null = saved
+    ? { dataUrl: saved.dataUrl, width: saved.width, height: saved.height, ...(isPenInk(saved.ink) ? { ink: saved.ink } : {}) }
+    : null;
   // May be stale while a newer preview is processed; only `current` may be used.
   const entry = tab === "saved" || !input ? null : (previews[tab] ?? null);
   const current = entry && entry.input === input ? entry : null;
@@ -441,7 +335,12 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
         ))}
       </div>
       <div className="sig-tabpanel" role="tabpanel" id={`${baseId}-panel`} aria-labelledby={`${baseId}-tab-${tab}`}>
-        {tab === "draw" && <DrawPad strokes={strokes} onChange={changeStrokes} />}
+        {tab === "draw" && (
+          <>
+            <PenOptions kind="sign" value={pen} onChange={changePen} />
+            <DrawPad pen={pen} strokes={strokes} onChange={changeStrokes} />
+          </>
+        )}
         {tab === "import" && (
           <>
             <label className="sig-file">
@@ -467,7 +366,7 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
       </div>
       <div className="sig-preview" data-testid="sig-preview" aria-live="polite">
         {shownResult ? (
-          <img src={shownResult.dataUrl} alt="Signature preview" data-testid="sig-preview-img" />
+          <InkImage src={shownResult.dataUrl} alt="Signature preview" testId="sig-preview-img" hard={shownResult.ink?.aa === false} fit="contain" />
         ) : previewError ? (
           <p className="sig-error">
             {previewError}

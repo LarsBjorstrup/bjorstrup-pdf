@@ -149,6 +149,7 @@ export default function App({
   const sessionTimer = useRef(0);
   const updateNotified = useRef(false);
   const { toasts, notify, dismiss, lastToast } = useToasts();
+  const penError = useStableCallback((message: string) => notify(`The stroke could not be added. ${message}`, "error"));
   // v1.13–v1.17: én EditController pr. vindue (indholdsredigering + indsæt tekst/billede).
   const editRef = useRef<EditController | null>(null);
   const [edit, setEdit] = useState<EditState | null>(null);
@@ -265,6 +266,7 @@ export default function App({
       }),
       c.events.on("rotationchange", (e) => setRotation(e.rotation)),
       c.events.on("statechange", setEditor),
+      c.events.on("penerror", (e) => penError(e.message)),
       c.events.on("viewarea", () => scheduleSession()),
       c.events.on("documentchange", (e) => {
         setDocId((n) => n + 1);
@@ -278,7 +280,7 @@ export default function App({
       ctrlRef.current = null;
       void c.destroy();
     };
-  }, [scheduleSession]);
+  }, [scheduleSession, penError]);
 
   const editToast = useStableCallback((m: string, kind?: "info" | "error") => notify(m, kind ?? "info"));
   useEffect(() => {
@@ -297,7 +299,7 @@ export default function App({
       ec.dispose();
       setEdit(null);
     };
-  }, [controller, editToast]);
+  }, [controller, editToast, lastToast, notify]);
 
   useEffect(() => platform.setDirty(editor.dirty), [platform, editor.dirty]);
   useEffect(() => {

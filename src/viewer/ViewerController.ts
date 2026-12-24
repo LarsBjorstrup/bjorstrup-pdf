@@ -1,10 +1,14 @@
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import workerUrl from "pdfjs-dist/build/pdf.worker.bj.min.mjs?url";
 import type { ToolName } from "../shared/api";
 import { stampDeserializeRect } from "./stampRect";
 import { attachSpacePan } from "./spacePan";
+import { viewportBoxToPdfRect, type ViewportLike } from "../lib/signatureGeometry";
+import { attachPenLayer, PEN_MODE_CLASS, type PenPage } from "../pen/PenLayer";
+import { isPenInk, type PageStroke, type PenInk } from "../pen/penInk";
+import { loadPen, normalizePen, savePen, type PenSettings } from "../pen/penSettings";
 import { EarlyTextClick, installScaleGuard, type UiLike } from "./r10Fix";
 
 // v1.10 (Ø7 R10, årsag B): «scalechanging» uden skalaskift må ikke fjerne et tomt tekstfelt.
@@ -79,7 +83,7 @@ export interface OpenOptions {
 export interface EditorState { dirty: boolean; canUndo: boolean; canRedo: boolean; hasSelection: boolean; tool: EditorTool }
 export interface FindStatus { query: string; phase: FindPhase; current: number; total: number }
 export interface SearchResult { pageNumber: number; before: string; match: string; after: string }
-export interface ToolParams { highlightColor: string; inkColor: string; inkThickness: number; textColor: string; textSize: number }
+export interface ToolParams { highlightColor: string; pen: PenSettings; textColor: string; textSize: number }
 export interface DocumentInfo {
   pageCount: number; pdfVersion: string | null; title: string | null; author: string | null; subject: string | null;
   creator: string | null; producer: string | null; created: Date | null; modified: Date | null; encrypted: boolean;
@@ -94,6 +98,8 @@ export interface ViewerEvents {
   findstate: FindStatus;
   /** Fires on scroll (rAF-throttled by pdf.js): debounce before persisting, never setState per event. */
   viewarea: ViewState;
+  /** v1.23: en streg kunne ikke indsættes. */
+  penerror: { message: string };
 }
 
 /** Subset of pdf.js internals used by Folio (not part of the public typings). */
@@ -120,9 +126,11 @@ export interface EditorUIManagerLike {
   /** pdf.js' aktuelle redigeringstilstand. */
   getMode?(): number;
   imageManager?: ImageManagerLike;
+  getEditors?(pageIndex: number): Iterable<EditorLike>;
+  setSelected?(editor: EditorLike): void;
 }
 export interface PageViewLike { div: HTMLDivElement; renderingState: number; pdfPage: PDFPageProxy | null; viewport: ReturnType<PDFPageProxy["getViewport"]> }
-export interface StampRequest { pageIndex: number; rect: [number, number, number, number]; dataUrl: string; altText?: string }
+export interface StampRequest { pageIndex: number; rect: [number, number, number, number]; dataUrl: string; altText?: string; ink?: PenInk }
 /** pdf.js 6.5 updateScale: `origin` (klientkoordinater) holder punktet under markøren på plads (Ø1). */
 interface ScaleOptions { drawingDelay?: number; scaleFactor?: number; steps?: number; origin?: [number, number] }
 interface ViewerExt {
@@ -154,19 +162,62 @@ class Emitter<M extends object> {
   }
 }
 
-const TOOL_MODES: Record<EditorTool, number> = { select: ET.NONE, highlight: ET.HIGHLIGHT, draw: ET.INK, text: ET.FREETEXT };
-const PARAMS: Record<keyof ToolParams, { type: number; mode: number }> = {
+// v1.23: «draw» er Bjorstrup-PDF's egen pen; pdf.js står i STAMP-tilstand, så stregerne (stempler) kan markeres og flyttes.
+const TOOL_MODES: Record<EditorTool, number> = { select: ET.NONE, highlight: ET.HIGHLIGHT, draw: ET.STAMP, text: ET.FREETEXT };
+type NativeParam = Exclude<keyof ToolParams, "pen">;
+const PARAMS: Record<NativeParam, { type: number; mode: number }> = {
   highlightColor: { type: PT.HIGHLIGHT_COLOR, mode: ET.HIGHLIGHT },
-  inkColor: { type: PT.INK_COLOR, mode: ET.INK },
-  inkThickness: { type: PT.INK_THICKNESS, mode: ET.INK },
   textColor: { type: PT.FREETEXT_COLOR, mode: ET.FREETEXT },
   textSize: { type: PT.FREETEXT_SIZE, mode: ET.FREETEXT },
 };
 const PHASES: Record<number, FindPhase> = { [FindState.FOUND]: "found", [FindState.NOT_FOUND]: "notfound", [FindState.WRAPPED]: "wrapped", [FindState.PENDING]: "pending" };
 const PRESETS = new Set(["page-width", "page-fit", "auto", "page-actual"]);
 
-function toolFromMode(mode: number): EditorTool {
+function toolFromMode(mode: number, pen: boolean): EditorTool {
+  // STAMP bruges også kortvarigt, når et stempel indsættes; kun med pennen fremme er det «Tegn».
+  if (mode === ET.STAMP) return pen ? "draw" : "select";
   return (Object.keys(TOOL_MODES) as EditorTool[]).find((t) => TOOL_MODES[t] === mode) ?? "select";
+}
+/** v1.23: er der blæk (alfa) i stemplets lærred tæt på punktet? Virker uanset drejning. */
+function inkAt(div: HTMLElement, clientX: number, clientY: number): boolean {
+  const r = div.getBoundingClientRect();
+  const slack = 4;
+  if (r.width <= 0 || r.height <= 0 || clientX < r.left - slack || clientX > r.right + slack || clientY < r.top - slack || clientY > r.bottom + slack) return false;
+  // Ældre blækannoteringer (v1.22 og andre programmer) tegnes uden eget lærred: feltet gælder.
+  if (div.classList.contains("inkEditor")) return true;
+  const canvas = div.querySelector("canvas");
+  if (!canvas) return false;
+  // Tre hjørnemærker giver den faktiske afbildning skærm -> lærred (også med CSS-drejning).
+  const corner = (left: string, top: string): DOMRect => {
+    const mark = document.createElement("span");
+    mark.style.cssText = `position:absolute;left:${left};top:${top};width:0;height:0;margin:0;padding:0;border:0`;
+    div.append(mark);
+    const at = mark.getBoundingClientRect();
+    mark.remove();
+    return at;
+  };
+  const o = corner("0", "0");
+  const px = corner("100%", "0");
+  const py = corner("0", "100%");
+  const ex = { x: px.left - o.left, y: px.top - o.top };
+  const ey = { x: py.left - o.left, y: py.top - o.top };
+  const det = ex.x * ey.y - ex.y * ey.x;
+  if (!det) return false;
+  const dx = clientX - o.left;
+  const dy = clientY - o.top;
+  const u = (dx * ey.y - dy * ey.x) / det;
+  const v = (dy * ex.x - dx * ex.y) / det;
+  const rx = Math.ceil((slack * canvas.width) / Math.hypot(ex.x, ex.y));
+  const ry = Math.ceil((slack * canvas.height) / Math.hypot(ey.x, ey.y));
+  const x0 = Math.max(0, Math.floor(u * canvas.width) - rx);
+  const y0 = Math.max(0, Math.floor(v * canvas.height) - ry);
+  const w = Math.min(canvas.width, Math.floor(u * canvas.width) + rx + 1) - x0;
+  const h = Math.min(canvas.height, Math.floor(v * canvas.height) + ry + 1) - y0;
+  if (w <= 0 || h <= 0) return false;
+  const data = canvas.getContext("2d")?.getImageData(x0, y0, w, h).data;
+  if (!data) return false;
+  for (let i = 3; i < data.length; i += 4) if ((data[i] ?? 0) > 40) return true;
+  return false;
 }
 /** D6: Esc i tekstfelter (og pdf.js' fritekst) tilhører feltet selv. */
 function isTextEntry(el: EventTarget | null): boolean {
@@ -301,7 +352,12 @@ export class ViewerController {
   private loadedContentVersion = 0;
   /** v1.13: noteværktøjer slået fra, mens sideindhold redigeres. */
   private annotationEditingOff = false;
-  private params: ToolParams = { highlightColor: "#F2D57E", inkColor: "#1F1D1A", inkThickness: 2, textColor: "#1F1D1A", textSize: 14 };
+  private penMode = false;
+  /** v1.23: streg, brugeren sidst markerede med et klik, og tæller for sådanne valg. */
+  private picked: EditorLike | null = null;
+  private pickCount = 0;
+  private penLayer: ReturnType<typeof attachPenLayer> | null = null;
+  private params: ToolParams = { highlightColor: "#F2D57E", pen: loadPen("draw"), textColor: "#1F1D1A", textSize: 14 };
 
   /** `container` must be position:absolute with an inner `div.pdfViewer` (`viewerElement`). */
   constructor(container: HTMLDivElement, viewerElement: HTMLDivElement) {
@@ -359,7 +415,8 @@ export class ViewerController {
     this.listen<{ mode: number }>("annotationeditormodechanged", (e) => {
       this.mode = e.mode;
       this.applyParamsFor(e.mode);
-      this.setState({ tool: toolFromMode(e.mode) });
+      if (e.mode !== ET.STAMP) this.setPenMode(false);
+      this.setState({ tool: toolFromMode(e.mode, this.penMode) });
     });
     this.listen<{ matchesCount: { current: number; total: number } }>("updatefindmatchescount", (e) =>
       this.setFind({ current: e.matchesCount.current, total: e.matchesCount.total }),
@@ -503,6 +560,27 @@ export class ViewerController {
     this.cleanups.push(() => window.removeEventListener("keydown", onEscape));
     // Ø7 (v1.08): hold mellemrum nede = flyt dokumentet med musen.
     this.cleanups.push(attachSpacePan(container, () => Boolean(this.doc)));
+    this.penLayer = attachPenLayer(container, {
+      settings: () => this.params.pen,
+      page: (div) => this.penPage(div),
+      deselect: () => this.unselectEditors(),
+      selectAt: (x, y) => this.selectStampAt(x, y),
+      busy: () => this.stampJobs.size > 0,
+      commit: (pageIndex, stroke) => this.commitStroke(pageIndex, stroke),
+    });
+    this.cleanups.push(() => this.penLayer?.detach());
+    // v1.23: fortryd/gentag lige efter et pennestrøg venter på strøget (ellers rammer pdf.js den forrige).
+    const onPendingUndo = (e: KeyboardEvent): void => {
+      if (!this.stampJobs.size || !(e.ctrlKey || e.metaKey) || e.altKey || isTextEntry(e.target)) return;
+      const key = e.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (key === "y" || e.shiftKey) this.redo();
+      else this.undo();
+    };
+    window.addEventListener("keydown", onPendingUndo, true);
+    this.cleanups.push(() => window.removeEventListener("keydown", onPendingUndo, true));
 
     // v1.10 (Ø7 R10, årsag A): klik med tekstværktøjet, før sidens redigeringslag er klar, gemmes og udføres, når laget er klar.
     this.earlyTextClick = new EarlyTextClick(
@@ -573,7 +651,7 @@ export class ViewerController {
   hasUnsavedChanges(): boolean {
     if (!this.doc) return false;
     this.recomputeDirty(this.dirtyCheckModified);
-    return this.state.dirty || this.contentDirty || this.hasUncommittedText();
+    return this.state.dirty || this.contentDirty || this.hasUncommittedText() || this.stampJobs.size > 0;
   }
   onDocumentChange(cb: (doc: PDFDocumentProxy | null) => void): () => void {
     return this.events.on("documentchange", (e) => cb(e.doc));
@@ -660,6 +738,7 @@ export class ViewerController {
   /** Closes the document; cancels in-flight opens and async work of the previous generation. */
   async close(): Promise<void> {
     this.clearFreeze();
+    this.setPenMode(false);
     this.generation++;
     this.earlyTextClick?.clear();
     // Review D1/D2 fund 5: et hængende stempeljob fra det gamle dokument må ikke blokere det nye.
@@ -1034,18 +1113,103 @@ export class ViewerController {
   }
   setTool(tool: EditorTool): Promise<void> {
     if (this.annotationEditingOff && tool !== "select") return Promise.resolve();
+    this.setPenMode(tool === "draw" && Boolean(this.doc));
     return this.setEditorMode(TOOL_MODES[tool]);
   }
 
-  /** Stores the default and applies it to the selected editor(s) / active tool. */
+  // ---- pen (v1.23) ----
+  private setPenMode(on: boolean): void {
+    if (this.penMode === on) return;
+    this.penMode = on;
+    this.containerEl.classList.toggle(PEN_MODE_CLASS, on);
+    if (!on) {
+      this.penLayer?.cancel();
+      this.unselectEditors();
+    }
+  }
+
+  private penPage(div: HTMLElement): PenPage | null {
+    const index = Number(div.dataset.pageNumber) - 1;
+    const viewport = (this.getPageView(index) as { viewport?: { scale: number } } | null)?.viewport;
+    return this.doc && !this.annotationEditingOff && viewport ? { index, div, scale: viewport.scale } : null;
+  }
+
+  private async commitStroke(pageIndex: number, stroke: PageStroke): Promise<void> {
+    const gen = this.generation;
+    const viewport = (this.getPageView(pageIndex) as { viewport?: ViewportLike } | null)?.viewport;
+    if (!viewport) {
+      this.events.emit("penerror", { message: "The page is not ready." });
+      return;
+    }
+    const k = viewport.scale;
+    const { x, y, width, height } = stroke.box;
+    const rect = viewportBoxToPdfRect(viewport, { x: x * k, y: y * k, width: width * k, height: height * k });
+    const picks = this.pickCount;
+    try {
+      const job = this.addStampFromDataUrl({ pageIndex, rect, dataUrl: stroke.dataUrl, altText: "Drawing", ink: stroke.ink });
+      // Dokumentet er ændret fra det øjeblik, pennen løftes.
+      if (!this.state.dirty) {
+        this.state = { ...this.state, dirty: true };
+        this.emitState();
+      }
+      await job;
+      if (gen !== this.generation) return;
+      // pdf.js markerer en ny editor. Har brugeren imens selv markeret en streg, beholdes det valg.
+      // Kun et valg, der stadig gælder (ikke fravalgt eller slettet imens), genskabes.
+      const keep = picks !== this.pickCount && this.picked?.div?.isConnected ? this.picked : null;
+      this.unselectEditors();
+      if (keep) {
+        this.ui?.setSelected?.(keep);
+        this.picked = keep;
+        keep.div?.focus({ preventScroll: true });
+      }
+    } catch (err) {
+      if (gen !== this.generation) return;
+      this.scheduleDirtyCheck();
+      this.events.emit("penerror", { message: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  /** Markerer det øverste stempel med blæk under punktet (klik på en streg i tegnetilstand). */
+  private selectStampAt(clientX: number, clientY: number): boolean {
+    const ui = this.ui;
+    if (!ui) return false;
+    for (let i = 0; i < this.pagesCount; i++) {
+      const page = this.getPageView(i)?.div.getBoundingClientRect();
+      if (!page || clientX < page.left || clientX > page.right || clientY < page.top || clientY > page.bottom) continue;
+      const hit = [...(ui.getEditors?.(i) ?? [])].reverse().find((e) => e.div && inkAt(e.div, clientX, clientY));
+      if (!hit) return false;
+      ui.setSelected?.(hit);
+      this.picked = hit;
+      this.pickCount++;
+      hit.div?.focus({ preventScroll: true });
+      return true;
+    }
+    return false;
+  }
+
+  /** Stores the default and applies it to the selected editor(s) / active tool. The pen applies to new strokes only. */
   setToolParam<K extends keyof ToolParams>(key: K, value: ToolParams[K]): void {
+    if (key === "pen") {
+      this.params = { ...this.params, pen: normalizePen(value, "draw") };
+      savePen("draw", this.params.pen);
+      return;
+    }
     this.params = { ...this.params, [key]: value };
-    this.pushParam(key);
+    this.pushParam(key as NativeParam);
   }
 
   // v1.13 (#8): under indholdsredigering er noterne bagt ind i PDFium-baseline; fortryd ville skille visning og fil ad.
-  undo(): void { if (!this.annotationEditingOff) this.editingAction("undo"); }
-  redo(): void { if (!this.annotationEditingOff) this.editingAction("redo"); }
+  undo(): void { this.afterStrokes("undo"); }
+  redo(): void { this.afterStrokes("redo"); }
+  private afterStrokes(name: "undo" | "redo"): void {
+    const gen = this.generation;
+    const run = (): void => {
+      if (gen === this.generation && !this.annotationEditingOff) this.editingAction(name);
+    };
+    if (this.stampJobs.size) void this.stampQueue.then(run);
+    else run();
+  }
   deleteSelected(): void { this.editingAction("delete"); }
   selectAll(): void { this.editingAction("selectAll"); }
   /** D6: fjerner markeringen af editorer og flytter fokus ud af redigeringslaget; sletter aldrig noget. */
@@ -1058,6 +1222,7 @@ export class ViewerController {
       this.containerEl.focus({ preventScroll: true });
     }
     try {
+      this.picked = null;
       this.ui?.unselectAll?.();
     } catch {
       // pdf.js-internt; en fejl her må ikke stoppe tastaturet.
@@ -1088,8 +1253,9 @@ export class ViewerController {
     return job;
   }
 
-  private async insertStamp({ pageIndex, rect, dataUrl, altText = "Signature" }: StampRequest, gen: number): Promise<void> {
+  private async insertStamp({ pageIndex, rect, dataUrl, altText = "Signature", ink }: StampRequest, gen: number): Promise<void> {
     if (gen !== this.generation) throw new Error("The page is not ready for annotations.");
+    const kind = altText === "Drawing" ? "drawing" : "signature";
     await this.ensurePageRendered(pageIndex);
     const ui = this.ui;
     const images = ui?.imageManager;
@@ -1104,7 +1270,7 @@ export class ViewerController {
     let switched = false;
     let added: EditorLike | null = null;
     try {
-      if (!image?.bitmap) throw new Error("The signature image could not be read. Create or load the signature again.");
+      if (!image?.bitmap) throw new Error(kind === "drawing" ? "The drawing could not be read. Draw the stroke again." : "The signature image could not be read. Create or load the signature again.");
       if (gen !== this.generation || this.ui !== ui) throw new Error("The page is not ready for annotations.");
       switched = true;
       await this.setEditorMode(ET.STAMP);
@@ -1121,8 +1287,10 @@ export class ViewerController {
         isCopy: true,
         isSvg: image.isSvg ?? false,
         accessibilityData: { decorative: false, altText },
+        // v1.23: pennedata følger stemplet helt til PDF-filen.
+        ...(isPenInk(ink) ? { bjInk: ink } : {}),
       });
-      if (!editor || gen !== this.generation) throw new Error("Could not create the signature annotation.");
+      if (!editor || gen !== this.generation) throw new Error(`Could not create the ${kind} annotation.`);
       // pdf.js flytter en indsat kopi med sin egen størrelse ("paste"-forskydning), medmindre den er
       // markeret som klon. Underskriften skal ligge præcis på den godkendte placering.
       (editor as unknown as { isClone?: boolean }).isClone = true;
@@ -1140,7 +1308,10 @@ export class ViewerController {
     } finally {
       if (ownedImageId !== null) images.deleteId(ownedImageId);
       // Review-fund 4: forlad altid STAMP-tilstand straks, også ved fejl (ellers kan et klik oprette et ekstra stempel).
-      if (switched && gen === this.generation) await this.setEditorMode(previous === ET.STAMP ? ET.NONE : previous).catch(() => undefined);
+      // v1.23: med pennen fremme bliver STAMP stående; har brugeren selv skiftet værktøj imens, rettes intet.
+      if (switched && gen === this.generation && !this.penMode && this.mode === ET.STAMP) {
+        await this.setEditorMode(previous === ET.STAMP ? ET.NONE : previous).catch(() => undefined);
+      }
     }
     // Review-fund 13: canvas'et oprettes nu synkront; ventetiden er kun en sikring.
     await this.waitUntil(() => gen !== this.generation || Boolean(added?.div?.querySelector("canvas")), 5000).catch(() => undefined);
@@ -1429,7 +1600,7 @@ export class ViewerController {
     }
     this.events.emit("pagechange", { page: this.currentPageNumber, total: this.pagesCount });
   }
-  private pushParam(key: keyof ToolParams): void {
+  private pushParam(key: NativeParam): void {
     if (!this.doc) return;
     try {
       (this.viewer as unknown as ViewerExt).annotationEditorParams = { type: PARAMS[key].type, value: this.params[key] };
@@ -1438,7 +1609,7 @@ export class ViewerController {
     }
   }
   private applyParamsFor(mode: number): void {
-    for (const key of Object.keys(PARAMS) as Array<keyof ToolParams>) if (PARAMS[key].mode === mode) this.pushParam(key);
+    for (const key of Object.keys(PARAMS) as NativeParam[]) if (PARAMS[key].mode === mode) this.pushParam(key);
   }
   private editingAction(name: "undo" | "redo" | "delete" | "selectAll"): void {
     if (this.doc) this.bus.dispatch("editingaction", { source: null, name });

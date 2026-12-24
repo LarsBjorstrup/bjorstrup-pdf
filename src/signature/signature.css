@@ -73,7 +73,7 @@
   position: relative;
   flex: none;
   width: 100%;
-  height: 180px;
+  height: 170px;
 }
 
 .sig-pad {
@@ -226,7 +226,8 @@
   display: grid;
   place-items: center;
   width: 100%;
-  height: 120px;
+  /* v1.23: op til 120 px, når vinduet er højt nok; lavere vinduer giver plads til pennevalget. Ens i alle faner (D5). */
+  height: clamp(66px, calc(100vh - 660px), 120px);
   padding: 8px;
   overflow: hidden;
   border: 1px solid #dcd7cc;
@@ -412,10 +413,34 @@
 }
 
 .sig-tabpanel {
-  height: 250px;
-  min-height: 250px;
+  /* v1.23: plads til pennevalget over skrivefeltet (samme højde i alle faner, så intet hopper, D5). */
+  height: 290px;
+  min-height: 290px;
   overflow-y: auto;
   scrollbar-gutter: stable;
+}
+
+/* v1.23: skarp visning af hårde streger, lagt præcis over billedet, som skjules, når lærredet er tegnet. */
+.sig-crisp {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+}
+
+.sig-preview .sig-crisp {
+  inset: 8px;
+  width: calc(100% - 16px);
+  height: calc(100% - 16px);
+}
+
+.sig-place-box .sig-crisp {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.sig-crisp[data-ready] + img {
+  opacity: 0;
 }
 
 fieldset.sig-controls {

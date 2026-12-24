@@ -97,8 +97,8 @@ export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean, editA
           case "=": case "+": return run(h.zoomIn);
           case "-": case "_": return run(h.zoomOut);
           case "0": return run(h.fitWidth);
-          case "z": if (doc) { if (editing) run(e.shiftKey ? h.redo : h.undo); else deferUnlessHandled(e, e.shiftKey ? h.redo : h.undo); } return;
-          case "y": if (doc) { if (editing) run(h.redo); else deferUnlessHandled(e, h.redo); } return;
+          case "z": if (doc) { if (pdfiumActive) run(e.shiftKey ? h.redo : h.undo); else deferUnlessHandled(e, e.shiftKey ? h.redo : h.undo); } return;
+          case "y": if (doc) { if (pdfiumActive) run(h.redo); else deferUnlessHandled(e, h.redo); } return;
           case "c": if (!e.repeat && doc && pdfiumActive && h.copy()) e.preventDefault(); return;
           case "x": if (!e.repeat && doc && pdfiumActive && h.cut()) e.preventDefault(); return;
           case "v": if (!e.repeat && doc && pdfiumActive && h.paste()) e.preventDefault(); return;

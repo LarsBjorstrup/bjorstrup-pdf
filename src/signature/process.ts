@@ -1,4 +1,5 @@
 // DOM bridge between canvases/images and the pure signature image operations.
+import type { PenInk } from "../pen/penInk";
 import { applyContrast, autoTrim, flipHorizontal, removeBackground, rotate90 } from "../lib/signatureImage";
 import type { ImageLike } from "../lib/signatureImage";
 
@@ -20,6 +21,10 @@ export interface ProcessedSignature {
   dataUrl: string;
   width: number;
   height: number;
+  /** Udsnittet af kilden. */
+  box?: { x: number; y: number; width: number; height: number };
+  /** Kun tegnede underskrifter: penne-data til PDF-filen. */
+  ink?: PenInk;
 }
 
 export const MAX_SOURCE_SIDE = 1600;
@@ -92,5 +97,5 @@ export function processSignature(source: ImageLike, options: ProcessOptions): Pr
   }
   const trimmed = autoTrim(img, { alphaThreshold: 8, padding: 4 });
   if (!trimmed) return null;
-  return { dataUrl: imageLikeToDataUrl(trimmed.image), width: trimmed.image.width, height: trimmed.image.height };
+  return { dataUrl: imageLikeToDataUrl(trimmed.image), width: trimmed.image.width, height: trimmed.image.height, box: trimmed.box };
 }

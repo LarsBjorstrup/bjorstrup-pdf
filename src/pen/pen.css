@@ -1,0 +1,45 @@
+/* v1.23: pennevalg. Arver farver, så det virker både i den mørke værktøjspille, i lyse popovers og i dialoger. */
+.pen-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 14px; min-width: 0; }
+.pen-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pen-label { font-size: calc(12 / 13 * 1rem); font-variant-numeric: tabular-nums; min-width: 8.5em; }
+.pen-size input[type="range"] { width: 8em; accent-color: var(--accent); }
+.pen-swatch, .pen-custom { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid rgba(128, 128, 128, 0.6); cursor: pointer; }
+.pen-custom { overflow: hidden; background: conic-gradient(#e53935, #fdd835, #43a047, #1e88e5, #8e24aa, #e53935); }
+.pen-custom::-webkit-color-swatch-wrapper { padding: 6px; }
+.pen-custom::-webkit-color-swatch { border: 1px solid #fff; border-radius: 50%; }
+.pen-swatch.is-active, .pen-custom.is-active { box-shadow: 0 0 0 2px var(--panel, #fff), 0 0 0 4px var(--accent, #2d5a43); }
+.pen-presets { display: inline-flex; gap: 2px; }
+.pen-chip {
+  min-width: 2em; padding: 2px 8px; border: 1px solid rgba(128, 128, 128, 0.45); border-radius: 999px;
+  background: transparent; color: inherit; font: inherit; font-size: calc(12 / 13 * 1rem); cursor: pointer;
+}
+.pen-chip.is-active { background: var(--accent, #2d5a43); border-color: var(--accent, #2d5a43); color: #fff; }
+.pen-chip:focus-visible, .pen-swatch:focus-visible, .pen-custom:focus-visible { outline: 2px solid var(--accent, #2d5a43); outline-offset: 2px; }
+.pen-aa { font-size: calc(12 / 13 * 1rem); cursor: pointer; }
+.pen-preview { flex: none; border-radius: 6px; background: #fff; border: 1px solid rgba(128, 128, 128, 0.45); }
+
+/* Linjen øverst i værktøjspillen, mens «Tegn» er valgt. */
+.pen-bar { flex: 0 0 100%; width: 0; min-width: 100%; padding: 6px 8px 8px; border-bottom: 1px solid rgba(128, 128, 128, 0.35); margin-bottom: 2px; }
+
+.popover .pen-options { flex-direction: column; align-items: flex-start; padding: 6px; width: max-content; max-width: 17em; }
+.popover .pen-group.pen-size { max-width: 16em; }
+
+/* Tegning på siden. */
+.bj-pen-live { position: absolute; z-index: 6; pointer-events: none; }
+.bj-pen-on { touch-action: none; }
+.bj-pen-on .page { cursor: crosshair; touch-action: none; }
+.bj-pen-on .annotationEditorLayer, .bj-pen-on .annotationEditorLayer > :not(.selectedEditor) { pointer-events: none !important; }
+.bj-pen-on .annotationEditorLayer { cursor: crosshair; }
+.bj-pen-on .annotationEditorLayer > .selectedEditor { pointer-events: auto !important; }
+
+/* Underskriftsdialogen: to kompakte rækker, så skrivefelt og forhåndsvisning stadig kan være på skærmen uden at rulle. */
+.pen-options-sign { flex: none; justify-content: flex-start; gap: 4px 14px; }
+.pen-options-sign .pen-group:nth-child(3) { order: 2; }
+.pen-options-sign .pen-size, .pen-options-sign .pen-aa { order: 3; }
+.pen-options-sign .pen-label { min-width: 6.8em; }
+.pen-options-sign .pen-size, .pen-options-sign .pen-group { gap: 4px; }
+.pen-options-sign .pen-size input[type="range"] { width: 5em; }
+.pen-options-sign .pen-chip { min-width: 0; padding: 1px 7px; }
+
+/* pdf.js' «Alt text»-knap hører ikke til pennestreger. */
+.bj-pen-on .editToolbar .altText, .bj-pen-on .editToolbar .altText + .divider { display: none; }

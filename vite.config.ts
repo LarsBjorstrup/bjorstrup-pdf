@@ -35,5 +35,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 4096,
   },
   worker: { format: "es" },
+  // pdfjs-dist rettes af scripts/patch-pdfjs.mjs; dev-serveren må ikke servere en gammel, forbundet kopi.
+  optimizeDeps: { exclude: ["pdfjs-dist"] },
   server: { port: 5173, strictPort: true, host: "localhost" },
 });

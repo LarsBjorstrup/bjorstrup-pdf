@@ -1,7 +1,7 @@
 {
   "name": "bjorstrup-pdf",
   "productName": "Bjorstrup-PDF",
-  "version": "1.0.22",
+  "version": "1.0.23",
   "description": "Bjorstrup-PDF – lightweight local PDF reader and annotator",
   "author": "Lars Bjørstrup",
   "license": "UNLICENSED",
@@ -9,7 +9,8 @@
   "type": "module",
   "main": "dist-electron/main.cjs",
   "scripts": {
-    "assets": "node scripts/copy-pdfjs-assets.mjs",
+    "assets": "node scripts/patch-pdfjs.mjs && node scripts/copy-pdfjs-assets.mjs",
+    "postinstall": "node scripts/patch-pdfjs.mjs",
     "dev": "npm run assets && node scripts/dev.mjs",
     "build:renderer": "npm run assets && vite build",
     "build:electron": "node scripts/build-electron.mjs",
