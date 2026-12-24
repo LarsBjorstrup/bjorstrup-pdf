@@ -5,6 +5,9 @@ import { evaluateEntry } from "./entryRules";
 import { boundsContain, hitTest } from "./hitTest";
 import { EditOverlay, TYPE_LABEL, type OverlayDelegate } from "./EditOverlay";
 
+/** v1.21: udfaldet af én tekstrettelse. */
+export type TextEditOutcome = "applied" | "rejected" | "unchanged";
+
 export interface PageViewLike {
   div: HTMLDivElement;
   /** Live: follows pdf.js re-layout (zoom, rotation). */
@@ -208,8 +211,6 @@ export class EditController {
   private idleWaiters: (() => void)[] = [];
 
   private status: string | null = null;
-  /** v1.19: seneste tekstrettelse blev afvist (feltet åbnes igen). */
-  private rejected = false;
 
   constructor(host: EditHost, clientFactory?: () => EditClient) {
     this.host = host;
@@ -542,16 +543,21 @@ export class EditController {
 
   /** v1.15 (RED-020/021/022): erstatter teksten i det valgte tekstobjekt. */
   async editTextSelected(newText: string, target?: { id: string; page: number }): Promise<boolean> {
-    this.rejected = false;
+    return (await this.editTextOutcome(newText, target)) === "applied";
+  }
+
+  /** v1.21: som editTextSelected, men fortæller kalderen selv, om netop denne rettelse blev afvist. */
+  async editTextOutcome(newText: string, target?: { id: string; page: number }): Promise<TextEditOutcome> {
+    const outcome = { rejected: false };
     const o = target ? this.cache.get(target.page)?.find((x) => x.id === target.id) : this.selectedObj();
-    if (!this.st.active || !this.sid || !o || o.type !== "text") return false;
+    if (!this.st.active || !this.sid || !o || o.type !== "text") return "unchanged";
     if (o.invisible) {
       this.host.toast(INVISIBLE_TEXT, "info");
-      return false;
+      return "unchanged";
     }
-    if (newText === (o.text ?? "")) return false;
+    if (newText === (o.text ?? "")) return "unchanged";
     const { id, page } = o;
-    return this.edit(async (c, sid) => {
+    const ok = await this.edit(async (c, sid) => {
       try {
         const res = await c.apply(sid, { op: "editParagraph", id, text: newText });
         if (this.sid !== sid) return null;
@@ -566,7 +572,7 @@ export class EditController {
       } catch (e) {
         const code = e instanceof EditWorkerError ? e.code : "";
         if (code === "overflow" || code === "invalid_text") {
-          this.rejected = true;
+          outcome.rejected = true;
           this.host.toast(errText(e), "error");
           return null;
         }
@@ -578,7 +584,8 @@ export class EditController {
       this.merge(res.changed);
       this.checkFit(page, id);
       return { kind: "editText", id, page, detachToken: res.detachToken };
-    });
+    }, outcome);
+    return ok ? "applied" : outcome.rejected ? "rejected" : "unchanged";
   }
 
   /** v1.15: erstatter billedet i det valgte billedobjekt (RGBA, 4 byte pr. pixel); placering og størrelse bevares. */
@@ -1064,6 +1071,8 @@ export class EditController {
             return;
           }
           this.sid = newSid;
+          // v1.21: udkast hører til den gamle session og dens objekt-id'er.
+          this.overlay?.dropDraftsAfterSessionChange();
           if (oldSid && oldSid !== newSid) await c.close(oldSid).catch(() => undefined);
           this.cache.clear();
           this.loading.clear();
@@ -1101,6 +1110,26 @@ export class EditController {
   /** v1.20: skrevet tekst, der endnu ikke er i dokumentet – der skal spørges, før den kasseres. */
   hasPendingText(): boolean {
     return this.overlay?.hasPendingText() ?? false;
+  }
+
+  /** v1.21 (D7): gemmer teksten i et åbent felt og venter på, at rettelsen er afgjort (før «Save» i lukkedialogen). */
+  async commitOpenText(): Promise<void> {
+    await this.overlay?.commitOpenText();
+  }
+
+  /** v1.21: giver et åbent tekstfelt fokus igen. */
+  focusEditor(): void {
+    this.overlay?.focusEditor();
+  }
+
+  /** v1.21: et tekstfelt er åbent. */
+  hasOpenEditor(): boolean {
+    return this.overlay?.hasOpenEditor() ?? false;
+  }
+
+  /** v1.21: viser et husket udkast igen, hvis intet felt er åbent. */
+  showDraft(): boolean {
+    return this.overlay?.showDraft() ?? false;
   }
 
   /** v1.15: lukker inline tekstredigering uden at gemme; true hvis den var åben (Esc gør så ikke mere). */
@@ -1192,13 +1221,12 @@ export class EditController {
       move: (dx, dy) => this.moveSelected(dx, dy),
       moveToPage: (targetPageIndex, x, y) => this.moveSelectedToPage(targetPageIndex + 1, x, y).then(() => undefined),
       scale: (sx, sy, anchorX, anchorY) => this.scaleSelected(sx, sy, anchorX, anchorY).then(() => undefined),
-      editText: (text, target) => this.editTextSelected(text, target),
+      editText: (text, target) => this.editTextOutcome(text, target),
       block: async (id) => {
         const c = this.client;
         const sid = this.sid;
         return c && sid ? c.blockAt(sid, id) : null;
       },
-      textRejected: () => this.rejected,
       notify: (message) => this.host.toast(message, "info"),
       placeText: (pageIndex, x, y) => {
         if (!this.overlay || !this.st.active || this.st.paused) return;
@@ -1212,7 +1240,7 @@ export class EditController {
           hex,
           (text) => {
             this.setInsertMode("select");
-            void this.addText(pageIndex + 1, x, y, text, size, hexToRgba(hex));
+            return this.addText(pageIndex + 1, x, y, text, size, hexToRgba(hex));
           },
           () => {
             this.setInsertMode("select");
@@ -1239,7 +1267,7 @@ export class EditController {
    * v1.15: kører én redigering i køen. `run` udfører den og returnerer fortryd-trinnet (null: sessionen sluttede).
    * Returnerer true, når redigeringen blev udført.
    */
-  private async edit(run: (c: EditClient, sid: string) => Promise<UndoEntry | null>): Promise<boolean> {
+  private async edit(run: (c: EditClient, sid: string) => Promise<UndoEntry | null>, outcome?: { rejected: boolean }): Promise<boolean> {
     const t0 = performance.now();
     // #16: optimistic, so closing the window while the worker applies the edit still asks to save.
     const revert = this.host.markContentDirty();
@@ -1248,10 +1276,9 @@ export class EditController {
       const sid = this.sid;
       const c = this.client;
       if (!sid || !c) return;
-      this.rejected = false;
       const step = await run(c, sid);
       // Afvist rettelse (ikke plads, tegn findes ikke): dokumentet er urørt og skal ikke stå som ændret.
-      if (!step && this.rejected) revert?.();
+      if (!step && outcome?.rejected) revert?.();
       if (!step || this.sid !== sid) return;
       this.contentEdited = true;
       this.host.markContentDirty(); // again after the fact: a reload fetched before the edit must not count it

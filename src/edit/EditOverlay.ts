@@ -1,5 +1,5 @@
 import type { BlockInfo, Bounds, ObjInfo, ObjType } from "./protocol";
-import type { PageViewLike } from "./EditController";
+import type { PageViewLike, TextEditOutcome } from "./EditController";
 import { boundsContain } from "./hitTest";
 
 export const TYPE_LABEL: Record<ObjType, string> = {
@@ -26,11 +26,9 @@ export interface OverlayDelegate {
   /** v1.18: flytter det valgte objekt til en anden side ved PDF-koordinaterne (x, y). */
   moveToPage?(targetPageIndex: number, x: number, y: number): Promise<void>;
   scale(sx: number, sy: number, anchorX: number, anchorY: number): Promise<void>;
-  editText(text: string, target?: { id: string; page: number }): Promise<boolean>;
+  editText(text: string, target?: { id: string; page: number }): Promise<TextEditOutcome>;
   /** v1.19: afsnittet for et tekstobjekt (null = kan ikke ombrydes). */
   block?(id: string): Promise<BlockInfo | null>;
-  /** v1.19: true, hvis den seneste tekstrettelse blev afvist (ikke plads m.m.) og feltet skal åbnes igen. */
-  textRejected?(): boolean;
   notify?(message: string): void;
   /** v1.17: user clicked on a page while Ny tekst (T) is active. */
   placeText?(pageIndex: number, x: number, y: number): void;
@@ -94,7 +92,7 @@ interface TextEditor {
   fit?: number;
   /** Non-null when placing new text at PDF (x, y). */
   newPos?: { x: number; y: number; fontSize: number };
-  onCommit?: (text: string) => void;
+  onCommit?: (text: string) => void | Promise<unknown>;
   onCancel?: () => void;
 }
 
@@ -154,6 +152,19 @@ function holdPaging(e: KeyboardEvent, input: HTMLInputElement | HTMLTextAreaElem
   return true;
 }
 
+/** v1.21 (D7): en modal dialog er åben og skal have tastaturet og fokus før dokumentet og tekstfeltet. */
+function modalOpen(): boolean {
+  return document.querySelector('[aria-modal="true"]') !== null;
+}
+
+/** v1.21 (D7): fokus ligger inde i en modal dialog. */
+function focusInModal(): boolean {
+  const a = document.activeElement;
+  return a instanceof Element && a.closest('[aria-modal="true"]') !== null;
+}
+
+const draftKey = (page: number, id: string): string => String(page) + ":" + id;
+
 /** Plain DOM overlay: one layer per rendered page, hover/selection frames, drag-to-move, handles and inline text editing. */
 export class EditOverlay {
   private readonly pages = new Map<number, PageLayer>();
@@ -162,15 +173,32 @@ export class EditOverlay {
   private editor: TextEditor | null = null;
   private pending: { page: number; id: string } | null = null;
   /** v1.19: tekst, der blev afvist, mens et andet felt var åbent (pr. objekt-id). */
-  private drafts = new Map<string, string>();
+  private drafts = new Map<string, { page: number; text: string }>();
+  /** v1.21: tekstrettelser, der er sendt til dokumentet, men endnu ikke afgjort (gemt eller afvist). */
+  private readonly commits = new Set<Promise<unknown>>();
   private paused = false;
   private insertMode: "select" | "addText" = "select";
   private scrollRaf: number | null = null;
   private scrollEl: HTMLElement | null = null;
   private scrollSpeed = 0;
 
+  /** v1.21: et felt blev vist, mens en dialog var åben, og venter på fokus, til dialogen er lukket. */
+  private focusWhenModalClosed = false;
+  private readonly onModalClosed = (): void => {
+    if (!this.focusWhenModalClosed) return;
+    // Lukker en dialog oven på en anden, venter vi på den sidste.
+    window.setTimeout(() => {
+      if (modalOpen()) return;
+      this.focusWhenModalClosed = false;
+      const a = document.activeElement;
+      const editable = a instanceof HTMLElement && (a.isContentEditable || a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement);
+      if (this.editor?.input.isConnected && (a === document.body || a === null || !editable)) this.editor.input.focus({ preventScroll: true });
+    }, 0);
+  };
+
   constructor(getView: (pageIndex: number) => PageViewLike | null, delegate: OverlayDelegate) {
     this.getView = getView;
+    if (typeof window !== "undefined") window.addEventListener("bjpdf-modal-closed", this.onModalClosed);
     this.d = delegate;
   }
 
@@ -190,7 +218,7 @@ export class EditOverlay {
     const ed = this.editor;
     if (ed?.page === pageIndex) {
       if (ed.input.parentElement !== p.root) p.root.appendChild(ed.input);
-      if (document.activeElement !== ed.input) ed.input.focus({ preventScroll: true });
+      if (document.activeElement !== ed.input && !modalOpen()) ed.input.focus({ preventScroll: true });
     }
     this.render(pageIndex);
     void this.d.ensureObjects(pageIndex).then(() => this.render(pageIndex));
@@ -210,6 +238,7 @@ export class EditOverlay {
   }
 
   destroy(): void {
+    if (typeof window !== "undefined") window.removeEventListener("bjpdf-modal-closed", this.onModalClosed);
     this.stopAutoScroll();
     this.clearDropGhosts();
     const ed = this.editor;
@@ -243,6 +272,7 @@ export class EditOverlay {
         window.removeEventListener("keydown", hold, true);
         return;
       }
+      if (modalOpen()) return; // v1.21 (D7): en åben dialog får tasterne først
       e.preventDefault();
       e.stopImmediatePropagation();
       if (e.key === "Escape") this.finishEditor(false);
@@ -263,9 +293,10 @@ export class EditOverlay {
         return;
       }
       const original = block ? block.text : (cur.text ?? "");
-      const draft = this.drafts.get(cur.id);
-      this.drafts.delete(cur.id);
-      this.showTextEditor(pageIndex, cur, block, draft ?? original, original);
+      const key = draftKey(pageIndex, cur.id);
+      const draft = this.drafts.get(key);
+      this.drafts.delete(key);
+      this.showTextEditor(pageIndex, cur, block, draft?.text ?? original, original);
     };
     void (this.d.block ? this.d.block(o.id) : Promise.resolve(null)).then(show, () => show(null));
     this.d.textEditorChanged();
@@ -295,6 +326,7 @@ export class EditOverlay {
       this.fitHeight(ed);
     });
     input.addEventListener("keydown", (e) => {
+      if (modalOpen()) return; // v1.21 (D7): en åben dialog får tasterne først
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       if (mod && !e.altKey && (key === "s" || key === "p")) {
@@ -324,13 +356,17 @@ export class EditOverlay {
       window.setTimeout(() => {
         if (this.editor !== ed || !input.isConnected) return;
         if (document.activeElement === input) return; // window lost focus (e.g. Alt+Tab)
+        // v1.21 (D7): en dialog har taget fokus. Feltet bliver stående med sin tekst; «Save» i dialogen tager den med.
+        if (focusInModal()) return;
         this.finishEditor(true);
       }, 0);
     });
     this.editor = ed;
     p.root.appendChild(input);
     this.render(pageIndex);
-    input.focus({ preventScroll: true });
+    // v1.21 (D7): er en dialog åben, beholder den fokus, så fx Esc lukker dialogen og ikke feltet.
+    if (!modalOpen()) input.focus({ preventScroll: true });
+    else this.focusWhenModalClosed = true; // v1.21: fokus gives, når dialogen lukkes
     if (value === original) input.select();
     this.d.textEditorChanged();
   }
@@ -428,7 +464,7 @@ export class EditOverlay {
     y: number,
     fontSize: number,
     colorHex: string,
-    onCommit: (text: string) => void,
+    onCommit: (text: string) => void | Promise<unknown>,
     onCancel?: () => void,
   ): boolean {
     const p = this.pages.get(pageIndex);
@@ -462,6 +498,7 @@ export class EditOverlay {
     };
     input.addEventListener("input", fit);
     input.addEventListener("keydown", (e) => {
+      if (modalOpen()) return; // v1.21 (D7): en åben dialog får tasterne først
       e.stopPropagation();
       if (e.isComposing) return;
       if (holdPaging(e, input)) return;
@@ -480,6 +517,7 @@ export class EditOverlay {
       window.setTimeout(() => {
         if (this.editor !== ed || !input.isConnected) return;
         if (document.activeElement === input) return;
+        if (focusInModal()) return; // v1.21 (D7)
         this.finishEditor(true);
       }, 0);
     });
@@ -487,7 +525,8 @@ export class EditOverlay {
     this.editor = ed;
     p.root.appendChild(input);
     this.render(pageIndex);
-    input.focus({ preventScroll: true });
+    if (!modalOpen()) input.focus({ preventScroll: true });
+    else this.focusWhenModalClosed = true;
     this.d.textEditorChanged();
     return true;
   }
@@ -500,9 +539,77 @@ export class EditOverlay {
   /** Tekst, brugeren har skrevet, men som ikke er i dokumentet (åbent felt eller husket udkast). */
   hasPendingText(): boolean {
     const ed = this.editor;
-    if (this.drafts.size > 0) return true;
+    for (const [key, d] of this.drafts) if (this.draftAlive(key, d)) return true;
     if (!ed) return false;
     return ed.newPos ? ed.input.value.trim().length > 0 : ed.input.value !== ed.original;
+  }
+
+  /**
+   * v1.21 (D7): gemmer teksten i et åbent felt (som et klik udenfor). Kaldes, før «Save» i lukkedialogen gemmer,
+   * fordi feltet ikke længere gemmer af sig selv, når dialogen tager fokus. Venter på, at rettelsen er afgjort.
+   */
+  async commitOpenText(): Promise<void> {
+    if (this.editor) this.finishEditor(true);
+    while (this.commits.size > 0) await Promise.allSettled([...this.commits]);
+  }
+
+  /**
+   * v1.21: true, hvis udkastets afsnit stadig findes. Er sidens objekter ikke indlæst, regnes det som eksisterende.
+   * Et udkast til et afsnit, der er slettet, slettes ikke (fortryd kan bringe afsnittet og dets id tilbage), men det
+   * tæller ikke som ikke-gemt tekst, så det ikke kan spærre lukning med en besked om et felt, der ikke er åbent.
+   */
+  private draftAlive(key: string, d: { page: number; text: string }): boolean {
+    const objs = this.d.objects(d.page);
+    return !objs || objs.some((o) => o.id === key.slice(key.indexOf(":") + 1));
+  }
+
+  /** v1.21: viser et husket udkast igen, hvis intet felt er åbent, så brugeren kan rette eller annullere det. */
+  showDraft(): boolean {
+    if (this.editor || this.pending || this.drafts.size === 0 || this.paused) return false;
+    for (const [key, d] of this.drafts) {
+      const id = key.slice(key.indexOf(":") + 1);
+      const o = this.d.objects(d.page)?.find((x) => x.id === id);
+      if (o && this.pages.has(d.page)) {
+        const opened = this.openTextEditor(d.page, o);
+        if (opened) this.pages.get(d.page)?.root.scrollIntoView({ block: "nearest" });
+        return opened;
+      }
+    }
+    return false;
+  }
+
+  /** v1.21: et tekstfelt er åbent (eller ved at åbne). */
+  hasOpenEditor(): boolean {
+    return this.editor !== null || this.pending !== null;
+  }
+
+  /**
+   * v1.21: redigeringssessionen er åbnet på ny (efter noter), og objekt-id'er kan være nye. Husket tekst fra den gamle
+   * session må ikke vises på et andet afsnit, så den lægges i udklipsholderen, og brugeren får besked.
+   */
+  dropDraftsAfterSessionChange(): void {
+    if (this.drafts.size === 0) return;
+    const texts = [...this.drafts.values()].map((d) => d.text);
+    this.drafts.clear();
+    // v1.21 (Opus runde 4, P3-1): sig kun «kopieret», når kopieringen faktisk lykkedes.
+    const text = texts.join("\n\n");
+    const ok = "Husket tekst fra før noterne kunne ikke sættes ind igen. Den er kopieret til udklipsholderen.";
+    const fail = "Husket tekst fra før noterne kunne ikke sættes ind igen, og den kunne ikke kopieres til udklipsholderen.";
+    const clip = navigator.clipboard;
+    if (!clip?.writeText) {
+      this.d.notify?.(fail);
+      return;
+    }
+    clip.writeText(text).then(
+      () => this.d.notify?.(ok),
+      () => this.d.notify?.(fail),
+    );
+  }
+
+  /** v1.21: giver et åbent tekstfelt fokus igen (fx efter «Save» i lukkedialogen, når teksten blev afvist). */
+  focusEditor(): void {
+    const ed = this.editor;
+    if (ed?.input.isConnected && !modalOpen()) ed.input.focus({ preventScroll: true });
   }
 
   editingId(): string | null {
@@ -522,23 +629,30 @@ export class EditOverlay {
     const value = ed.input.value;
     ed.input.remove();
     if (ed.newPos) {
-      if (commit && value.trim().length > 0) ed.onCommit?.(value);
-      else ed.onCancel?.();
+      if (commit && value.trim().length > 0) {
+        // v1.21: vent på, at den nye tekst er lagt ind, før fx «Save» i lukkedialogen gemmer filen.
+        const done = Promise.resolve(ed.onCommit?.(value)).catch(() => undefined);
+        this.commits.add(done);
+        void done.finally(() => this.commits.delete(done));
+      } else ed.onCancel?.();
     } else if (commit && value !== ed.original) {
       // v1.19: målet sendes med, så et klik på et andet objekt ikke flytter rettelsen derhen.
-      void this.d.editText(value, ed.id === null ? undefined : { id: ed.id, page: ed.page }).then((ok) => {
+      const done = this.d.editText(value, ed.id === null ? undefined : { id: ed.id, page: ed.page }).then((res) => {
         // Afvist (fx ikke plads): vis feltet igen med brugerens tekst, så intet går tabt.
-        if (ok || !this.d.textRejected?.()) return;
+        // v1.21: udfaldet kommer fra selve kaldet, så en senere redigering i køen ikke kan skjule en afvisning.
+        if (res !== "rejected") return;
         const o = this.d.objects(ed.page)?.find((x) => x.id === ed.id);
         if (!o) return;
         if (this.editor || this.pending) {
           // Et andet felt er åbent: gem teksten som udkast til næste gang.
-          if (ed.id !== null) this.drafts.set(ed.id, value);
+          if (ed.id !== null) this.drafts.set(draftKey(ed.page, ed.id), { page: ed.page, text: value });
           this.d.notify?.("Din tekst kunne ikke gemmes. Den er husket og vises, når du åbner afsnittet igen.");
           return;
         }
         this.showTextEditor(ed.page, o, ed.block ?? null, value, ed.original);
       });
+      this.commits.add(done);
+      void done.finally(() => this.commits.delete(done));
     }
     this.d.textEditorChanged();
     return true;

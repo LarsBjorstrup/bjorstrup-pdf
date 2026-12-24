@@ -10,8 +10,8 @@ describe("displayVersion (v1.09)", () => {
     expect(displayVersion("2.0.1")).toBe("2.01");
     expect(displayVersion("1.2.3")).toBe("1.2.3");
   });
-  it("pakken har version 1.0.20 (vises som 1.20)", () => {
-    expect(pkg.version).toBe("1.0.20");
-    expect(displayVersion(pkg.version)).toBe("1.20");
+  it("pakken har version 1.0.21 (vises som 1.21)", () => {
+    expect(pkg.version).toBe("1.0.21");
+    expect(displayVersion(pkg.version)).toBe("1.21");
   });
 });

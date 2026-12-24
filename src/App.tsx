@@ -742,6 +742,13 @@ export default function App({
   const save = useStableCallback(() => enqueueWrite(() => withEdit(saveInner).catch(editFailed)));
   const exportCopy = useStableCallback(() => enqueueWrite(() => withEdit(exportCopyInner).catch((err: unknown) => { editFailed(err); })));
 
+  /** v1.21: giv tekstfeltet fokus, når lukkedialogen er fjernet fra DOM'en. */
+  const focusEditorAfterDialog = useRef(false);
+  useEffect(() => {
+    if (pending !== null || !focusEditorAfterDialog.current) return;
+    focusEditorAfterDialog.current = false;
+    editRef.current?.focusEditor();
+  }, [pending]);
   // ---- unsaved-changes dialog (close, restart-to-update, switching documents) ----
   const resolvePending = useStableCallback(async (choice: "save" | "discard" | "cancel") => {
     const p = pending;
@@ -753,6 +760,8 @@ export default function App({
     }
     if (choice === "save") {
       setPendingBusy(true);
+      // v1.21 (D7): teksten i et åbent felt tages med, før filen gemmes (feltet gemmer ikke selv, når dialogen har fokus).
+      await editRef.current?.commitOpenText();
       const ok = await save();
       setPendingBusy(false);
       if (!ok) return; // keep the dialog: the user can retry, discard or cancel
@@ -760,7 +769,16 @@ export default function App({
       if (editRef.current?.hasPendingText()) {
         setPending(null);
         if (p.kind !== "action") platform.cancelClose(p.id);
-        notify("Filen er gemt, men teksten i redigeringsfeltet kunne ikke være der og er ikke med. Ret den, eller tryk Esc.", "error");
+        // v1.21: ligger teksten som husket udkast uden åbent felt, vises den igen, så den kan rettes eller annulleres.
+        const shown = editRef.current?.showDraft() ?? false;
+        focusEditorAfterDialog.current = true;
+        // v1.21: sig kun «tryk Esc», når der faktisk er et felt at rette i.
+        notify(
+          shown || editRef.current?.hasOpenEditor()
+            ? "Filen er gemt, men teksten i redigeringsfeltet kunne ikke være der og er ikke med. Ret den, eller tryk Esc."
+            : "Filen er gemt, men husket tekst til et afsnit er ikke med. Åbn afsnittet igen for at se den, eller luk og vælg Don’t save.",
+          "error",
+        );
         return;
       }
     }
