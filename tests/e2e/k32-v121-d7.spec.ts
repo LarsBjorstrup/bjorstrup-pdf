@@ -73,7 +73,8 @@ test("D7: Esc i «Save changes» lukker dialogen og bevarer tekstfeltet med den 
   await expect(area()).toHaveValue(long);
   await expect(area()).toBeFocused();
   expect(await dirty()).toBe(false);
-  // Esc i feltet annullerer som før.
+  // v1.22: Esc lige efter, at dialogen blev lukket, ignoreres (dobbelttryk/holdt tast). Et bevidst Esc lidt efter annullerer som før.
+  await l!.page.waitForTimeout(600);
   await l!.page.keyboard.press("Escape");
   await expect(area()).toHaveCount(0);
   expect(l!.app.windows().length).toBe(1);
@@ -119,7 +120,7 @@ test("D7: Save i «Save changes» efter afvist rettelse bliver i dokumentet og b
   const ow = l!.page.getByRole("dialog", { name: /^Overwrite/ }).getByRole("button", { name: /^Overwrite$/i });
   await expect(ow).toBeVisible();
   await ow.click();
-  await expect(l!.page.getByText("kunne ikke være der").first()).toBeVisible();
+  await expect(l!.page.getByText("teksten i redigeringsfeltet er ikke lagt ind").first()).toBeVisible();
   await expect(dialog()).toHaveCount(0);
   await expect(area()).toHaveValue(long);
   await expect(area()).toBeFocused();

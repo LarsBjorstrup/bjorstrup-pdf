@@ -1,6 +1,7 @@
 import type { BlockInfo, Bounds, ObjInfo, ObjType } from "./protocol";
 import type { PageViewLike, TextEditOutcome } from "./EditController";
 import { boundsContain } from "./hitTest";
+import { rightAfterModal } from "../lib/modalGuard";
 
 export const TYPE_LABEL: Record<ObjType, string> = {
   text: "Text",
@@ -26,10 +27,10 @@ export interface OverlayDelegate {
   /** v1.18: flytter det valgte objekt til en anden side ved PDF-koordinaterne (x, y). */
   moveToPage?(targetPageIndex: number, x: number, y: number): Promise<void>;
   scale(sx: number, sy: number, anchorX: number, anchorY: number): Promise<void>;
-  editText(text: string, target?: { id: string; page: number }): Promise<TextEditOutcome>;
+  editText(text: string, target?: { id: string; page: number }, quiet?: { reason?: string }): Promise<TextEditOutcome>;
   /** v1.19: afsnittet for et tekstobjekt (null = kan ikke ombrydes). */
   block?(id: string): Promise<BlockInfo | null>;
-  notify?(message: string): void;
+  notify?(message: string, kind?: "info" | "error"): void;
   /** v1.17: user clicked on a page while Ny tekst (T) is active. */
   placeText?(pageIndex: number, x: number, y: number): void;
   /** The inline text editor opened or closed. */
@@ -165,6 +166,29 @@ function focusInModal(): boolean {
 
 const draftKey = (page: number, id: string): string => String(page) + ":" + id;
 
+interface Draft {
+  page: number;
+  text: string;
+  /** v1.22: afsnittets tekst i dokumentet, da udkastet blev gemt (til at finde afsnittet igen efter et sessionsskift). */
+  original?: string;
+  /** v1.22: id'et hører til en tidligere session og må ikke bruges; afsnittet findes igen ud fra original. */
+  stale?: boolean;
+  /** v1.22 (P2-2): teksten i det tekstobjekt, feltet blev åbnet fra (én linje), så afsnittet kan findes igen efter et sessionsskift. */
+  anchor?: string;
+}
+
+/** v1.22: husket ny tekst (T-værktøjet) med placering og udseende. */
+interface NewTextDraft {
+  page: number;
+  x: number;
+  y: number;
+  fontSize: number;
+  color: string;
+  text: string;
+  onCommit?: (text: string) => void | Promise<unknown>;
+  onCancel?: () => void;
+}
+
 /** Plain DOM overlay: one layer per rendered page, hover/selection frames, drag-to-move, handles and inline text editing. */
 export class EditOverlay {
   private readonly pages = new Map<number, PageLayer>();
@@ -173,10 +197,18 @@ export class EditOverlay {
   private editor: TextEditor | null = null;
   private pending: { page: number; id: string } | null = null;
   /** v1.19: tekst, der blev afvist, mens et andet felt var åbent (pr. objekt-id). */
-  private drafts = new Map<string, { page: number; text: string }>();
+  private drafts = new Map<string, Draft>();
+  /** v1.22: felter for ny tekst (T), der ikke kunne lægges ind; vises igen af showDraft. */
+  private newTextDrafts: NewTextDraft[] = [];
   /** v1.21: tekstrettelser, der er sendt til dokumentet, men endnu ikke afgjort (gemt eller afvist). */
   private readonly commits = new Set<Promise<unknown>>();
   private paused = false;
+  /** v1.22 (runde 2, P3-4): et husket udkast venter på, at dets side bliver tegnet. */
+  private deferredDraft = false;
+  /** v1.22 (runde 3, P3-4): sider, der har et udkast, som venter på at blive tegnet. */
+  private readonly deferredPages = new Set<number>();
+  /** v1.22 (runde 2, P3-1): rul feltet frem, når det (asynkront) er oprettet fra et udkast. */
+  private scrollOnShow = false;
   private insertMode: "select" | "addText" = "select";
   private scrollRaf: number | null = null;
   private scrollEl: HTMLElement | null = null;
@@ -199,8 +231,19 @@ export class EditOverlay {
   constructor(getView: (pageIndex: number) => PageViewLike | null, delegate: OverlayDelegate) {
     this.getView = getView;
     if (typeof window !== "undefined") window.addEventListener("bjpdf-modal-closed", this.onModalClosed);
+    // v1.22 (runde 2, P3-7): andet tryk i et dobbeltklik på baggrunden ved en dialog lander uden for dialogen og ville
+    // tage fokus fra tekstfeltet, så blur gemte teksten. I kort tid efter lukningen forhindres det fokusskift.
+    if (typeof window !== "undefined") window.addEventListener("mousedown", this.onMouseDownAfterModal, true);
     this.d = delegate;
   }
+
+  private readonly onMouseDownAfterModal = (e: MouseEvent): void => {
+    const ed = this.editor;
+    if (!ed || !rightAfterModal()) return;
+    if (e.target instanceof Node && (e.target === ed.input || ed.input.contains(e.target))) return;
+    if (e.target instanceof Element && e.target.closest('[aria-modal="true"], .modal-backdrop')) return;
+    e.preventDefault();
+  };
 
   /** Attach (or re-attach after PDF.js re-rendered the page) and reposition. */
   attach(pageIndex: number): void {
@@ -221,7 +264,15 @@ export class EditOverlay {
       if (document.activeElement !== ed.input && !modalOpen()) ed.input.focus({ preventScroll: true });
     }
     this.render(pageIndex);
-    void this.d.ensureObjects(pageIndex).then(() => this.render(pageIndex));
+    void this.d.ensureObjects(pageIndex).then(() => {
+      this.render(pageIndex);
+      // v1.22 (runde 2, P3-4): vis et udkast, der ventede på, at siden blev tegnet.
+      if (this.deferredDraft && this.deferredPages.has(pageIndex) && !this.paused && !this.editor && !this.pending && this.pages.has(pageIndex)) {
+        this.deferredDraft = false;
+        this.deferredPages.clear();
+        this.showDraft();
+      }
+    });
   }
 
   /** #14: drops layers of page views pdf.js has replaced (e.g. after a reload), so old views and canvases can be freed. */
@@ -239,6 +290,7 @@ export class EditOverlay {
 
   destroy(): void {
     if (typeof window !== "undefined") window.removeEventListener("bjpdf-modal-closed", this.onModalClosed);
+    if (typeof window !== "undefined") window.removeEventListener("mousedown", this.onMouseDownAfterModal, true);
     this.stopAutoScroll();
     this.clearDropGhosts();
     const ed = this.editor;
@@ -246,14 +298,115 @@ export class EditOverlay {
     ed?.input.remove();
     for (const p of this.pages.values()) p.root.remove();
     this.pages.clear();
+    // v1.22 (Opus P3-C): skrevet tekst, der ikke er i dokumentet, må ikke forsvinde uden besked.
+    const kept = this.pendingTexts(ed);
     this.drafts.clear();
+    this.newTextDrafts = [];
+    if (kept.length > 0) this.keepTexts(kept, "Redigering blev lukket, før din tekst var lagt ind.");
+  }
+
+  /** v1.22 (runde 2, P3-3): brugeren har valgt «Don't save»: kassér åbent felt og alle udkast straks, uden besked og uden udklipsholder. */
+  discardAll(): void {
+    this.pending = null;
+    const ed = this.editor;
+    this.editor = null; // before removal, so its blur does not commit
+    ed?.input.remove();
+    this.drafts.clear();
+    this.newTextDrafts = [];
+    this.deferredDraft = false;
+    this.deferredPages.clear();
+    if (ed) this.d.textEditorChanged();
+  }
+
+  /** v1.22 (runde 2, P3-8): lægger ændret tekst i det åbne felt til side som udkast i stedet for at kassere den. */
+  stashInsteadOfCancel(): boolean {
+    // stashOpenText rydder også et felt, der er ved at åbne (pending), ligesom closeTextEditor gjorde.
+    const wasPending = this.pending !== null;
+    const wasNew = this.editor?.newPos !== undefined;
+    const stashed = this.stashOpenText();
+    // v1.22 (runde 3, P3-3): sig, at teksten er husket.
+    if (stashed) {
+      this.d.notify?.(
+        wasNew
+          ? "Din nye tekst er husket og vises igen, når du gemmer eller forlader Rediger."
+          : "Din tekst er husket og vises, når du åbner afsnittet igen.",
+      );
+    } else if (wasPending && this.drafts.size + this.newTextDrafts.length > 0) {
+      // v1.22 (runde 4, P3-3): et udkast, der var ved at blive vist, blev afbrudt; det er stadig husket.
+      this.d.notify?.("Husket tekst er stadig gemt og vises, når du åbner afsnittet igen.");
+    }
+    return stashed;
+  }
+
+
+  /** v1.22: tekster, som ikke er i dokumentet: et åbent felt med ændret tekst og huskede udkast. */
+  private pendingTexts(ed: TextEditor | null): string[] {
+    const out: string[] = [];
+    if (ed) {
+      const v = ed.input.value;
+      if (ed.newPos ? v.trim().length > 0 : v !== ed.original) out.push(v);
+    }
+    for (const d of this.drafts.values()) out.push(d.text);
+    for (const d of this.newTextDrafts) out.push(d.text);
+    return out;
+  }
+
+  /**
+   * v1.22: gemmer tekst, der ellers ville gå tabt, i udklipsholderen og viser den i beskeden, så den kan hentes,
+   * også hvis kopieringen fejler.
+   */
+  private keepTexts(texts: string[], why: string): void {
+    const text = texts.join("\n\n");
+    const shown = text.length > 300 ? text.slice(0, 300) + "…" : text;
+    const ok = why + " Den er kopieret til udklipsholderen: «" + shown + "»";
+    const fail = why + " Den kunne ikke kopieres til udklipsholderen. Teksten var: «" + shown + "»";
+    const clip = navigator.clipboard;
+    if (!clip?.writeText) {
+      this.recoverFailed(text, fail);
+      return;
+    }
+    clip.writeText(text).then(
+      () => this.d.notify?.(ok, "info"),
+      () => this.recoverFailed(text, fail),
+    );
+  }
+
+  /** v1.22 (Opus v1.22 P3-5): fejlede kopieringen, vises hele teksten i en dialog, så intet går tabt. */
+  private recoverFailed(text: string, fail: string): void {
+    this.d.notify?.(fail, "error");
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bjpdf-recover-text", { detail: text }));
+  }
+
+  /**
+   * v1.22: lægger teksten i et åbent felt til side som husket udkast uden at sende den til dokumentet
+   * (fx når Rediger sættes på pause til noter). true, hvis der var tekst at huske.
+   */
+  stashOpenText(): boolean {
+    const ed = this.editor;
+    this.pending = null;
+    if (!ed) return false;
+    const value = ed.input.value;
+    const changed = ed.newPos ? value.trim().length > 0 : value !== ed.original;
+    if (!changed) {
+      this.finishEditor(false);
+      return false;
+    }
+    this.editor = null;
+    ed.input.remove();
+    if (ed.newPos) {
+      this.newTextDrafts.push({ page: ed.page, ...ed.newPos, color: ed.input.style.color, text: value, onCommit: ed.onCommit, onCancel: ed.onCancel });
+    } else if (ed.id !== null) {
+      this.drafts.set(draftKey(ed.page, ed.id), { page: ed.page, text: value, original: ed.original, anchor: this.anchorOf(ed) });
+    }
+    this.d.textEditorChanged();
+    return true;
   }
 
   /**
    * v1.19: åbner et flerlinjet redigeringsfelt over hele tekstafsnittet. Afsnittet hentes først hos workeren;
    * kan teksten ikke ombrydes (drejet tekst/side), rettes det enkelte tekstobjekt som før.
    */
-  openTextEditor(pageIndex: number, o: ObjInfo): boolean {
+  openTextEditor(pageIndex: number, o: ObjInfo, fromDraft = false): boolean {
     if (o.type !== "text" || o.invisible) return false;
     if (!this.pages.has(pageIndex)) return false;
     const open = this.editor;
@@ -266,6 +419,11 @@ export class EditOverlay {
     }
     const pending = { page: pageIndex, id: o.id };
     this.pending = pending;
+    // v1.22 (runde 3, P3-4): åbner brugeren selv et felt, må et udkast, der venter på en side, ikke senere tage fokus.
+    if (!fromDraft) {
+      this.deferredDraft = false;
+      this.deferredPages.clear();
+    }
     // Mens feltet hentes, må taster ikke ramme appens genveje (Delete, Ctrl+Z …). Esc annullerer.
     const hold = (e: KeyboardEvent): void => {
       if (this.pending !== pending) {
@@ -275,7 +433,7 @@ export class EditOverlay {
       if (modalOpen()) return; // v1.21 (D7): en åben dialog får tasterne først
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (e.key === "Escape") this.finishEditor(false);
+      if (e.key === "Escape" && !e.repeat && !rightAfterModal()) this.finishEditor(false);
     };
     window.addEventListener("keydown", hold, true);
     const release = (): boolean => {
@@ -285,17 +443,33 @@ export class EditOverlay {
       return true;
     };
     const show = (block: BlockInfo | null): void => {
-      if (!release()) return;
+      if (!release()) {
+        this.scrollOnShow = false;
+        return;
+      }
       // Objektet kan være erstattet af en rettelse, der lige er gemt.
       const cur = this.d.objects(pageIndex)?.find((x) => x.id === o.id);
       if (!cur) {
+        this.scrollOnShow = false;
         this.d.textEditorChanged();
         return;
       }
       const original = block ? block.text : (cur.text ?? "");
       const key = draftKey(pageIndex, cur.id);
-      const draft = this.drafts.get(key);
-      this.drafts.delete(key);
+      const found = this.drafts.get(key);
+      // v1.22 (runde 2, P2-1): et udkast fra en tidligere session under et gammelt id hører ikke til dette objekt.
+      const draft = found && !found.stale ? found : undefined;
+      // v1.22 (runde 2, P3-4): siden kan være fjernet, mens afsnittet blev hentet; så beholdes udkastet til siden tegnes igen.
+      if (!this.pages.has(pageIndex)) {
+        this.scrollOnShow = false;
+        if (draft) {
+          this.deferredDraft = true;
+          this.deferredPages.add(pageIndex);
+        }
+        this.d.textEditorChanged();
+        return;
+      }
+      if (draft) this.drafts.delete(key);
       this.showTextEditor(pageIndex, cur, block, draft?.text ?? original, original);
     };
     void (this.d.block ? this.d.block(o.id) : Promise.resolve(null)).then(show, () => show(null));
@@ -349,6 +523,8 @@ export class EditOverlay {
         if (this.editor === ed) this.finishEditor(true);
       } else if (e.key === "Escape") {
         e.preventDefault();
+        // v1.22: en holdt Esc-tast (gentagelse) lige efter, at en dialog blev lukket med Esc, må ikke kassere teksten.
+        if (e.repeat || rightAfterModal()) return;
         if (this.editor === ed) this.finishEditor(false);
       }
     });
@@ -368,6 +544,11 @@ export class EditOverlay {
     if (!modalOpen()) input.focus({ preventScroll: true });
     else this.focusWhenModalClosed = true; // v1.21: fokus gives, når dialogen lukkes
     if (value === original) input.select();
+    // v1.22 (runde 2, P3-1): et felt, der vises igen fra et udkast, rulles frem.
+    if (this.scrollOnShow) {
+      this.scrollOnShow = false;
+      input.scrollIntoView({ block: "nearest" });
+    }
     this.d.textEditorChanged();
   }
 
@@ -435,7 +616,8 @@ export class EditOverlay {
     if (this.paused === paused) return;
     this.paused = paused;
     if (paused) {
-      this.finishEditor(false);
+      // v1.22 (Opus P3-C): teksten kasseres ikke; den huskes og vises igen, når Rediger genoptages.
+      this.stashOpenText();
       this.stopAutoScroll();
       this.clearDropGhosts();
     }
@@ -507,6 +689,8 @@ export class EditOverlay {
         if (this.editor === ed) this.finishEditor(true);
       } else if (e.key === "Escape") {
         e.preventDefault();
+        // v1.22: en holdt Esc-tast (gentagelse) lige efter, at en dialog blev lukket med Esc, må ikke kassere teksten.
+        if (e.repeat || rightAfterModal()) return;
         if (this.editor === ed) this.finishEditor(false);
       }
     });
@@ -539,7 +723,9 @@ export class EditOverlay {
   /** Tekst, brugeren har skrevet, men som ikke er i dokumentet (åbent felt eller husket udkast). */
   hasPendingText(): boolean {
     const ed = this.editor;
-    for (const [key, d] of this.drafts) if (this.draftAlive(key, d)) return true;
+    // v1.22: alle huskede udkast tæller, også hvis afsnittets id ikke findes lige nu (fx efter sletning, som fortryd kan
+    // fortryde, eller hvis id'et er skiftet), så vinduet ikke kan lukkes uden at spørge.
+    if (this.drafts.size > 0 || this.newTextDrafts.length > 0) return true;
     if (!ed) return false;
     return ed.newPos ? ed.input.value.trim().length > 0 : ed.input.value !== ed.original;
   }
@@ -548,34 +734,145 @@ export class EditOverlay {
    * v1.21 (D7): gemmer teksten i et åbent felt (som et klik udenfor). Kaldes, før «Save» i lukkedialogen gemmer,
    * fordi feltet ikke længere gemmer af sig selv, når dialogen tager fokus. Venter på, at rettelsen er afgjort.
    */
-  async commitOpenText(): Promise<void> {
-    if (this.editor) this.finishEditor(true);
+  async commitOpenText(quiet?: { reason?: string }): Promise<void> {
+    if (this.editor) this.finishEditor(true, quiet);
     while (this.commits.size > 0) await Promise.allSettled([...this.commits]);
   }
 
+  /** v1.22: teksten i det objekt, feltet hører til. */
+  private anchorOf(ed: TextEditor): string | undefined {
+    if (ed.id === null) return undefined;
+    return this.d.objects(ed.page)?.find((x) => x.id === ed.id)?.text ?? undefined;
+  }
+
+  /** v1.22: finder det objekt, et udkast fra en tidligere session hører til, ud fra teksten. */
+  private findStaleTarget(d: Draft): ObjInfo | undefined {
+    if (!d.stale || d.original === undefined) return undefined;
+    const norm = (t: string): string => t.replace(/\s+/g, " ").trim();
+    const want = norm(d.original);
+    // Afsnittet kan bestå af flere tekstobjekter (linjer), så der sammenlignes med linjen, feltet blev åbnet fra.
+    const objs = (this.d.objects(d.page) ?? []).filter((x) => x.type === "text");
+    let same = d.anchor !== undefined ? objs.filter((x) => norm(x.text ?? "") === norm(d.anchor!)) : [];
+    if (same.length !== 1) same = objs.filter((x) => norm(x.text ?? "") === want);
+    if (same.length !== 1 && d.anchor === undefined) {
+      const first = norm(d.original.split("\n")[0] ?? "");
+      if (first) same = objs.filter((x) => norm(x.text ?? "") === first);
+    }
+    return same.length === 1 ? same[0] : undefined;
+  }
+
   /**
-   * v1.21: true, hvis udkastets afsnit stadig findes. Er sidens objekter ikke indlæst, regnes det som eksisterende.
-   * Et udkast til et afsnit, der er slettet, slettes ikke (fortryd kan bringe afsnittet og dets id tilbage), men det
-   * tæller ikke som ikke-gemt tekst, så det ikke kan spærre lukning med en besked om et felt, der ikke er åbent.
+   * v1.22 (runde 2, P2-1): efter et sessionsskift får ALLE udkast fra den gamle session nye nøgler med det samme,
+   * så et gammelt id ikke senere kan vise udkastet på et andet afsnit. Kan afsnittet ikke findes entydigt, eller er den
+   * nye nøgle optaget, lægges teksten i udklipsholderen med besked.
    */
-  private draftAlive(key: string, d: { page: number; text: string }): boolean {
-    const objs = this.d.objects(d.page);
-    return !objs || objs.some((o) => o.id === key.slice(key.indexOf(":") + 1));
+  rebindStaleDrafts(): void {
+    const lost: string[] = [];
+    // v1.22 (runde 3, P3-1): tag først alle gamle udkast ud, så deres gamle nøgler ikke ligner en kollision.
+    const stale: Draft[] = [];
+    for (const [key, d] of [...this.drafts]) {
+      if (!d.stale) continue;
+      stale.push(d);
+      this.drafts.delete(key);
+    }
+    for (const d of stale) {
+      const o = this.findStaleTarget(d);
+      const nk = o ? draftKey(d.page, o.id) : null;
+      if (!o || nk === null || this.drafts.has(nk)) {
+        lost.push(d.text);
+        continue;
+      }
+      this.drafts.set(nk, { page: d.page, text: d.text, original: d.original, anchor: o.text ?? d.anchor });
+    }
+    if (lost.length > 0) this.keepTexts(lost, "Husket tekst fra før noterne kunne ikke sættes ind igen.");
+  }
+
+  /** v1.22 (runde 3, P3-5): venter et udkast på, at dets side bliver tegnet? */
+  isWaitingForPage(): boolean {
+    return this.deferredDraft;
+  }
+
+  /** v1.22 (runde 2, P3-4): findes der udkast, hvis side ikke er tegnet lige nu? */
+  hasDraftOnHiddenPage(): boolean {
+    if (this.editor || this.pending) return false;
+    return [...this.drafts.values()].some((d) => !d.stale && !this.pages.has(d.page)) || this.newTextDrafts.some((d) => !this.pages.has(d.page));
+  }
+
+  private currentEditor(): TextEditor | null {
+    return this.editor;
   }
 
   /** v1.21: viser et husket udkast igen, hvis intet felt er åbent, så brugeren kan rette eller annullere det. */
   showDraft(): boolean {
-    if (this.editor || this.pending || this.drafts.size === 0 || this.paused) return false;
+    if (this.editor || this.pending || (this.drafts.size === 0 && this.newTextDrafts.length === 0) || this.paused) return false;
+    const nt = this.newTextDrafts[0];
+    if (nt && this.pages.has(nt.page)) {
+      this.newTextDrafts.shift();
+      if (this.openNewTextEditor(nt.page, nt.x, nt.y, nt.fontSize, nt.color, nt.onCommit ?? (() => undefined), nt.onCancel)) {
+        const opened = this.currentEditor();
+        if (opened) {
+          opened.input.value = nt.text;
+          opened.input.dispatchEvent(new Event("input"));
+          opened.input.scrollIntoView({ block: "nearest" });
+        }
+        return true;
+      }
+      this.newTextDrafts.unshift(nt);
+    }
+    let hidden: number | null = null;
     for (const [key, d] of this.drafts) {
+      if (d.stale) continue;
       const id = key.slice(key.indexOf(":") + 1);
       const o = this.d.objects(d.page)?.find((x) => x.id === id);
-      if (o && this.pages.has(d.page)) {
-        const opened = this.openTextEditor(d.page, o);
-        if (opened) this.pages.get(d.page)?.root.scrollIntoView({ block: "nearest" });
+      if (o && !this.pages.has(d.page)) {
+        // v1.22 (runde 2, P3-4): siden er ikke tegnet; vis udkastet, når den bliver det.
+        if (hidden === null) hidden = d.page;
+        continue;
+      }
+      if (o) {
+        this.scrollOnShow = true;
+        const opened = this.openTextEditor(d.page, o, true);
+        if (!opened) this.scrollOnShow = false;
         return opened;
       }
     }
+    // v1.22 (runde 4, P3-5): kun når intet udkast kan vises nu, udskydes det til siden tegnes.
+    if (hidden !== null) {
+      this.deferredDraft = true;
+      this.deferredPages.add(hidden);
+    }
     return false;
+  }
+
+  /** v1.22: sider, der har huskede udkast. */
+  draftPages(): number[] {
+    return [...new Set([...this.drafts.values()].map((d) => d.page))];
+  }
+
+  /** v1.22: huskede udkast, der ikke kunne vises igen (afsnittet findes ikke). Udkast på sider, der ikke er tegnet, beholdes. */
+  takeHiddenDrafts(): string[] {
+    if (this.editor || this.pending) return [];
+    const out: string[] = [];
+    for (const [k, d] of [...this.drafts]) {
+      if (d.stale) {
+        out.push(d.text);
+        this.drafts.delete(k);
+        continue;
+      }
+      if (!this.pages.has(d.page)) continue;
+      const id = k.slice(k.indexOf(":") + 1);
+      const objs = this.d.objects(d.page);
+      if (objs && !objs.some((x) => x.id === id)) {
+        out.push(d.text);
+        this.drafts.delete(k);
+      }
+    }
+    return out;
+  }
+
+  /** v1.22: lægger tekst, der ikke kunne vises, i udklipsholderen med besked (eller viser den i en dialog). */
+  keepLostTexts(texts: string[], why: string): void {
+    if (texts.length > 0) this.keepTexts(texts, why);
   }
 
   /** v1.21: et tekstfelt er åbent (eller ved at åbne). */
@@ -584,26 +881,23 @@ export class EditOverlay {
   }
 
   /**
-   * v1.21: redigeringssessionen er åbnet på ny (efter noter), og objekt-id'er kan være nye. Husket tekst fra den gamle
-   * session må ikke vises på et andet afsnit, så den lægges i udklipsholderen, og brugeren får besked.
+   * v1.21/v1.22: redigeringssessionen er åbnet på ny (efter noter), og objekt-id'er kan være nye. Udkast med kendt
+   * afsnitstekst markeres som gamle og bindes bagefter til de nye id'er (rebindStaleDrafts); andre lægges i
+   * udklipsholderen med besked, så de ikke vises på et andet afsnit.
    */
   dropDraftsAfterSessionChange(): void {
-    if (this.drafts.size === 0) return;
-    const texts = [...this.drafts.values()].map((d) => d.text);
-    this.drafts.clear();
-    // v1.21 (Opus runde 4, P3-1): sig kun «kopieret», når kopieringen faktisk lykkedes.
-    const text = texts.join("\n\n");
-    const ok = "Husket tekst fra før noterne kunne ikke sættes ind igen. Den er kopieret til udklipsholderen.";
-    const fail = "Husket tekst fra før noterne kunne ikke sættes ind igen, og den kunne ikke kopieres til udklipsholderen.";
-    const clip = navigator.clipboard;
-    if (!clip?.writeText) {
-      this.d.notify?.(fail);
-      return;
+    // v1.22 (Opus v1.22 P2-2): udkast med kendt afsnitstekst beholdes og bindes bagefter til de nye id'er i rebindStaleDrafts.
+    const lost: string[] = [];
+    for (const [key, d] of [...this.drafts]) {
+      if (d.original !== undefined) this.drafts.set(key, { ...d, stale: true });
+      else {
+        lost.push(d.text);
+        this.drafts.delete(key);
+      }
     }
-    clip.writeText(text).then(
-      () => this.d.notify?.(ok),
-      () => this.d.notify?.(fail),
-    );
+    // Ny tekst (T) afhænger af placering, ikke id, og beholdes.
+    if (lost.length === 0) return;
+    this.keepTexts(lost, "Husket tekst fra før noterne kunne ikke sættes ind igen.");
   }
 
   /** v1.21: giver et åbent tekstfelt fokus igen (fx efter «Save» i lukkedialogen, når teksten blev afvist). */
@@ -617,7 +911,7 @@ export class EditOverlay {
     return this.editor.id ?? "__new__";
   }
 
-  private finishEditor(commit: boolean): boolean {
+  private finishEditor(commit: boolean, quiet?: { reason?: string }): boolean {
     const waiting = this.pending !== null;
     this.pending = null;
     const ed = this.editor;
@@ -637,7 +931,7 @@ export class EditOverlay {
       } else ed.onCancel?.();
     } else if (commit && value !== ed.original) {
       // v1.19: målet sendes med, så et klik på et andet objekt ikke flytter rettelsen derhen.
-      const done = this.d.editText(value, ed.id === null ? undefined : { id: ed.id, page: ed.page }).then((res) => {
+      const done = this.d.editText(value, ed.id === null ? undefined : { id: ed.id, page: ed.page }, quiet).then((res) => {
         // Afvist (fx ikke plads): vis feltet igen med brugerens tekst, så intet går tabt.
         // v1.21: udfaldet kommer fra selve kaldet, så en senere redigering i køen ikke kan skjule en afvisning.
         if (res !== "rejected") return;
@@ -645,7 +939,7 @@ export class EditOverlay {
         if (!o) return;
         if (this.editor || this.pending) {
           // Et andet felt er åbent: gem teksten som udkast til næste gang.
-          if (ed.id !== null) this.drafts.set(draftKey(ed.page, ed.id), { page: ed.page, text: value });
+          if (ed.id !== null) this.drafts.set(draftKey(ed.page, ed.id), { page: ed.page, text: value, original: ed.original, anchor: this.anchorOf(ed) });
           this.d.notify?.("Din tekst kunne ikke gemmes. Den er husket og vises, når du åbner afsnittet igen.");
           return;
         }
@@ -783,6 +1077,8 @@ export class EditOverlay {
 
   private onDown(i: number, p: PageLayer, e: PointerEvent): void {
     if (e.button !== 0 || this.inEditor(e) || p.drag) return;
+    // v1.22 (runde 2, P3-7): andet tryk i et dobbeltklik på baggrunden ved en dialog lander på siden; det må ikke gemme feltets tekst.
+    if ((this.editor || this.pending) && rightAfterModal()) return;
     e.preventDefault();
     // A press elsewhere ends inline editing first (committing a change), as a blur would.
     if (this.editor) this.finishEditor(true);

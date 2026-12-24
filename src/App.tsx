@@ -7,6 +7,7 @@ import { OverwriteDialog } from "./components/dialogs/OverwriteDialog";
 import { PasswordDialog } from "./components/dialogs/PasswordDialog";
 import { ShortcutsDialog } from "./components/dialogs/ShortcutsDialog";
 import { UnsavedDialog } from "./components/dialogs/UnsavedDialog";
+import { RecoveredTextDialog } from "./components/dialogs/RecoveredTextDialog";
 import { Library } from "./components/Library";
 import { SearchPanel } from "./components/SearchPanel";
 import { Sidebar } from "./components/Sidebar";
@@ -118,6 +119,16 @@ export default function App({
   const [fullscreen, setFullscreen] = useState(false);
   const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | "font" | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  // v1.22 (Opus v1.22 P3-5): tekst, der ikke kunne lægges ind og ikke kunne kopieres, vises i sin helhed.
+  const [recoveredText, setRecoveredText] = useState<string | null>(null);
+  useEffect(() => {
+    const onRecover = (e: Event): void => {
+      const text = (e as CustomEvent<string>).detail;
+      if (typeof text === "string") setRecoveredText((prev) => (prev ? prev + "\n\n" + text : text));
+    };
+    window.addEventListener("bjpdf-recover-text", onRecover);
+    return () => window.removeEventListener("bjpdf-recover-text", onRecover);
+  }, []);
   const [pendingBusy, setPendingBusy] = useState(false);
   const [passwordPrompt, setPasswordPrompt] = useState<PasswordPrompt | null>(null);
   const passwordResolver = useRef<((pw: string | null) => void) | null>(null);
@@ -656,22 +667,23 @@ export default function App({
     resolve?.(choice);
   };
 
-  const saveAsInner = useStableCallback(async (): Promise<boolean> => {
+  const saveAsInner = useStableCallback(async (chosenPath?: string): Promise<boolean> => {
     const c = ctrlRef.current;
     const meta = fileRef.current;
     if (!c?.pdfDocument || !meta) return false;
-    const doc = c.pdfDocument;
+    // v1.22 (runde 2, P3-9): samme tegn på «andet dokument» som i saveInner (genindlæsning udskifter pdf.js-dokumentet).
+    const seq = openSeq.current;
     const snap = await getSnapshot();
     if (!snap) return false;
     const bytes = snap.bytes;
-    const result = await platform.saveAs(bytes, meta.name, meta.path);
+    const result = chosenPath !== undefined ? await platform.writeTo(chosenPath, bytes, "saveAs") : await platform.saveAs(bytes, meta.name, meta.path);
     if (!result) return false;
     if (failed(result)) {
       notify(saveErrorText(result), "error");
       return false;
     }
     // Review 2, fund 3: et andet dokument kan være åbnet, mens der blev gemt.
-    if (c.pdfDocument !== doc || fileRef.current !== meta) return true;
+    if (seq !== openSeq.current || fileRef.current !== meta) return true;
     c.markSaved(snap.seq);
     if (platform.isDesktop) adoptSavedAs(result.path, result.mtimeMs);
     notify(platform.isDesktop ? `Saved as ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
@@ -679,19 +691,56 @@ export default function App({
     return true;
   });
 
-  const saveInner = useStableCallback(async (): Promise<boolean> => {
+  /**
+   * v1.22 (Opus v1.22 P1-1): lægger teksten i et åbent felt ind og får visningen til at vise rettelsen, før snapshottet
+   * tages. Inde i withEdit()/hold() udskydes genindlæsningen ellers, og den gemte fil ville mangle teksten.
+   */
+  const commitOpenForDialog = useStableCallback(async (seq: number): Promise<boolean> => {
+    await editRef.current?.commitOpenTextQuietly();
+    await editRef.current?.applyPendingNow();
+    // Genindlæsningen udskifter pdf.js-dokumentet, så det må ikke bruges som tegn på, at brugeren har åbnet et andet
+    // dokument. openSeq tælles kun op, når et dokument åbnes eller biblioteket vises.
+    return seq === openSeq.current && ctrlRef.current?.pdfDocument != null && fileRef.current !== null;
+  });
+
+  const saveInner = useStableCallback(async (commitOpenText = false, info?: { skipped: boolean }): Promise<boolean> => {
     const c = ctrlRef.current;
     const meta = fileRef.current;
     if (!c?.pdfDocument || !meta) return false;
+    const seq = openSeq.current;
     if (!meta.path || meta.readOnly) {
       if (meta.path) notify("This file is read-only. Choose where to save a copy.", "info");
-      return saveAsInner();
+      // v1.22 (Opus v1.22 P2-1): vælg stien først, så en annulleret filvælger ikke lægger teksten i feltet ind.
+      let chosen: string | undefined;
+      if (commitOpenText && platform.chooseSaveAsPath) {
+        const picked = await platform.chooseSaveAsPath(meta.name, meta.path);
+        if (picked === null || seq !== openSeq.current || fileRef.current !== meta) return false;
+        chosen = picked;
+      }
+      // v1.22: «Save» i lukkedialogen tager også her teksten i et åbent felt med.
+      if (commitOpenText && !(await commitOpenForDialog(seq))) return false;
+      return saveAsInner(chosen);
     }
-    const doc = c.pdfDocument;
     const choice = await askOverwrite(meta.name);
     // Et andet dokument kan være åbnet, mens dialogen stod åben: så skrives intet.
-    if (choice === "cancel" || c.pdfDocument !== doc || fileRef.current !== meta) return false;
-    if (choice === "saveAs") return saveAsInner();
+    if (choice === "cancel" || seq !== openSeq.current || fileRef.current !== meta) return false;
+    let chosen: string | undefined;
+    if (choice === "saveAs" && commitOpenText && platform.chooseSaveAsPath) {
+      const picked = await platform.chooseSaveAsPath(meta.name, meta.path);
+      if (picked === null || seq !== openSeq.current || fileRef.current !== meta) return false;
+      chosen = picked;
+    }
+    if (commitOpenText) {
+      // v1.21 (D7) / v1.22: tag teksten i et åbent felt med, nu hvor brugeren har bekræftet.
+      if (!(await commitOpenForDialog(seq))) return false;
+      // v1.22: blev teksten afvist, og er intet andet ændret, skrives filen ikke igen.
+      // v1.22 (runde 2, P3-2): kun ved «Overwrite»; ved «Save as…» skal den valgte nye fil stadig skrives.
+      if (choice !== "saveAs" && editRef.current?.hasPendingText() && !c.hasUnsavedChanges()) {
+        if (info) info.skipped = true;
+        return true;
+      }
+    }
+    if (choice === "saveAs") return saveAsInner(chosen);
     const snap = await getSnapshot();
     if (!snap) return false;
     const bytes = snap.bytes;
@@ -700,7 +749,7 @@ export default function App({
       notify(saveErrorText(result), "error");
       return false;
     }
-    if (c.pdfDocument !== doc || fileRef.current !== meta) return true; // review 2, fund 3
+    if (seq !== openSeq.current || fileRef.current !== meta) return true; // review 2, fund 3
     c.markSaved(snap.seq);
     setFileMeta({ ...meta, mtimeMs: result.mtimeMs }); // review 2, fund 7: undefined slår tjekket fra
     notify(`Saved ${meta.name}`, "success");
@@ -740,15 +789,14 @@ export default function App({
   };
   const saveAs = useStableCallback(() => enqueueWrite(() => withEdit(saveAsInner).catch(editFailed)));
   const save = useStableCallback(() => enqueueWrite(() => withEdit(saveInner).catch(editFailed)));
+  /** v1.22: gemning fra «Save» i lukkedialogen; teksten i et åbent felt tages med, efter at overskrivning er bekræftet. */
+  const saveFromDialog = useStableCallback(async (): Promise<{ ok: boolean; skipped: boolean }> => {
+    const info = { skipped: false };
+    const ok = await enqueueWrite(() => withEdit(() => saveInner(true, info)).catch(editFailed));
+    return { ok, skipped: info.skipped };
+  });
   const exportCopy = useStableCallback(() => enqueueWrite(() => withEdit(exportCopyInner).catch((err: unknown) => { editFailed(err); })));
 
-  /** v1.21: giv tekstfeltet fokus, når lukkedialogen er fjernet fra DOM'en. */
-  const focusEditorAfterDialog = useRef(false);
-  useEffect(() => {
-    if (pending !== null || !focusEditorAfterDialog.current) return;
-    focusEditorAfterDialog.current = false;
-    editRef.current?.focusEditor();
-  }, [pending]);
   // ---- unsaved-changes dialog (close, restart-to-update, switching documents) ----
   const resolvePending = useStableCallback(async (choice: "save" | "discard" | "cancel") => {
     const p = pending;
@@ -761,8 +809,8 @@ export default function App({
     if (choice === "save") {
       setPendingBusy(true);
       // v1.21 (D7): teksten i et åbent felt tages med, før filen gemmes (feltet gemmer ikke selv, når dialogen har fokus).
-      await editRef.current?.commitOpenText();
-      const ok = await save();
+      // v1.22: det sker først inde i saveInner, når overskrivning er bekræftet, så Overwrite → Cancel ikke lægger teksten ind.
+      const { ok, skipped } = await saveFromDialog();
       setPendingBusy(false);
       if (!ok) return; // keep the dialog: the user can retry, discard or cancel
       // v1.20: en afvist rettelse er ikke med i filen: bliv i dokumentet, så teksten ikke går tabt.
@@ -771,17 +819,30 @@ export default function App({
         if (p.kind !== "action") platform.cancelClose(p.id);
         // v1.21: ligger teksten som husket udkast uden åbent felt, vises den igen, så den kan rettes eller annulleres.
         const shown = editRef.current?.showDraft() ?? false;
-        focusEditorAfterDialog.current = true;
         // v1.21: sig kun «tryk Esc», når der faktisk er et felt at rette i.
+        // v1.22 (runde 2, P3-2/P3-5): sig om filen faktisk blev skrevet, og hvorfor teksten ikke kunne lægges ind.
+        const why = editRef.current?.quietRejectionReason;
+        const head = skipped ? "Filen er ikke skrevet igen" : "Filen er gemt";
+        const open = shown || editRef.current?.hasOpenEditor();
+        // v1.22 (runde 3, P3-5): særskilt besked, når udkastet venter på en side, der ikke er tegnet, og når afsnittet ikke findes.
+        const waiting = !open && (editRef.current?.isWaitingForPage() ?? false);
+        // v1.22 (runde 4, P3-2): under pause (noter) findes afsnittet; teksten vises igen, når Rediger genoptages.
+        const paused = !open && (editRef.current?.isPaused() ?? false);
         notify(
-          shown || editRef.current?.hasOpenEditor()
-            ? "Filen er gemt, men teksten i redigeringsfeltet kunne ikke være der og er ikke med. Ret den, eller tryk Esc."
-            : "Filen er gemt, men husket tekst til et afsnit er ikke med. Åbn afsnittet igen for at se den, eller luk og vælg Don’t save.",
+          open
+            ? head + ", men teksten i redigeringsfeltet er ikke lagt ind" + (why ? " (" + why + ")" : "") + ". Ret den, eller tryk Esc."
+            : paused
+              ? head + ", men husket tekst fra redigeringsfeltet er ikke med. Vælg Vælg eller forlad Rediger for at se teksten igen."
+              : waiting
+              ? head + ", men husket tekst til et afsnit er ikke med. Vis siden med afsnittet for at se teksten, eller forlad Rediger for at få den i udklipsholderen."
+              : head + ", men husket tekst til et afsnit, der ikke findes mere, er ikke med. Fortryd kan bringe afsnittet tilbage; ellers får du teksten i udklipsholderen, når du forlader Rediger.",
           "error",
         );
         return;
       }
     }
+    // v1.22 (Opus v1.22 P3-4): «Don't save» kasserer også teksten i et åbent felt uden besked og uden at røre udklipsholderen.
+    if (choice === "discard") editRef.current?.discardPendingText();
     setPending(null);
     if (p.kind === "action") {
       p.run();
@@ -864,7 +925,7 @@ export default function App({
         void (async () => {
           await ec.resumeFromAnnotations();
           if (seq !== toolSeq.current || !ec.state().active || ec.state().paused) return;
-          ec.setInsertMode("select");
+          ec.setInsertMode("select", { showDraft: true });
           await c.setTool("select").catch(() => undefined);
         })();
         return;
@@ -1075,7 +1136,7 @@ export default function App({
         if (document.querySelector('[aria-modal="true"]')) return false;
         if (editRef.current?.cancelInlineTextEdit()) return true;
         if (editRef.current?.state().insertMode === "addText") {
-          editRef.current.setInsertMode("select");
+          editRef.current.setInsertMode("select", { showDraft: true });
           return true;
         }
         if (editRef.current?.deselect()) return true;
@@ -1262,6 +1323,7 @@ export default function App({
           onSave={() => void resolvePending("save")} onDiscard={() => void resolvePending("discard")}
           onCancel={() => void resolvePending("cancel")} />
       )}
+      {recoveredText !== null && <RecoveredTextDialog text={recoveredText} onClose={() => setRecoveredText(null)} />}
       {overwriteName !== null && (
         <OverwriteDialog name={overwriteName} onOverwrite={() => answerOverwrite("overwrite")}
           onSaveAs={() => answerOverwrite("saveAs")} onCancel={() => answerOverwrite("cancel")} />

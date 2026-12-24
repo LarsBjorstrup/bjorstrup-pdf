@@ -1,6 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { Icon } from "./Icon";
+import { noteModalClosed } from "../lib/modalGuard";
 
 interface ModalProps {
   title: string;
@@ -31,7 +32,9 @@ export function Modal({ title, onCancel, children, footer, className = "", initi
     cancelRef.current = onCancel;
   });
 
-  useEffect(() => {
+  // v1.22 (Opus P3-C): dialogen registreres og får sin tastelytter, før browseren tegner, så der ikke er et hul,
+  // hvor taster kan nå et tekstfelt bag den.
+  useLayoutEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const body = panel.current?.querySelector<HTMLElement>(".modal-body");
     const target = initialFocus?.current ?? focusables(body ?? null)[0] ?? focusables(panel.current)[0] ?? panel.current;
@@ -43,8 +46,13 @@ export function Modal({ title, onCancel, children, footer, className = "", initi
         const i = modalStack.indexOf(root);
         if (i >= 0) modalStack.splice(i, 1);
       }
-      if (opener && document.contains(opener)) opener.focus();
+      // v1.22 (Opus P3-B): giv kun fokus tilbage, hvis intet andet har fået det imens (fx et tekstfelt, der blev vist
+      // og fik fokus, mens dialogen lukkede). Ellers mistede feltet fokus, og blur gemte teksten igen.
+      const active = document.activeElement;
+      const free = active === null || active === document.body || active === document.documentElement || (!!root && root.contains(active)) || !active.isConnected;
+      if (opener && document.contains(opener) && free) opener.focus();
       // v1.21: et tekstfelt, der blev vist bag dialogen, kan nu få fokus.
+      if (modalStack.length === 0) noteModalClosed();
       window.dispatchEvent(new Event("bjpdf-modal-closed"));
     };
     // Initial focus only once per opening.
@@ -52,7 +60,7 @@ export function Modal({ title, onCancel, children, footer, className = "", initi
   }, []);
 
   // v1.21 (D7): dialogen får Esc og andre taster, også når fokus står uden for den (fx i et tekstfelt bag den).
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent): void => {
       const root = panel.current;
       if (!root) return;
@@ -109,7 +117,13 @@ export function Modal({ title, onCancel, children, footer, className = "", initi
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && cancelRef.current()}>
+    <div className="modal-backdrop" onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        // v1.22 (D8): uden preventDefault tager standardhandlingen for mousedown fokus fra det element,
+        // dialogen giver fokus tilbage til (fx et tekstfelt), så feltet mister fokus og gemmer sin tekst.
+        e.preventDefault();
+        cancelRef.current();
+      }}>
       <div ref={panel} className={`modal ${className}`} role="dialog" aria-modal="true" aria-labelledby={titleId}
         aria-describedby={describedBy} tabIndex={-1} onKeyDown={onKeyDown}>
         <header className="modal-header">

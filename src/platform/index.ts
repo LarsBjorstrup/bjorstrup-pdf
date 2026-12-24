@@ -54,6 +54,11 @@ export interface Platform {
   save(path: string | null, bytes: Uint8Array, name: string, expectedMtimeMs?: number): Promise<SaveResult>;
   /** null = user cancelled the dialog. */
   saveAs(bytes: Uint8Array, defaultName: string, currentPath: string | null): Promise<SaveResult | null>;
+  /**
+   * v1.22: kun filvælgeren til «Save as»; null = annulleret. Bruges, så teksten i et åbent felt først lægges ind,
+   * når brugeren har valgt en sti. undefined = platformen kan ikke skille valg og skrivning (browser).
+   */
+  chooseSaveAsPath?(defaultName: string, currentPath: string | null): Promise<string | null>;
   exportCopy(bytes: Uint8Array, defaultName: string, currentPath: string | null): Promise<SaveResult | null>;
   /** Write without a dialog (tests). */
   writeTo(path: string, bytes: Uint8Array, mode: SaveMode): Promise<SaveResult>;
@@ -124,6 +129,10 @@ function createElectronPlatform(api: FolioApi): Platform {
         ? api.saveFile(expectedMtimeMs === undefined ? { path, bytes, mode: "save" } : { path, bytes, mode: "save", expectedMtimeMs })
         : Promise.resolve({ ok: false, error: "invalid", message: "This document has no file location. Use Save As." }),
     saveAs: (bytes, name, current) => withDialog("saveAs", bytes, name, current),
+    chooseSaveAsPath: async (name, current) => {
+      const target = await api.saveDialog({ defaultName: name, kind: "saveAs", defaultDirectory: dirname(current) });
+      return target ? target.path : null;
+    },
     exportCopy: (bytes, name, current) => withDialog("export", bytes, name, current),
     writeTo,
     getSettings: () => api.getSettings(),

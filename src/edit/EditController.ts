@@ -194,6 +194,8 @@ export class EditController {
   private redoStack: UndoEntry[] = [];
   private readonly listeners = new Set<() => void>();
   private overlay: EditOverlay | null = null;
+  /** v1.22 (runde 2, P3-5): årsagen til, at den seneste stille gemning blev afvist. */
+  quietRejectionReason: string | null = null;
   private unsubRendered: (() => void) | null = null;
   private entering: Promise<EnterResult> | null = null;
   private chain: Promise<void> = Promise.resolve();
@@ -376,6 +378,30 @@ export class EditController {
   async exit(): Promise<void> {
     if (this.entering) await this.entering;
     if (!this.st.active) return;
+    // v1.22 (Opus P3-C): tekst, der ikke kunne lægges ind (fx afvist ved bundmargenen), må ikke forsvinde uden besked,
+    // når Rediger forlades. Den lægges ind, hvis den nu kan være der; ellers bliver Rediger slået til, og feltet vises.
+    if (this.overlay?.hasPendingText()) {
+      // v1.22 (runde 2, P3-6): er Rediger på pause (noter), genoptages det først, så husket tekst kan vises igen.
+      if (this.st.paused) await this.resumeFromAnnotations();
+      if (!this.st.paused) await this.commitOpenTextQuietly();
+      if (this.overlay.hasPendingText()) {
+        if (!this.overlay.hasOpenEditor()) this.overlay.showDraft();
+        if (this.overlay.hasOpenEditor()) {
+          this.want = true;
+          this.overlay.focusEditor();
+          const why = this.quietRejectionReason;
+          this.host.toast(
+            "Rediger er stadig slået til: teksten i redigeringsfeltet er ikke lagt ind" +
+              (why ? " (" + why + ")" : "") +
+              ". Ret den, eller tryk Esc for at annullere den.",
+            "error",
+          );
+          this.emit();
+          return;
+        }
+        // Udkastet kan ikke vises nu (afsnittet findes ikke, eller siden er ikke tegnet): teksten gemmes i udklipsholderen med besked ved lukningen, hvis den stadig er husket.
+      }
+    }
     try {
       await this.flush();
     } catch (e) {
@@ -528,7 +554,7 @@ export class EditController {
     const id = this.st.selectedId;
     const page = this.selPage;
     if (!this.st.active || !id || !this.sid) return false;
-    this.cancelInlineTextEdit();
+    this.overlay?.stashInsteadOfCancel();
     this.clearSel(EDIT_STATUS);
     const ok = await this.edit(async (c, sid) => {
       const res = await c.apply(sid, { op: "remove", id });
@@ -547,7 +573,11 @@ export class EditController {
   }
 
   /** v1.21: som editTextSelected, men fortæller kalderen selv, om netop denne rettelse blev afvist. */
-  async editTextOutcome(newText: string, target?: { id: string; page: number }): Promise<TextEditOutcome> {
+  async editTextOutcome(
+    newText: string,
+    target?: { id: string; page: number },
+    quiet?: { reason?: string },
+  ): Promise<TextEditOutcome> {
     const outcome = { rejected: false };
     const o = target ? this.cache.get(target.page)?.find((x) => x.id === target.id) : this.selectedObj();
     if (!this.st.active || !this.sid || !o || o.type !== "text") return "unchanged";
@@ -563,7 +593,8 @@ export class EditController {
         if (this.sid !== sid) return null;
         this.cache.set(page, res.changed);
         // Har brugeren imens valgt noget andet, røres den markering (og dens felt) ikke.
-        if (this.st.selectedId === id || !this.st.selectedId) this.reselect(res.selectId ?? id, page);
+        // v1.22 (runde 4, P3-6): står et felt åbent (fx ny tekst med T), må en rettelse, der bliver færdig i baggrunden, ikke vælge igen og lukke feltet.
+        if (!this.overlay?.hasOpenEditor() && (this.st.selectedId === id || !this.st.selectedId)) this.reselect(res.selectId ?? id, page);
         if (res.usedFallbackFont) this.host.toast("Den oprindelige skrifttype manglede tegn – en standardskrift er brugt.", "info");
         if ((this.annots.get(page)?.length ?? 0) > 0) this.host.toast("Noter og links på siden flytter ikke med teksten – tjek deres placering.", "info");
         if (res.mixedFont) this.host.toast("Der var ikke plads til hele afsnittet i standardskriften, så kun de ændrede linjer har fået den.", "info");
@@ -573,7 +604,9 @@ export class EditController {
         const code = e instanceof EditWorkerError ? e.code : "";
         if (code === "overflow" || code === "invalid_text") {
           outcome.rejected = true;
-          this.host.toast(errText(e), "error");
+          // v1.22 (runde 2, P3-5): kun den stille gemning selv undertrykker beskeden; årsagen gives videre til kalderen.
+          if (quiet) quiet.reason = errText(e);
+          else this.host.toast(errText(e), "error");
           return null;
         }
         if (code !== "no_block") throw e;
@@ -610,14 +643,18 @@ export class EditController {
   }
 
   /** v1.17: skifter mellem Vælg ("select") og Ny tekst ("addText") i Rediger-tilstand. */
-  setInsertMode(mode: "select" | "addText"): void {
+  setInsertMode(mode: "select" | "addText", opts: { showDraft?: boolean } = {}): void {
     if (!this.st.active) return;
+    const wasAdd = this.st.insertMode === "addText";
     if (mode === "addText") {
-      this.cancelInlineTextEdit();
+      // v1.22 (runde 2, P3-8): ændret tekst huskes som udkast i stedet for at blive kasseret uden besked.
+      this.overlay?.stashInsteadOfCancel();
       if (this.st.selectedId) this.setSel(null, -1, null);
     }
     this.st.insertMode = mode;
     this.overlay?.setInsertMode(mode);
+    // v1.22 (runde 4, P3-3 / runde 5, P3-1): kun når brugeren selv vælger Vælg, vises husket tekst igen; ikke ved interne skift (ny tekst gemt/annulleret).
+    if (opts.showDraft && mode === "select" && wasAdd && !this.st.paused) this.overlay?.showDraft();
     this.emit();
   }
 
@@ -1034,7 +1071,18 @@ export class EditController {
 
   private async doPause(): Promise<void> {
     if (!this.st.active || this.st.paused) return;
-    this.cancelInlineTextEdit();
+    // v1.22 (Opus P3-C): gyldig tekst lægges ind; tekst, der afvises, huskes og vises igen efter noterne.
+    // v1.22 (runde 3, P3-6): stille gemning, så bundmargensbeskeden ikke står alene; én besked siger, at teksten er husket.
+    const hadOpen = this.overlay?.hasOpenEditor() ?? false;
+    await this.commitOpenTextQuietly();
+    const stashed = this.overlay?.stashOpenText() ?? false;
+    if (hadOpen && stashed) {
+      const why = this.quietRejectionReason;
+      this.host.toast(
+        "Teksten i redigeringsfeltet kunne ikke lægges ind" + (why ? " (" + why + ")" : "") + ". Den er husket og vises igen, når du vælger Vælg.",
+        "info",
+      );
+    }
     if (this.st.selectedId) this.setSel(null, -1, null);
     this.st.insertMode = "select";
     this.overlay?.setInsertMode("select");
@@ -1042,6 +1090,8 @@ export class EditController {
       await this.flush();
     } catch (e) {
       this.fail(e);
+      // v1.22 (Opus v1.22 P3-8): pausen blev ikke til noget; vis husket tekst igen.
+      this.overlay?.showDraft();
       return;
     }
     if (!this.st.active) return;
@@ -1073,6 +1123,7 @@ export class EditController {
           this.sid = newSid;
           // v1.21: udkast hører til den gamle session og dens objekt-id'er.
           this.overlay?.dropDraftsAfterSessionChange();
+          // v1.22: udkast bindes til nye id'er og vises igen efter genoptagelsen (restoreDrafts).
           if (oldSid && oldSid !== newSid) await c.close(oldSid).catch(() => undefined);
           this.cache.clear();
           this.loading.clear();
@@ -1088,6 +1139,8 @@ export class EditController {
       this.st.paused = false;
     this.wantPaused = false;
       this.overlay?.setPaused(false);
+      // v1.22: tekst, der blev husket ved pausen, vises igen.
+      await this.restoreDrafts();
       this.emit();
     } catch (e) {
       // Fejl ved genoptag: bevar annoteringsværktøjer slået til og pausetilstand, så brugerfladen aldrig sidder fast.
@@ -1112,14 +1165,24 @@ export class EditController {
     return this.overlay?.hasPendingText() ?? false;
   }
 
-  /** v1.21 (D7): gemmer teksten i et åbent felt og venter på, at rettelsen er afgjort (før «Save» i lukkedialogen). */
-  async commitOpenText(): Promise<void> {
-    await this.overlay?.commitOpenText();
+  /**
+   * v1.22: som commitOpenText, men uden afvisningsbeskeden, fordi kalderen («Save» i lukkedialogen) selv forklarer,
+   * at teksten ikke er med. Ellers vistes bundmargensbeskeden to gange.
+   */
+  async commitOpenTextQuietly(): Promise<void> {
+    const quiet: { reason?: string } = {};
+    this.quietRejectionReason = null;
+    await this.overlay?.commitOpenText(quiet);
+    this.quietRejectionReason = quiet.reason ?? null;
   }
 
-  /** v1.21: giver et åbent tekstfelt fokus igen. */
-  focusEditor(): void {
-    this.overlay?.focusEditor();
+  /** v1.22 (Opus v1.22 P1-1): får visningen til at vise alle udførte rettelser, også mens en skrivning holder genindlæsning tilbage. */
+  async applyPendingNow(): Promise<void> {
+    await this.waitIdle();
+    if (this.applied >= this.wanted) return;
+    this.armReload(true);
+    await this.waitIdle();
+    if (this.applied < this.wanted) throw new Error(NOT_APPLIED);
   }
 
   /** v1.21: et tekstfelt er åbent. */
@@ -1127,9 +1190,19 @@ export class EditController {
     return this.overlay?.hasOpenEditor() ?? false;
   }
 
+  /** v1.22 (runde 3, P3-5): venter et husket udkast på, at dets side bliver tegnet? */
+  isWaitingForPage(): boolean {
+    return this.overlay?.isWaitingForPage() ?? false;
+  }
+
   /** v1.21: viser et husket udkast igen, hvis intet felt er åbent. */
   showDraft(): boolean {
     return this.overlay?.showDraft() ?? false;
+  }
+
+  /** v1.22 (runde 4, P3-2): er Rediger sat på pause til noter? */
+  isPaused(): boolean {
+    return this.st.active && this.st.paused;
   }
 
   /** v1.15: lukker inline tekstredigering uden at gemme; true hvis den var åben (Esc gør så ikke mere). */
@@ -1221,13 +1294,13 @@ export class EditController {
       move: (dx, dy) => this.moveSelected(dx, dy),
       moveToPage: (targetPageIndex, x, y) => this.moveSelectedToPage(targetPageIndex + 1, x, y).then(() => undefined),
       scale: (sx, sy, anchorX, anchorY) => this.scaleSelected(sx, sy, anchorX, anchorY).then(() => undefined),
-      editText: (text, target) => this.editTextOutcome(text, target),
+      editText: (text, target, quiet) => this.editTextOutcome(text, target, quiet),
       block: async (id) => {
         const c = this.client;
         const sid = this.sid;
         return c && sid ? c.blockAt(sid, id) : null;
       },
-      notify: (message) => this.host.toast(message, "info"),
+      notify: (message, kind) => this.host.toast(message, kind ?? "info"),
       placeText: (pageIndex, x, y) => {
         if (!this.overlay || !this.st.active || this.st.paused) return;
         const size = this.newTextFontSize;
@@ -1309,7 +1382,7 @@ export class EditController {
 
   private async step(undo: boolean): Promise<boolean> {
     if (!this.st.active || !this.sid) return false;
-    this.cancelInlineTextEdit();
+    this.overlay?.stashInsteadOfCancel();
     const t0 = performance.now();
     let ok = false;
     await this.enqueue(async () => {
@@ -1541,6 +1614,25 @@ export class EditController {
     this.redoStack = [];
   }
 
+  /** v1.22: tekst, der blev husket ved pausen, vises igen, når Rediger genoptages. */
+  private async restoreDrafts(): Promise<void> {
+    const ov = this.overlay;
+    if (!ov) return;
+    for (const p of ov.draftPages()) await this.listObjects(p + 1).catch(() => []);
+    if (this.overlay !== ov || !this.st.active || this.st.paused) return;
+    // v1.22 (runde 2, P2-1): bind alle udkast fra den gamle session til de nye id'er med det samme.
+    ov.rebindStaleDrafts();
+    if (ov.showDraft()) return;
+    // v1.22 (runde 2, P3-4): udkast på en side, der ikke er tegnet, vises, når siden tegnes.
+    if (ov.hasDraftOnHiddenPage()) return;
+    ov.keepLostTexts(ov.takeHiddenDrafts(), "Husket tekst fra før noterne kunne ikke sættes ind igen.");
+  }
+
+  /** v1.22: brugeren har valgt «Don't save»; tekst, der ikke er lagt ind, kasseres straks uden besked og uden at røre udklipsholderen. */
+  discardPendingText(): void {
+    this.overlay?.discardAll();
+  }
+
   private teardownUi(): void {
     this.st.active = false;
     this.st.paused = false;
@@ -1556,7 +1648,7 @@ export class EditController {
 
   private setSel(id: string | null, page: number, status: string | null): void {
     const editing = this.overlay?.editingId() ?? null;
-    if (editing !== null && editing !== id) this.overlay?.closeTextEditor(false);
+    if (editing !== null && editing !== id) this.overlay?.stashInsteadOfCancel();
     this.st.selectedId = id;
     this.selPage = page;
     this.status = status;

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { ToolName } from "../shared/api";
+import { rightAfterModal } from "../lib/modalGuard";
 
 export interface ShortcutHandlers {
   open(): void;
@@ -107,6 +108,8 @@ export function useShortcuts(handlers: ShortcutHandlers, docOpen: boolean, editA
       if (key === "F3") return run(e.shiftKey ? h.findPrevious : h.findNext);
       if (key === "F11") return run(h.fullscreen, false);
       if (key === "Escape") {
+        // v1.22 (Opus v1.22 P3-1): Esc lige efter, at en dialog blev lukket, må ikke kassere teksten i et tekstfelt.
+        if (e.repeat || rightAfterModal()) return;
         if (!editable && h.escape()) e.preventDefault();
         return;
       }
