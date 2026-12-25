@@ -444,3 +444,212 @@ test("Tegn: ældre blækannotering kan markeres og slettes", async () => {
   await exportTo(page, out);
   expect(count((await inspectPdf(out)).annots, "Ink")).toBe(0);
 });
+
+// ---- Esters gentest af v1.23: D1 («Alt text» ved markeret pennestreg) og egen farve ----
+const CUSTOM: Rgb = [0, 160, 255]; // #00a0ff
+
+const altButton = (page: Page) => page.evaluate(() => {
+  const sel = document.querySelector<HTMLElement>(".selectedEditor");
+  const b = sel?.querySelector<HTMLElement>(".editToolbar .altText");
+  const d = b?.nextElementSibling as HTMLElement | null | undefined;
+  const shown = (el: HTMLElement | null | undefined) => Boolean(el && el.checkVisibility() && getComputedStyle(el).display !== "none");
+  return {
+    selected: sel?.className ?? null,
+    penStroke: sel?.classList.contains("bj-pen-stroke") ?? false,
+    tip: b?.querySelector(".tooltip")?.textContent ?? null,
+    altShown: shown(b),
+    altDisplay: b ? getComputedStyle(b).display : null,
+    dividerShown: d?.classList.contains("divider") ? shown(d) : null,
+  };
+});
+
+/** Sætter egen farve, som et script kan gøre det: værdien sættes, og input + change sendes. */
+async function setCustomByEvents(page: Page, scope: string, color: string): Promise<void> {
+  const input = page.getByTestId(scope).locator('input[type="color"]');
+  await input.evaluate((el: HTMLInputElement, c: string) => {
+    el.value = c;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }, color);
+  await expect(input).toHaveClass(/is-active/);
+}
+
+/** Farver på stempel-editorernes egne lærreder (før gem). */
+const editorColors = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLCanvasElement>(".stampEditor canvas")].map((c) => {
+  const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+  let blue = 0, dark = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3]! < 250) continue;
+    if (d[i]! < 8 && Math.abs(d[i + 1]! - 160) <= 4 && d[i + 2]! > 250) blue++;
+    else if (d[i]! < 60 && d[i + 1]! < 60 && d[i + 2]! < 60) dark++;
+  }
+  return { blue, dark };
+}));
+
+test("D1: «Alt text» er skjult ved markeret pennestreg — i Tegn, efter forladt Tegn og efter genåbning", async () => {
+  const dir = tmpDir();
+  const page = await open(FIX("small.pdf"), "small.pdf");
+  await penMode(page);
+  await setPen(page, { color: "Blå", size: 8, style: "flat", aa: true });
+  await stroke(page, [[100, 300], [300, 300]]);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".selectedEditor")).toHaveCount(0);
+  await drag(page, [[200, 300], [200, 300]]);
+  await expect(page.locator(".selectedEditor")).toHaveCount(1);
+  await expect(page.locator(".selectedEditor .editToolbar .altText")).toHaveCount(1);
+  await expect.poll(async () => (await altButton(page)).penStroke).toBe(true);
+  let a = await altButton(page);
+  expect(a.tip).toBe("Drawing");
+  expect(a.altDisplay, "Tegn: «Alt text» display").toBe("none");
+  expect(a.altShown, "Tegn: «Alt text» skjult").toBe(false);
+  expect(a.dividerShown, "Tegn: skillelinjen efter «Alt text» skjult").toBe(false);
+  await expect(page.locator(".selectedEditor .editToolbar .altText")).toBeHidden();
+  // Slet-knappen er der stadig.
+  await expect(page.locator(".selectedEditor .editToolbar .deleteButton")).toBeVisible();
+
+  // Forlad Tegn (Overstreg) og markér pennestregen igen.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("h");
+  await expect.poll(async () => (await state(page)).tool).toBe("highlight");
+  await expect(page.locator(".bj-pen-on")).toHaveCount(0);
+  await page.locator(".stampEditor").click();
+  await expect(page.locator(".selectedEditor")).toHaveCount(1);
+  await expect.poll(async () => (await altButton(page)).penStroke).toBe(true);
+  a = await altButton(page);
+  expect(a.altDisplay, "Overstreg: «Alt text» display").toBe("none");
+  expect(a.dividerShown).toBe(false);
+
+  // En indsat underskrift er ikke en pennestreg: den markeres ikke, og dens «Alt text» vises stadig.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("g");
+  await padStroke(page);
+  await page.getByTestId("sig-use").click();
+  await page.getByTestId("sig-approve").click();
+  await expect.poll(() => stamps(page)).toBe(2);
+  // Markér underskriften: rul den frem, og klik på blæk i dens felt.
+  const sigEd = page.locator(".stampEditor:not(.bj-pen-stroke)");
+  await expect(sigEd).toHaveCount(1);
+  await sigEd.scrollIntoViewIfNeeded();
+  const sb = (await sigEd.boundingBox())!;
+  for (const [fx, fy] of [[0.5, 0.5], [0.3, 0.5], [0.7, 0.5], [0.5, 0.3], [0.5, 0.7], [0.2, 0.35], [0.8, 0.65], [0.4, 0.65], [0.6, 0.35]] as const) {
+    await page.mouse.click(sb.x + sb.width * fx, sb.y + sb.height * fy);
+    if ((await page.locator(".selectedEditor").count()) === 1) break;
+  }
+  await expect(page.locator(".selectedEditor")).toHaveCount(1);
+  a = await altButton(page);
+  expect(a.tip).toBe("Signature");
+  expect(a.penStroke).toBe(false);
+  expect(a.altDisplay, "underskrift: «Alt text» display").not.toBe("none");
+  expect(a.altShown, "underskrift: «Alt text» vises stadig").toBe(true);
+  await expect(page.locator(".selectedEditor .editToolbar .altText")).toBeVisible();
+
+  const out = path.join(dir, "d1.pdf");
+  await exportTo(page, out);
+  await closeApp(l);
+
+  // Efter gem og genåbning.
+  const again = await open(out, "d1.pdf");
+  await penMode(again);
+  await expect(again.locator(".stampEditor")).toHaveCount(2);
+  await drag(again, [[200, 300], [200, 300]]);
+  await expect(again.locator(".selectedEditor")).toHaveCount(1);
+  await expect.poll(async () => (await altButton(again)).penStroke).toBe(true);
+  a = await altButton(again);
+  expect(a.tip).toBe("Drawing");
+  expect(a.altDisplay, "genåbnet: «Alt text» display").toBe("none");
+  expect(a.dividerShown).toBe(false);
+  // Andre stempler end pennestreger markeres ikke (underskriftens alt-tekst gemmes ikke i PDF-filen).
+  await again.keyboard.press("Escape");
+  const tips = await again.evaluate(() => [...document.querySelectorAll(".stampEditor")].map((e) => [e.querySelector(".altText .tooltip")?.textContent ?? "", e.classList.contains("bj-pen-stroke")]));
+  expect(tips.filter(([t]) => t === "Drawing").every(([, m]) => m === true)).toBe(true);
+  expect(tips.filter(([t]) => t !== "Drawing").every(([, m]) => m === false)).toBe(true);
+  expect(tips.filter(([t]) => t !== "Drawing").length).toBe(1);
+  // Markér underskriften efter genåbning: den er ikke en pennestreg, og «Alt text» vises.
+  const sigAgain = again.locator(".stampEditor:not(.bj-pen-stroke)");
+  await sigAgain.scrollIntoViewIfNeeded();
+  const sb2 = (await sigAgain.boundingBox())!;
+  for (const [fx, fy] of [[0.5, 0.5], [0.3, 0.5], [0.7, 0.5], [0.5, 0.3], [0.5, 0.7], [0.2, 0.35], [0.8, 0.65], [0.4, 0.65], [0.6, 0.35]] as const) {
+    await again.mouse.click(sb2.x + sb2.width * fx, sb2.y + sb2.height * fy);
+    if ((await again.locator(".selectedEditor").count()) === 1) break;
+  }
+  await expect(again.locator(".selectedEditor")).toHaveCount(1);
+  a = await altButton(again);
+  expect(a.penStroke).toBe(false);
+  expect(a.altShown, "genåbnet underskrift: «Alt text» vises").toBe(true);
+});
+
+test("Egen farve #00a0ff i Tegn: input/change og fill giver blå streg på siden og i PDF-filen", async () => {
+  const dir = tmpDir();
+  const page = await open(FIX("small.pdf"), "small.pdf");
+  await penMode(page);
+  const input = page.getByTestId("pen-options-draw").locator('input[type="color"]');
+  await setCustomByEvents(page, "pen-options-draw", "#00a0ff");
+  await expect(input).toHaveValue("#00a0ff");
+  await stroke(page, [[100, 300], [300, 300]]);
+  // Playwrights fill (som browserens egen farvevælger) med en anden egen farve og tilbage.
+  await input.fill("#ff00a0");
+  await expect(input).toHaveClass(/is-active/);
+  await input.fill("#00a0ff");
+  await expect(input).toHaveValue("#00a0ff");
+  await stroke(page, [[100, 360], [300, 360]]);
+  const colors = await editorColors(page);
+  expect(colors.length).toBe(2);
+  for (const c of colors) {
+    expect(c.blue).toBeGreaterThan(100);
+    expect(c.dark).toBe(0);
+  }
+  const out = path.join(dir, "egen-farve.pdf");
+  await exportTo(page, out);
+  const aps = await appearances(out);
+  expect(aps.length).toBe(2);
+  for (const ap of aps) expect(ap.content).toMatch(/^q 0 0\.6(27\d*|3) 1 rg/);
+  await closeApp(l);
+  const again = await open(out, "egen-farve.pdf");
+  for (const y of [300, 360]) {
+    await expect.poll(async () => (await sample(again, [80, y - 20, 240, 40], CUSTOM)).exact).toBeGreaterThan(200);
+  }
+});
+
+test("Egen farve #00a0ff i Underskrift: input/change giver blå underskrift på siden og i PDF-filen", async () => {
+  const dir = tmpDir();
+  const page = await open(FIX("small.pdf"), "small.pdf");
+  await page.evaluate(() => window.__folioTest!.edit.enter());
+  await expect(page.locator(".tool-pill")).toBeVisible();
+  await page.keyboard.press("g");
+  await expect(page.getByTestId("pen-options-sign")).toBeVisible();
+  await setCustomByEvents(page, "pen-options-sign", "#00a0ff");
+  await page.getByTestId("pen-options-sign").getByTestId("pen-size").fill("8");
+  await padStroke(page);
+  const pad = await page.evaluate(() => {
+    const c = document.querySelector<HTMLCanvasElement>('[data-testid="sig-pad"]')!;
+    const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+    let blue = 0, dark = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3]! < 250) continue;
+      if (d[i]! < 8 && Math.abs(d[i + 1]! - 160) <= 4 && d[i + 2]! > 250) blue++;
+      else if (d[i]! < 60 && d[i + 1]! < 60 && d[i + 2]! < 60) dark++;
+    }
+    return { blue, dark };
+  });
+  expect(pad.blue).toBeGreaterThan(500);
+  expect(pad.dark).toBe(0);
+  await page.getByTestId("sig-use").click();
+  await page.getByTestId("sig-approve").click();
+  await expect.poll(() => stamps(page)).toBe(1);
+  const colors = await editorColors(page);
+  expect(colors.length).toBe(1);
+  expect(colors[0]!.blue).toBeGreaterThan(100);
+  expect(colors[0]!.dark).toBe(0);
+  const out = path.join(dir, "egen-farve-underskrift.pdf");
+  await exportTo(page, out);
+  const [ap] = await appearances(out);
+  expect(ap!.content).toMatch(/0 0\.6(27\d*|3) 1 rg/);
+  await closeApp(l);
+  const again = await open(out, "egen-farve-underskrift.pdf");
+  const info = await inspectPdf(out);
+  const [x1, y1, x2, y2] = info.annots.find((a) => a.subtype === "Stamp")!.rect;
+  await again.locator(".page .canvasWrapper canvas").first().waitFor();
+  const k = await again.evaluate(() => document.querySelector(".page .canvasWrapper canvas")!.getBoundingClientRect().width / 595);
+  const rect: [number, number, number, number] = [x1! * k - 4, (842 - y2!) * k - 4, (x2! - x1!) * k + 8, (y2! - y1!) * k + 8];
+  await expect.poll(async () => (await sample(again, rect, CUSTOM)).exact).toBeGreaterThan(60);
+});

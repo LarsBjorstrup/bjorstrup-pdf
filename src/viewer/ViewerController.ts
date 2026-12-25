@@ -7,6 +7,7 @@ import { stampDeserializeRect } from "./stampRect";
 import { attachSpacePan } from "./spacePan";
 import { viewportBoxToPdfRect, type ViewportLike } from "../lib/signatureGeometry";
 import { attachPenLayer, PEN_MODE_CLASS, type PenPage } from "../pen/PenLayer";
+import { watchPenStrokes } from "../pen/penStrokeMark";
 import { isPenInk, type PageStroke, type PenInk } from "../pen/penInk";
 import { loadPen, normalizePen, savePen, type PenSettings } from "../pen/penSettings";
 import { EarlyTextClick, installScaleGuard, type UiLike } from "./r10Fix";
@@ -569,6 +570,8 @@ export class ViewerController {
       commit: (pageIndex, stroke) => this.commitStroke(pageIndex, stroke),
     });
     this.cleanups.push(() => this.penLayer?.detach());
+    // v1.23 (Esters D1): pennestreger markeres med bj-pen-stroke, så «Alt text» skjules på dem.
+    this.cleanups.push(watchPenStrokes(container));
     // v1.23: fortryd/gentag lige efter et pennestrøg venter på strøget (ellers rammer pdf.js den forrige).
     const onPendingUndo = (e: KeyboardEvent): void => {
       if (!this.stampJobs.size || !(e.ctrlKey || e.metaKey) || e.altKey || isTextEntry(e.target)) return;

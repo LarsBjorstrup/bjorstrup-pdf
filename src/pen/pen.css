@@ -41,5 +41,10 @@
 .pen-options-sign .pen-size input[type="range"] { width: 5em; }
 .pen-options-sign .pen-chip { min-width: 0; padding: 1px 7px; }
 
-/* pdf.js' «Alt text»-knap hører ikke til pennestreger. */
-.bj-pen-on .editToolbar .altText, .bj-pen-on .editToolbar .altText + .divider { display: none; }
+/* pdf.js' «Alt text»-knap hører ikke til pennestreger (Esters D1).
+   pdf.js' egen regel ligger i .annotationEditorLayer :is(.stampEditor, …) .editToolbar .altText og har
+   specificitet (0, 4, 0), så reglen her skal være mindst lige så specifik. Klassen bj-pen-stroke sættes af
+   penStrokeMark.ts på stempler med alt-teksten «Drawing», så knappen også er skjult, når Tegn er forladt.
+   Underskrifter og indsatte billeder beholder deres «Alt text»-knap. */
+.annotationEditorLayer .stampEditor.bj-pen-stroke .editToolbar .altText,
+.annotationEditorLayer .stampEditor.bj-pen-stroke .editToolbar .altText + .divider { display: none; }

@@ -1,5 +1,5 @@
 // v1.23: pennevalget (farve, størrelse, stregstil, antialiasing) — fælles for Tegn og underskrift.
-import { useEffect, useId, useMemo, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { fillOutlineHard, fillOutlineSoft } from "./render";
 import { buildOutline, transformOutline, type PenPoint, type PenStyle } from "./strokeGeometry";
 import { normalizePen, PEN_COLOR_CHOICES, PEN_LIMITS, type PenKind, type PenSettings } from "./penSettings";
@@ -58,6 +58,36 @@ export function PenOptions({ kind, value, onChange }: { kind: PenKind; value: Pe
   const num = (n: number): string => NUMBER_FORMAT[kind].format(n);
   const set = (patch: Partial<PenSettings>): void => onChange(normalizePen({ ...pen, ...patch }, kind));
   const custom = !PEN_COLOR_CHOICES.some((c) => c.value === pen.color);
+  // Egen farve: lyt direkte på input og change (eneste kilde; Reacts onChange nedenfor gør intet og
+  // står der kun, så React ikke advarer om value uden onChange).
+  // React sammenligner med sin egen huskede værdi, og sættes feltets værdi udefra (fx af et script
+  // eller en hjælpefunktion), er den huskede værdi allerede ny, så Reacts onChange springer
+  // ændringen over, og stregen ville få den gamle farve.
+  const customRef = useRef<HTMLInputElement | null>(null);
+  const latest = useRef({ pen, onChange });
+  useLayoutEffect(() => {
+    latest.current = { pen, onChange };
+  });
+  useLayoutEffect(() => {
+    const el = customRef.current;
+    if (!el) return;
+    const apply = (): void => {
+      const color = el.value.toLowerCase();
+      const { pen: current, onChange: notify } = latest.current;
+      if (color !== current.color) {
+        const next = normalizePen({ ...current, color }, kind);
+        // Husk farven straks, så input og change i samme tick ikke melder den samme farve to gange.
+        latest.current = { ...latest.current, pen: next };
+        notify(next);
+      }
+    };
+    el.addEventListener("input", apply);
+    el.addEventListener("change", apply);
+    return () => {
+      el.removeEventListener("input", apply);
+      el.removeEventListener("change", apply);
+    };
+  }, [kind]);
   return (
     <div className={`pen-options pen-options-${kind}`} data-testid={`pen-options-${kind}`}>
       <div className="pen-group" role="group" aria-label={t.color}>
@@ -68,8 +98,8 @@ export function PenOptions({ kind, value, onChange }: { kind: PenKind; value: Pe
               aria-label={name} title={name} aria-pressed={c.value === pen.color} onClick={() => set({ color: c.value })} />
           );
         })}
-        <input type="color" className={`pen-custom${custom ? " is-active" : ""}`} value={pen.color} aria-label={t.custom} title={t.custom}
-          onChange={(e) => set({ color: e.currentTarget.value.toLowerCase() })} />
+        <input ref={customRef} type="color" className={`pen-custom${custom ? " is-active" : ""}`} value={pen.color} aria-label={t.custom} title={t.custom}
+          onChange={() => undefined} />
       </div>
       <div className="pen-group pen-size">
         <label htmlFor={`${id}-size`} className="pen-label">{t.size} · {num(pen.size)}{t.unit}</label>
