@@ -94,6 +94,20 @@ const Thumb = memo(function Thumb({ page, controller, cache, active, top, height
   );
 });
 
+/**
+ * D7: sandt, når den aktive række er helt synlig. En række, der er højere end panelet, tæller som helt synlig,
+ * når den fylder hele panelet, eller når dens top står øverst (som D3 stiller den).
+ */
+function activeFullyInView(offs: Float64Array, cur: number, scrollTop: number, clientHeight: number): boolean {
+  if (cur < 1 || cur >= offs.length) return false;
+  const top = offs[cur - 1];
+  const bottom = offs[cur];
+  if (bottom - top > clientHeight) {
+    return (top <= scrollTop + 0.5 && bottom >= scrollTop + clientHeight - 0.5) || Math.abs(top - scrollTop) <= 0.5;
+  }
+  return top >= scrollTop - 0.5 && bottom <= scrollTop + clientHeight + 0.5;
+}
+
 /** Holder den aktive række i syne. Returnerer true, hvis rulningen blev ændret. */
 function keepCurrentVisible(el: HTMLDivElement, offs: Float64Array, cur: number): boolean {
   if (cur < 1 || cur >= offs.length) return false;
@@ -183,6 +197,14 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       setAspects((prev) => (prev.length === pageCount ? prev.map((x) => rawAspect(x, 1)) : prev));
     } else if (!sameDoc) {
       setAspects(new Array<number>(pageCount).fill(DEFAULT_ASPECT));
+      // Nyt dokument: glem bund og aktiv side fra det forrige dokument.
+      atBottom.current = false;
+      userAtBottom.current = false;
+      followActiveFull.current = true;
+      followFromUser.current = false;
+      followWidth.current = -1;
+      anchor.current = { index: 0, frac: 0 };
+      scrollMemo.current = 0;
     }
     if (!doc || pageCount <= 0) return undefined;
     void (async () => {
@@ -252,6 +274,10 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
     writtenScroll.current = el.scrollTop;
     setAnchorFromScroll(layoutRef.current.offsets, el.scrollTop);
     atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+    userAtBottom.current = atBottom.current;
+    followActiveFull.current = activeFullyInView(layoutRef.current.offsets, currentRef.current, el.scrollTop, el.clientHeight);
+    followWidth.current = layoutRef.current.innerWidth;
+    followFromUser.current = true;
   }, []);
   /** D2: sandt, mens brugeren selv ruller (hjul, rullebjælke, touch, tastatur). */
   const userGesture = useRef(false);
@@ -267,6 +293,16 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
   };
   const currentRef = useRef(currentPage);
   currentRef.current = currentPage;
+  /** D7: sandt, når den aktive miniature var helt synlig efter brugerens seneste rulning eller sideskift. */
+  const followActiveFull = useRef(true);
+  /** D7: sandt, når bunden blev nået ved brugerens egen rulning (eller programmatisk rulning), ikke ved centrering af en side. */
+  const userAtBottom = useRef(false);
+  /** D7: panelbredden, da followActiveFull sidst blev fastsat ved brugerens rulning eller sideskift. */
+  const followWidth = useRef(-1);
+  /** D7: sandt, når followActiveFull sidst blev sat af brugerens egen rulning (ellers af et sideskift). */
+  const followFromUser = useRef(false);
+  /** D7: sandt fra klik på en miniature, til sideskiftet er behandlet; browserens fremrulning er da ikke brugerens rulning. */
+  const selectPending = useRef(false);
 
   // Breddeændring: bevar den side, der står øverst, hold den aktive side synlig, og genberegn de synlige rækker.
   useLayoutEffect(() => {
@@ -287,16 +323,24 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
         if (Math.abs(next - el.scrollTop) > 0.5) el.scrollTop = next;
       }
     }
+    // D7: ved en ren forholdsændring (fx forhold indlæst i bidder eller rotation) flyttes rækkerne uden breddeændring.
+    // Flaget opdateres da ud fra den gendannede rulning, men aldrig midt i et træk, hvor bredden ændrer sig.
+    if (prev && prev.offsets !== layout.offsets && prev.innerWidth === layout.innerWidth && prevStable.current && layout.innerWidth === followWidth.current && followFromUser.current) {
+      followActiveFull.current = activeFullyInView(layout.offsets, currentRef.current, el.scrollTop, el.clientHeight);
+    }
     // Kun når bredden ændres (eller ved første stabile layout): forholdsændringer må ikke flytte brugerens rulning.
     if (prev && prev.offsets !== layout.offsets && (prev.innerWidth !== layout.innerWidth || !prevStable.current)) {
       const cur = currentRef.current;
       if (prev.offsets.length === layout.offsets.length && cur >= 1 && cur < prev.offsets.length) {
-        // Var den aktive side i syne før (helt eller delvist), holdes den i syne efter ændringen.
-        const wasInView = prev.offsets[cur] > scrollMemo.current && prev.offsets[cur - 1] < scrollMemo.current + el.clientHeight;
-        if ((wasInView || !prevStable.current) && keepCurrentVisible(el, layout.offsets, currentRef.current)) {
+        // Var den aktive side helt synlig efter brugerens seneste rulning eller sideskift, holdes den helt synlig.
+        // D7: står panelet i bund, efter at brugeren selv har rullet dertil, bliver det i bund.
+        // D7: var den aktive miniature kun delvist synlig efter brugerens rulning, flyttes panelet ikke.
+        // Er bunden nået ved centrering af en side, må den aktive miniature stadig holdes synlig.
+        if (!(atBottom.current && userAtBottom.current) && (followActiveFull.current || !prevStable.current) && keepCurrentVisible(el, layout.offsets, currentRef.current)) {
           scrollMemo.current = el.scrollTop;
           setAnchorFromScroll(layout.offsets, el.scrollTop);
           atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+          userAtBottom.current = false;
         }
       }
     }
@@ -334,7 +378,13 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
     const onScroll = (): void => {
       scrollMemo.current = el.scrollTop;
       // D2: scroll-hændelser lige efter en layoutændring kan være browserens egen klemning; de må ikke flytte ankeret.
-      if (!layoutChanging.current || userGesture.current) syncAnchorFromUser(el);
+      // D7: ekkoet af en rulning, som koden selv har skrevet (fx centrering af en side), er ikke brugerens rulning.
+      const echo = Math.abs(el.scrollTop - writtenScroll.current) <= 0.5;
+      if ((!layoutChanging.current || userGesture.current) && !echo) {
+        syncAnchorFromUser(el);
+        // D7: browserens fremrulning efter klik på en miniature er ikke brugerens rulning i bund.
+        if (selectPending.current) userAtBottom.current = false;
+      }
       if (!raf) raf = requestAnimationFrame(updateRange);
     };
     // Brugerens egen rulning (hjul, rullebjælke, touch, tastatur) gælder altid, også lige efter en layoutændring.
@@ -351,8 +401,16 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       }, 150);
     };
     const onWheel = (): void => { userGesture.current = true; armGestureExpiry(); };
-    const onPointerDown = (): void => { userGesture.current = true; };
-    const onPointerUp = (): void => { if (userGesture.current) armGestureExpiry(); };
+    const onPointerDown = (e: PointerEvent): void => {
+      userGesture.current = true;
+      // D7: tryk på en miniature vælger siden; browserens fremrulning af den er ikke brugerens rulning.
+      if (e.target instanceof Element && e.target.closest(".thumb")) selectPending.current = true;
+    };
+    const onPointerUp = (): void => {
+      if (userGesture.current) armGestureExpiry();
+      // Et klik, der ikke skifter side, må ikke efterlade markeringen.
+      if (selectPending.current) window.setTimeout(() => { selectPending.current = false; }, 300);
+    };
     const onKeyDown = (e: KeyboardEvent): void => {
       if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) {
         userGesture.current = true;
@@ -427,7 +485,21 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       writtenScroll.current = el.scrollTop;
       setAnchorFromScroll(offsetsRef.current, el.scrollTop);
       atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+      // Centrering af en side er ikke brugerens rulning i bund.
+      userAtBottom.current = false;
+    } else if (Math.abs(el.scrollTop - writtenScroll.current) > 0.5 || selectPending.current) {
+      // D7: klik eller fokus på en miniature kan få browseren til selv at rulle den frem, evt. klemt til bunden.
+      // Det er ikke brugerens rulning i bund.
+      scrollMemo.current = el.scrollTop;
+      writtenScroll.current = el.scrollTop;
+      setAnchorFromScroll(offsetsRef.current, el.scrollTop);
+      atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+      userAtBottom.current = false;
     }
+    followActiveFull.current = activeFullyInView(offsetsRef.current, currentPage, el.scrollTop, el.clientHeight);
+    followWidth.current = layoutRef.current.innerWidth;
+    followFromUser.current = false;
+    selectPending.current = false;
   }, [currentPage]);
 
   const visFirst = indexAtOffset(layout.offsets, scrollMemo.current) + 1;

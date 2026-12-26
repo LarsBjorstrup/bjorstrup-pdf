@@ -595,3 +595,106 @@ test("D6: alle synlige miniaturer tegnes efter rotation ved bredt panel i dokume
     expect(await page.evaluate(() => window.__folioTest!.getState().scale), "skalaen står stille").toBeCloseTo(scales, 4);
   }
 });
+
+const bottomState = (page: Page) => page.evaluate(() => {
+  const el = document.querySelector(".sidebar-scroll")!;
+  const r = el.getBoundingClientRect();
+  const last = [...el.querySelectorAll<HTMLElement>(".thumb")].find((t) => t.getAttribute("aria-label") === "Page 600");
+  const b = last?.getBoundingClientRect();
+  return {
+    page: window.__folioTest!.getState().page,
+    fromBottom: el.scrollHeight - el.clientHeight - el.scrollTop,
+    last600: !!b && b.bottom > r.top && b.top < r.bottom,
+  };
+});
+
+test("D7: panelet bliver i bunden ved 300 → 120 → 300, når den aktuelle side er 598 eller 599", async () => {
+  l = await launch(tmpDir());
+  const page = l.page;
+  await openDoc(page, "large-600.pdf");
+  await dragSidebarTo(page, 300);
+  for (const pg of [598, 599]) {
+    await page.evaluate((n) => window.__folioTest!.goToPage(n), pg);
+    await expect.poll(async () => (await st(page)).page).toBe(pg);
+    await page.waitForTimeout(600);
+    // Rul lidt op og derefter i bund med hjulet, så bunden nås ved brugerens egen rulning.
+    await wheelSidebarUp(page, 600);
+    expect((await bottomState(page)).fromBottom, "rullet op fra bunden").toBeGreaterThan(2);
+    const bb = (await page.locator(".sidebar-scroll").boundingBox())!;
+    await page.mouse.move(bb.x + 40, bb.y + 200);
+    for (let i = 0; i < 4; i++) {
+      await page.mouse.wheel(0, 20000);
+      await page.waitForTimeout(150);
+    }
+    await page.waitForTimeout(800);
+    let s = await bottomState(page);
+    expect(s.fromBottom, "udgangspunkt i bund").toBeLessThanOrEqual(2);
+    await dragSidebarTo(page, 120);
+    await page.waitForTimeout(600);
+    s = await bottomState(page);
+    expect(s.fromBottom, "afstand til bunden ved 120 px, aktuel side " + pg).toBeLessThanOrEqual(2);
+    await dragSidebarTo(page, 300);
+    await page.waitForTimeout(600);
+    s = await bottomState(page);
+    expect(s.fromBottom, "afstand til bunden efter 300 → 120 → 300, aktuel side " + pg).toBeLessThanOrEqual(2);
+    expect(s.last600, "side 600 synlig, aktuel side " + pg).toBe(true);
+  }
+  // Aktuel side 599, brugeren står 600 px over bunden: positionen bevares også.
+  await wheelSidebarUp(page, 600);
+  await page.waitForTimeout(600);
+  const up = await page.evaluate(() => document.querySelector(".sidebar-scroll")!.scrollTop);
+  expect((await bottomState(page)).fromBottom, "600 px over bunden").toBeGreaterThan(400);
+  await dragSidebarTo(page, 120);
+  await page.waitForTimeout(600);
+  await dragSidebarTo(page, 300);
+  await page.waitForTimeout(600);
+  const after = await page.evaluate(() => document.querySelector(".sidebar-scroll")!.scrollTop);
+  expect(Math.abs(after - up), "rulningen 600 px over bunden med aktuel side 599").toBeLessThanOrEqual(3);
+});
+
+test("D7: aktiv side nær slutningen, centreret i smalt panel, holdes synlig når panelet bliver bredt", async () => {
+  l = await launch(tmpDir());
+  const page = l.page;
+  await openDoc(page, "large-600.pdf");
+  await dragSidebarTo(page, 120);
+  await page.evaluate(() => window.__folioTest!.goToPage(598));
+  await expect.poll(async () => (await st(page)).page).toBe(598);
+  await page.waitForTimeout(600);
+  const activeVisible = () => page.evaluate(() => {
+    const t = document.querySelector<HTMLElement>('.thumb[aria-label="Page 598"]');
+    if (!t) return false;
+    const sc = document.querySelector(".sidebar-scroll")!.getBoundingClientRect();
+    const r = t.getBoundingClientRect();
+    return r.top >= sc.top - 1 && r.bottom <= sc.bottom + 1;
+  });
+  expect(await activeVisible()).toBe(true);
+  await dragSidebarTo(page, 300);
+  await expect.poll(activeVisible, { timeout: 5000 }).toBe(true);
+  await dragSidebarTo(page, 500);
+  await expect.poll(activeVisible, { timeout: 5000 }).toBe(true);
+});
+
+test("D7: klik på en miniature nær bunden i smalt panel holder den valgte side synlig, når panelet bliver bredt", async () => {
+  l = await launch(tmpDir());
+  const page = l.page;
+  await openDoc(page, "large-600.pdf");
+  await dragSidebarTo(page, 120);
+  await page.evaluate(() => window.__folioTest!.goToPage(596));
+  await expect.poll(async () => (await st(page)).page).toBe(596);
+  await page.waitForTimeout(1500);
+  const target = page.locator('.thumb[aria-label="Page 599"]');
+  await expect(target).toBeVisible();
+  await target.click();
+  await expect.poll(async () => (await st(page)).page).toBe(599);
+  await page.waitForTimeout(800);
+  const activeVisible = () => page.evaluate(() => {
+    const t = document.querySelector<HTMLElement>('.thumb[aria-label="Page 599"]');
+    if (!t) return false;
+    const sc = document.querySelector(".sidebar-scroll")!.getBoundingClientRect();
+    const r = t.getBoundingClientRect();
+    return r.top >= sc.top - 1 && r.bottom <= sc.bottom + 1;
+  });
+  expect(await activeVisible()).toBe(true);
+  await dragSidebarTo(page, 500);
+  await expect.poll(activeVisible, { timeout: 5000 }).toBe(true);
+});
