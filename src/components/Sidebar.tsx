@@ -255,6 +255,10 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
   }, []);
   /** D2: sandt, mens brugeren selv ruller (hjul, rullebjælke, touch, tastatur). */
   const userGesture = useRef(false);
+  /** D4: tæller layoutændringer, så kun den seneste ændrings oprydning rydder flaget. */
+  const layoutSeq = useRef(0);
+  /** D4: timer, der rydder en gestus, som ikke førte til rulning (fx klik på en synlig miniature). */
+  const gestureTimer = useRef(0);
   const setAnchorFromScroll = (offs: Float64Array, scrollTop: number): void => {
     if (offs.length < 2) return;
     const i = indexAtOffset(offs, scrollTop);
@@ -297,8 +301,14 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       }
     }
     if (innerWidth > 0) prevStable.current = true;
-    // D2: layoutændringen er slut, når browserens eventuelle klemte scroll-hændelser er afleveret (næste opgave).
-    if (layoutChanging.current) window.setTimeout(() => { layoutChanging.current = false; }, 0);
+    // D2/D4: layoutændringen er først slut, når browserens eventuelle klemte scroll-hændelser er afleveret.
+    // De kommer efter næste opgave (setTimeout 0), så flaget ryddes først efter to billeder.
+    if (layoutChanging.current) {
+      const seq = ++layoutSeq.current;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (seq === layoutSeq.current) layoutChanging.current = false;
+      }));
+    }
     // D2: ankeret overskrives ikke med en rulning, som browseren har klemt, fordi indholdet blev lavere.
     scrollMemo.current = el.scrollTop;
     writtenScroll.current = el.scrollTop;
@@ -328,11 +338,26 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       if (!raf) raf = requestAnimationFrame(updateRange);
     };
     // Brugerens egen rulning (hjul, rullebjælke, touch, tastatur) gælder altid, også lige efter en layoutændring.
-    const onScrollEnd = (): void => { layoutChanging.current = false; userGesture.current = false; };
-    const onWheel = (): void => { userGesture.current = true; };
+    // D4: «scrollend» fra brugerens tidligere rulning kan komme efter en ny layoutændring er begyndt;
+    // den må ikke åbne for de klemte scroll-hændelser. Flaget ryddes af layout-effektens billeder.
+    const onScrollEnd = (): void => { userGesture.current = false; };
+    // D4: en gestus uden rulning giver ingen «scrollend». Ryd den kort efter, hvis der ikke er rullet,
+    // så en senere klemt scroll-hændelse efter breddeændring ikke tages for brugerens rulning.
+    const armGestureExpiry = (): void => {
+      window.clearTimeout(gestureTimer.current);
+      const start = el.scrollTop;
+      gestureTimer.current = window.setTimeout(() => {
+        if (Math.abs(el.scrollTop - start) < 0.5) userGesture.current = false;
+      }, 150);
+    };
+    const onWheel = (): void => { userGesture.current = true; armGestureExpiry(); };
     const onPointerDown = (): void => { userGesture.current = true; };
+    const onPointerUp = (): void => { if (userGesture.current) armGestureExpiry(); };
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) userGesture.current = true;
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) {
+        userGesture.current = true;
+        armGestureExpiry();
+      }
     };
     // Bredden opdateres synkront (før næste maling), så miniaturerne følger panelet uden at halte et billede.
     const observer = new ResizeObserver(() => {
@@ -344,6 +369,8 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
     el.addEventListener("scrollend", onScrollEnd);
     el.addEventListener("wheel", onWheel, { passive: true });
     el.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    window.addEventListener("pointercancel", onPointerUp, { passive: true });
     el.addEventListener("keydown", onKeyDown);
     observer.observe(el);
     updateRange();
@@ -352,6 +379,9 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       el.removeEventListener("scrollend", onScrollEnd);
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      window.clearTimeout(gestureTimer.current);
       el.removeEventListener("keydown", onKeyDown);
       observer.disconnect();
       cancelAnimationFrame(raf);

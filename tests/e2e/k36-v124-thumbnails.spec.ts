@@ -467,3 +467,131 @@ test("D3: aktiv miniature, der er højere end panelet og kun delvist synlig, rul
   g = await geo();
   expect(g.numVisible).toBe(false); // rækken er højere end panelet; toppen står øverst
 });
+
+const scrollPos = (page: Page) => page.evaluate(() => {
+  const el = document.querySelector(".sidebar-scroll")!;
+  return { top: el.scrollTop, max: el.scrollHeight - el.clientHeight };
+});
+
+async function wheelSidebarUp(page: Page, px: number): Promise<void> {
+  const b = (await page.locator(".sidebar-scroll").boundingBox())!;
+  await page.mouse.move(b.x + 40, b.y + 200);
+  await page.mouse.wheel(0, -px);
+  await page.waitForTimeout(800);
+}
+
+test("D4: panelet bliver, hvor brugeren rullede op fra bunden, når bredden ændres", async () => {
+  l = await launch(tmpDir());
+  const page = l.page;
+  await openDoc(page, "large-600.pdf");
+  await dragSidebarTo(page, 300);
+  await page.evaluate(() => { const el = document.querySelector(".sidebar-scroll")!; el.scrollTop = el.scrollHeight; });
+  await page.waitForTimeout(800);
+  let p = await scrollPos(page);
+  expect(p.max - p.top).toBeLessThanOrEqual(2);
+  await wheelSidebarUp(page, 600);
+  p = await scrollPos(page);
+  const up = p.max - p.top;
+  expect(up).toBeGreaterThan(400);
+  const before = p.top;
+  // Ved 120 px er indholdet så lavt, at positionen kan blive klemt til bunden; ankeret skal stadig bevares.
+  await dragSidebarTo(page, 120);
+  await page.waitForTimeout(600);
+  await dragSidebarTo(page, 300);
+  await page.waitForTimeout(600);
+  p = await scrollPos(page);
+  expect(p.max - p.top, "afstand til bunden efter 300 → 120 → 300").toBeGreaterThan(400);
+  expect(Math.abs(p.top - before), "rulningen efter 300 → 120 → 300").toBeLessThanOrEqual(3);
+
+  // Samme, når rulningen først sættes og derefter flyttes lidt med hjulet.
+  await page.evaluate(() => { const el = document.querySelector(".sidebar-scroll")!; el.scrollTop = el.scrollHeight; });
+  await page.waitForTimeout(800);
+  // Sæt rulningen lidt op fra bunden og rul videre med hjulet (samme som «scrollTop sat + lille hjul»).
+  await page.evaluate(() => { const el = document.querySelector(".sidebar-scroll")!; el.scrollTop = el.scrollHeight - el.clientHeight - 500; });
+  await page.waitForTimeout(400);
+  await wheelSidebarUp(page, 100);
+  await page.waitForTimeout(600);
+  p = await scrollPos(page);
+  const keyBefore = p.top;
+  expect(p.max - p.top).toBeGreaterThan(50);
+  await dragSidebarTo(page, 120);
+  await page.waitForTimeout(600);
+  await dragSidebarTo(page, 300);
+  await page.waitForTimeout(600);
+  p = await scrollPos(page);
+  expect(Math.abs(p.top - keyBefore), "rulningen efter lille hjul og 300 → 120 → 300").toBeLessThanOrEqual(3);
+
+  // Klik på en synlig miniature (ingen rulning) må ikke få en senere klemt rulning til at gælde som brugerens.
+  await page.evaluate(() => { const el = document.querySelector(".sidebar-scroll")!; el.scrollTop = el.scrollHeight; });
+  await page.waitForTimeout(800);
+  await wheelSidebarUp(page, 600);
+  p = await scrollPos(page);
+  const clickBefore = p.top;
+  expect(p.max - p.top).toBeGreaterThan(400);
+  const target = await page.evaluate(() => {
+    const el = document.querySelector(".sidebar-scroll")!;
+    const r = el.getBoundingClientRect();
+    const t = [...el.querySelectorAll<HTMLElement>(".thumb")].find((x) => { const b = x.getBoundingClientRect(); return b.top >= r.top && b.bottom <= r.bottom; });
+    return t?.getAttribute("aria-label") ?? null;
+  });
+  expect(target).not.toBeNull();
+  await page.locator('.thumb[aria-label="' + target + '"]').click();
+  await page.waitForTimeout(500);
+  p = await scrollPos(page);
+  const afterClick = p.top;
+  await dragSidebarTo(page, 120);
+  await page.waitForTimeout(600);
+  await dragSidebarTo(page, 300);
+  await page.waitForTimeout(600);
+  p = await scrollPos(page);
+  expect(p.max - p.top, "afstand til bunden efter klik og 300 → 120 → 300").toBeGreaterThan(100);
+  expect(Math.abs(p.top - afterClick), "rulningen efter klik og 300 → 120 → 300 (før klik " + Math.round(clickBefore) + ")").toBeLessThanOrEqual(3);
+});
+
+test("D5: lærredsloftet holder ved første visning med gemt bredt panel", async () => {
+  const dir = tmpDir();
+  l = await launch(dir);
+  let page = l.page;
+  await openDoc(page, "large-600.pdf");
+  await dragSidebarTo(page, 520);
+  await page.waitForTimeout(800);
+  await closeApp(l);
+  l = null;
+  l = await launch(dir, [FIX("v124/ekstrem.pdf")]);
+  page = l.page;
+  await waitForDocument(page);
+  await expect.poll(async () => page.locator(".thumb canvas").count(), { timeout: 8000 }).toBeGreaterThanOrEqual(4);
+  await page.waitForTimeout(1500);
+  const sb = await page.evaluate(() => Math.round(document.querySelector(".sidebar")!.getBoundingClientRect().width));
+  expect(sb).toBeGreaterThanOrEqual(500);
+  const px = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".thumb")].map((t) => {
+    const c = t.querySelector("canvas");
+    return { l: t.getAttribute("aria-label"), px: c ? c.width * c.height : 0 };
+  }));
+  for (const t of px) expect(t.px, t.l + " pixel").toBeLessThanOrEqual(4_000_000);
+  expect(px.find((t) => t.l === "Page 1")!.px).toBeGreaterThan(0);
+});
+
+test("D6: alle synlige miniaturer tegnes efter rotation ved bredt panel i dokument med ekstreme sider", async () => {
+  l = await launch(tmpDir());
+  const page = l.page;
+  await openDoc(page, "v124/ekstrem.pdf");
+  await dragSidebarTo(page, 520);
+  await page.waitForTimeout(1000);
+  const missing = () => page.evaluate(() => {
+    const el = document.querySelector(".sidebar-scroll")!;
+    const r = el.getBoundingClientRect();
+    return [...el.querySelectorAll<HTMLElement>(".thumb")]
+      .filter((t) => { const b = t.getBoundingClientRect(); return b.bottom > r.top && b.top < r.bottom; })
+      .filter((t) => !t.querySelector("canvas"))
+      .map((t) => t.getAttribute("aria-label"));
+  });
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole("button", { name: "Rotate clockwise" }).first().click();
+    await page.waitForTimeout(6000);
+    expect(await missing(), "miniaturer uden lærred efter rotation " + (i + 1) * 90).toEqual([]);
+    const scales = await page.evaluate(() => window.__folioTest!.getState().scale);
+    await page.waitForTimeout(700);
+    expect(await page.evaluate(() => window.__folioTest!.getState().scale), "skalaen står stille").toBeCloseTo(scales, 4);
+  }
+});

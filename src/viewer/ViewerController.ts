@@ -11,6 +11,7 @@ import { watchPenStrokes } from "../pen/penStrokeMark";
 import { isPenInk, type PageStroke, type PenInk } from "../pen/penInk";
 import { loadPen, normalizePen, savePen, type PenSettings } from "../pen/penSettings";
 import { EarlyTextClick, installScaleGuard, type UiLike } from "./r10Fix";
+import { MAX_RENDER_PIXELS, rawAspect } from "../lib/thumbLayout";
 
 // v1.10 (Ø7 R10, årsag B): «scalechanging» uden skalaskift må ikke fjerne et tomt tekstfelt.
 installScaleGuard();
@@ -597,12 +598,16 @@ export class ViewerController {
     let lastBoxW = -1;
     let lastBoxH = -1;
     const observer = new ResizeObserver((entries) => {
-      const box = entries[0]?.contentRect;
-      if (!box) return;
+      const entry = entries[0];
+      if (!entry) return;
       // Windows kan sende ResizeObserver uden reel størrelsesændring; et unødigt skalaskift
       // midt i en søgning kan efterlade pdf.js' FindController i «pending» uden resultat (E10).
-      const w = Math.round(box.width);
-      const h = Math.round(box.height);
+      // D6: mål kant-boksen (border box), som ikke ændrer sig, når rullebjælker kommer og går.
+      // Indholdsboksen skrumper, når en vandret rullebjælke vises, og en ny «tilpas bredde» ud fra den
+      // aktuelle side gav ved blandede ekstreme formater en løkke, hvor miniaturerne aldrig blev tegnet.
+      const bb = entry.borderBoxSize?.[0];
+      const w = Math.round(bb ? bb.inlineSize : container.offsetWidth);
+      const h = Math.round(bb ? bb.blockSize : container.offsetHeight);
       if (w === lastBoxW && h === lastBoxH) return;
       lastBoxW = w;
       lastBoxH = h;
@@ -622,7 +627,7 @@ export class ViewerController {
         }
       });
     });
-    observer.observe(container);
+    observer.observe(container, { box: "border-box" });
     this.cleanups.push(() => {
       observer.disconnect();
       cancelAnimationFrame(raf);
@@ -1530,7 +1535,14 @@ export class ViewerController {
     const rotation = (page.rotate + this.viewer.pagesRotation) % 360;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const base = page.getViewport({ scale: 1, rotation });
-    const viewport = page.getViewport({ scale: (maxWidth / base.width) * dpr, rotation });
+    // D5: loftet over lærredets pixelareal håndhæves her ud fra sidens faktiske format, også når
+    // kalderen endnu ikke kendte formatet (første visning med gemt bredt panel).
+    const aspect = rawAspect(base.width, base.height);
+    let capped = Math.min(maxWidth, Math.floor(Math.sqrt(MAX_RENDER_PIXELS / (aspect * dpr * dpr))));
+    // Lærredets mål rundes op til hele pixel; sænk bredden, til det faktiske areal holder loftet.
+    while (capped > 1 && Math.ceil(capped * dpr) * Math.ceil(capped * aspect * dpr) > MAX_RENDER_PIXELS) capped -= 1;
+    capped = Math.max(1, capped);
+    const viewport = page.getViewport({ scale: (capped / base.width) * dpr, rotation });
     const canvas = document.createElement("canvas");
     canvas.width = Math.ceil(viewport.width);
     canvas.height = Math.ceil(viewport.height);
