@@ -305,14 +305,21 @@ kbd { font-family: var(--mono); font-size: 0.78em; padding: 1px 6px; border: 1px
 .folio-night .pdfViewer .page .canvasWrapper { box-shadow: 0 0 0 1px var(--page-edge); }
 
 .sidebar { width: var(--sidebar-w, 184px); background: var(--bg); border-right: 0; }
-.thumb { gap: 8px; padding: 4px 0; }
+/* v1.24: lærredets egen pixelbredde må ikke holde panelet bredt (flex-elements standard min-width: auto). */
+.sidebar { min-width: 0; overflow: hidden; }
+.sidebar-scroll { min-width: 0; scrollbar-width: thin; }
+.thumb { gap: var(--thumb-gap, 8px); padding: var(--thumb-pad-y, 4px) var(--thumb-pad-x, 0); }
 .thumb-frame { outline: 1px solid var(--border); background: var(--panel); border-radius: 4px; overflow: hidden; transition: outline-color var(--fast) var(--ease); }
 .thumb:hover .thumb-frame { outline-color: var(--border-strong); }
 .thumb.is-active .thumb-frame { outline: 2px solid var(--accent); outline-offset: 3px; }
+/* v1.24: meget smalt panel – mindre sidetal og tættere markering, så intet overlapper eller klippes. */
+.sidebar[data-compact="true"] .thumb-num { font-size: 0.6rem; padding: 0 0.25em; min-width: 0; }
+.sidebar[data-compact="true"] .thumb.is-active .thumb-frame, .sidebar[data-compact="true"] .thumb:focus-visible .thumb-frame { outline-offset: 1px; outline-width: 2px; }
 .thumb:focus-visible { outline: none; }
 .thumb:focus-visible .thumb-frame { outline: 2px solid var(--accent); outline-offset: 3px; }
 .thumb-num {
-  min-width: 1.9em; text-align: center; font-family: var(--mono); font-size: 0.72rem; line-height: 1.5; padding: 0 var(--s2); border-radius: 999px;
+  height: var(--thumb-label, 20px); line-height: var(--thumb-label, 20px);
+  min-width: 1.9em; text-align: center; font-family: var(--mono); font-size: 0.72rem; padding: 0 var(--s2); border-radius: 999px;
   color: var(--muted); font-variant-numeric: tabular-nums;
 }
 .thumb.is-active .thumb-num { background: var(--accent); color: var(--accent-text); font-weight: 600; }

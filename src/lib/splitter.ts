@@ -17,8 +17,8 @@ export interface SplitState {
   width: number;
 }
 
-/** Miniaturerne i dokumentvisningen (v1.11: 168 px; nyt design: 184 px). */
-export const SIDEBAR_SPLIT: SplitLimits = { min: 140, cap: 480, ratio: 0.45, fallback: 184 };
+/** Miniaturerne i dokumentvisningen (v1.11: 168 px; nyt design: 184 px). v1.24: miniaturerne følger bredden; ned til 60 px (meget små miniaturer) og op til 520 px / halvdelen af vinduet. */
+export const SIDEBAR_SPLIT: SplitLimits = { min: 60, cap: 520, ratio: 0.5, fallback: 184 };
 /** Listen «Recent» på startsiden. */
 export const LIBRARY_SPLIT: SplitLimits = { min: 220, cap: 560, ratio: 0.55, fallback: 360 };
 /** Visningen til højre må aldrig blive smallere end dette. */

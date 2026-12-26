@@ -29,10 +29,10 @@ describe("skillelinje: grænser (v1.12)", () => {
   });
 
   it("maxWidthFor følger vinduet og efterlader mindst 320 px til visningen", () => {
-    expect(maxWidthFor(1600, SIDEBAR_SPLIT)).toBe(480);
-    expect(maxWidthFor(1000, SIDEBAR_SPLIT)).toBe(450);
+    expect(maxWidthFor(1600, SIDEBAR_SPLIT)).toBe(520); // v1.24: loft 520 px
+    expect(maxWidthFor(1000, SIDEBAR_SPLIT)).toBe(500); // v1.24: halvdelen af vinduet
     expect(maxWidthFor(560, SIDEBAR_SPLIT)).toBe(240); // 560 - 320
-    expect(maxWidthFor(400, SIDEBAR_SPLIT)).toBe(SIDEBAR_SPLIT.min);
+    expect(maxWidthFor(400, SIDEBAR_SPLIT)).toBe(80); // 400 - 320 (v1.24: min er 60)
     expect(maxWidthFor(2000, LIBRARY_SPLIT)).toBe(560);
     expect(maxWidthFor(800, LIBRARY_SPLIT)).toBe(440);
     expect(maxWidthFor(1000, SIDEBAR_SPLIT, MIN_CONTENT_WIDTH + 340)).toBe(340);
@@ -100,7 +100,8 @@ describe("skillelinje: gemte værdier", () => {
   it("sanitizeStoredWidth tager kun endelige tal inden for grænserne", () => {
     expect(sanitizeStoredWidth(260, SIDEBAR_SPLIT)).toBe(260);
     expect(sanitizeStoredWidth(260.4, SIDEBAR_SPLIT)).toBe(260);
-    expect(sanitizeStoredWidth(100, SIDEBAR_SPLIT)).toBe(SIDEBAR_SPLIT.fallback);
+    expect(sanitizeStoredWidth(100, SIDEBAR_SPLIT)).toBe(100); // v1.24: 100 px er nu en gyldig bredde
+    expect(sanitizeStoredWidth(40, SIDEBAR_SPLIT)).toBe(SIDEBAR_SPLIT.fallback);
     expect(sanitizeStoredWidth(9000, SIDEBAR_SPLIT)).toBe(SIDEBAR_SPLIT.fallback);
     expect(sanitizeStoredWidth(Number.NaN, SIDEBAR_SPLIT)).toBe(SIDEBAR_SPLIT.fallback);
     expect(sanitizeStoredWidth(Number.POSITIVE_INFINITY, SIDEBAR_SPLIT)).toBe(SIDEBAR_SPLIT.fallback);
