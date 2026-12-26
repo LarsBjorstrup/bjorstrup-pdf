@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { CssVars } from "./Splitter";
 import { isAbortError } from "../viewer/ViewerController";
@@ -11,7 +11,8 @@ import {
   prefixOffsets,
   renderWidthFor,
   rowHeightFor,
-  sanitizeAspect,
+  clampAspect,
+  rawAspect,
   thumbMetrics,
   thumbWidthFor,
   visibleRangePx,
@@ -35,15 +36,17 @@ interface ThumbProps {
   resizing: boolean;
   /** Sandt for rækker uden for synsfeltet (buffer): tegnes lidt senere end de synlige. */
   buffered: boolean;
+  /** Sidens eget forhold højde/bredde (ikke klemt): bruges til loftet over lærredets pixelareal. */
+  renderAspect: number;
   /** Aktuel ønsket tegnebredde (CSS-px): bruges, når siden ikke er tegnet endnu. */
   wantedRef: { current: number };
   onSelect(page: number): void;
 }
 
-const Thumb = memo(function Thumb({ page, controller, cache, active, top, height, aspect, renderWidth, dprTick, resizing, buffered, wantedRef, onSelect }: ThumbProps) {
+const Thumb = memo(function Thumb({ page, controller, cache, active, top, height, aspect, renderWidth, dprTick, resizing, buffered, renderAspect, wantedRef, onSelect }: ThumbProps) {
   const slot = useRef<HTMLDivElement>(null);
-  const aspectRef = useRef(aspect);
-  aspectRef.current = aspect;
+  const aspectRef = useRef(renderAspect);
+  aspectRef.current = renderAspect;
   useEffect(() => {
     const el = slot.current;
     if (!el) return undefined;
@@ -97,8 +100,10 @@ function keepCurrentVisible(el: HTMLDivElement, offs: Float64Array, cur: number)
   const top = offs[cur - 1];
   const bottom = offs[cur];
   if (bottom - top > el.clientHeight) {
-    // Rækken er højere end panelet: stil kun dens top øverst, hvis rækken slet ikke er i syne.
-    if (bottom <= el.scrollTop || top >= el.scrollTop + el.clientHeight) {
+    // Rækken er højere end panelet: flyt ikke, hvis rækken allerede fylder hele panelet (brugeren kan have rullet ned i den).
+    // D3: er kun en del af rækken synlig (eller slet ingen), stilles rækkens top øverst.
+    if (top <= el.scrollTop + 0.5 && bottom >= el.scrollTop + el.clientHeight - 0.5) return false;
+    if (Math.abs(el.scrollTop - top) > 0.5) {
       el.scrollTop = top;
       return true;
     }
@@ -134,6 +139,8 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
   const scroller = useRef<HTMLDivElement>(null);
   const [innerWidth, setInnerWidth] = useState(0);
   const [aspects, setAspects] = useState<number[]>([]);
+  const aspectsRef = useRef(aspects);
+  aspectsRef.current = aspects;
   const [range, setRange] = useState({ start: 0, end: 12 });
   const [renderWidth, setRenderWidth] = useState(0);
   // P3-1: mens bredden ændrer sig, venter nye (ikke cachede) miniaturer med at blive tegnet.
@@ -173,7 +180,7 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
     prevRotation.current = rotation;
     if (sameDoc && (delta === 90 || delta === 270)) {
       // Rotation om 90/270 grader bytter bredde og højde: forholdene vendes straks.
-      setAspects((prev) => (prev.length === pageCount ? prev.map((x) => sanitizeAspect(x, 1)) : prev));
+      setAspects((prev) => (prev.length === pageCount ? prev.map((x) => rawAspect(x, 1)) : prev));
     } else if (!sameDoc) {
       setAspects(new Array<number>(pageCount).fill(DEFAULT_ASPECT));
     }
@@ -186,7 +193,7 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
         try {
           const pg = await doc.getPage(i + 1);
           const vp = pg.getViewport({ scale: 1, rotation: (((pg.rotate + rotation) % 360) + 360) % 360 });
-          next[i] = sanitizeAspect(vp.width, vp.height);
+          next[i] = rawAspect(vp.width, vp.height);
         } catch {
           next[i] = DEFAULT_ASPECT;
         }
@@ -223,7 +230,7 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
     const w = innerWidth > 0 ? innerWidth : 184;
     const tw = thumbWidthFor(w);
     const heights = new Array<number>(pageCount);
-    for (let i = 0; i < pageCount; i++) heights[i] = rowHeightFor(tw, aspects[i] ?? DEFAULT_ASPECT, w);
+    for (let i = 0; i < pageCount; i++) heights[i] = rowHeightFor(tw, clampAspect(aspects[i] ?? DEFAULT_ASPECT), w);
     return { innerWidth: w, offsets: prefixOffsets(heights) };
   }, [innerWidth, aspects, pageCount]);
 
@@ -234,6 +241,20 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
   const scrollMemo = useRef(0);
   /** Anker: øverste række og andelen af rækken over kanten. Opdateres kun ved brugerens egen rulning. */
   const anchor = useRef({ index: 0, frac: 0 });
+  /** D2: sandt, når brugeren selv har rullet helt i bund. Så holdes panelet i bund ved breddeændringer. */
+  const atBottom = useRef(false);
+  /** D2: den rulning, layout-effekten selv sidst skrev eller så; afviger scrollTop herfra, har brugeren rullet. */
+  const writtenScroll = useRef(0);
+  /** D2: sandt fra en bredde-/layoutændring, til rulningen er faldet til ro (browserens klemte scroll-hændelser ignoreres). */
+  const layoutChanging = useRef(false);
+  const syncAnchorFromUser = useCallback((el: HTMLDivElement): void => {
+    scrollMemo.current = el.scrollTop;
+    writtenScroll.current = el.scrollTop;
+    setAnchorFromScroll(layoutRef.current.offsets, el.scrollTop);
+    atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+  }, []);
+  /** D2: sandt, mens brugeren selv ruller (hjul, rullebjælke, touch, tastatur). */
+  const userGesture = useRef(false);
   const setAnchorFromScroll = (offs: Float64Array, scrollTop: number): void => {
     if (offs.length < 2) return;
     const i = indexAtOffset(offs, scrollTop);
@@ -250,7 +271,12 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
     const prev = prevLayout.current;
     prevLayout.current = layout;
     if (!el) return;
-    if (prev && prev.offsets !== layout.offsets && prev.offsets.length === layout.offsets.length && scrollMemo.current > 0) {
+    if (prev && prev.offsets !== layout.offsets) layoutChanging.current = true;
+    if (prev && prev.offsets !== layout.offsets && prev.offsets.length === layout.offsets.length && atBottom.current) {
+      // D2: stod panelet i bund, bliver det i bund, også når indholdet bliver lavere eller højere.
+      const max = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (Math.abs(el.scrollTop - max) > 0.5) el.scrollTop = max;
+    } else if (prev && prev.offsets !== layout.offsets && prev.offsets.length === layout.offsets.length && scrollMemo.current > 0) {
       const a = anchor.current;
       if (a.index + 1 < layout.offsets.length) {
         const next = layout.offsets[a.index] + a.frac * (layout.offsets[a.index + 1] - layout.offsets[a.index]);
@@ -263,18 +289,22 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       if (prev.offsets.length === layout.offsets.length && cur >= 1 && cur < prev.offsets.length) {
         // Var den aktive side i syne før (helt eller delvist), holdes den i syne efter ændringen.
         const wasInView = prev.offsets[cur] > scrollMemo.current && prev.offsets[cur - 1] < scrollMemo.current + el.clientHeight;
-        if (wasInView || !prevStable.current) if (keepCurrentVisible(el, layout.offsets, currentRef.current)) {
+        if ((wasInView || !prevStable.current) && keepCurrentVisible(el, layout.offsets, currentRef.current)) {
           scrollMemo.current = el.scrollTop;
           setAnchorFromScroll(layout.offsets, el.scrollTop);
+          atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
         }
       }
     }
     if (innerWidth > 0) prevStable.current = true;
+    // D2: layoutændringen er slut, når browserens eventuelle klemte scroll-hændelser er afleveret (næste opgave).
+    if (layoutChanging.current) window.setTimeout(() => { layoutChanging.current = false; }, 0);
+    // D2: ankeret overskrives ikke med en rulning, som browseren har klemt, fordi indholdet blev lavere.
     scrollMemo.current = el.scrollTop;
-    setAnchorFromScroll(layout.offsets, el.scrollTop);
+    writtenScroll.current = el.scrollTop;
     const r = visibleRangePx(layout.offsets, el.scrollTop, el.clientHeight, pageCount);
     setRange((old) => (old.start === r.start && old.end === r.end ? old : r));
-  }, [layout, pageCount, innerWidth]);
+  }, [layout, pageCount, innerWidth, syncAnchorFromUser]);
 
   // Første måling sker før første tegning, så layoutet ikke starter fra reservebredden.
   useLayoutEffect(() => {
@@ -293,8 +323,16 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
     };
     const onScroll = (): void => {
       scrollMemo.current = el.scrollTop;
-      setAnchorFromScroll(layoutRef.current.offsets, el.scrollTop);
+      // D2: scroll-hændelser lige efter en layoutændring kan være browserens egen klemning; de må ikke flytte ankeret.
+      if (!layoutChanging.current || userGesture.current) syncAnchorFromUser(el);
       if (!raf) raf = requestAnimationFrame(updateRange);
+    };
+    // Brugerens egen rulning (hjul, rullebjælke, touch, tastatur) gælder altid, også lige efter en layoutændring.
+    const onScrollEnd = (): void => { layoutChanging.current = false; userGesture.current = false; };
+    const onWheel = (): void => { userGesture.current = true; };
+    const onPointerDown = (): void => { userGesture.current = true; };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) userGesture.current = true;
     };
     // Bredden opdateres synkront (før næste maling), så miniaturerne følger panelet uden at halte et billede.
     const observer = new ResizeObserver(() => {
@@ -303,14 +341,22 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       if (!raf) raf = requestAnimationFrame(updateRange);
     });
     el.addEventListener("scroll", onScroll, { passive: true });
+    el.addEventListener("scrollend", onScrollEnd);
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("pointerdown", onPointerDown, { passive: true });
+    el.addEventListener("keydown", onKeyDown);
     observer.observe(el);
     updateRange();
     return () => {
       el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("scrollend", onScrollEnd);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("pointerdown", onPointerDown);
+      el.removeEventListener("keydown", onKeyDown);
       observer.disconnect();
       cancelAnimationFrame(raf);
     };
-  }, [pageCount]);
+  }, [pageCount, syncAnchorFromUser]);
 
   // Ny tegneopløsning først når bredden har været i ro et øjeblik.
   const thumbWidth = thumbWidthFor(layout.innerWidth);
@@ -348,7 +394,9 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
     if (!el || currentPage < 1) return;
     if (keepCurrentVisible(el, offsetsRef.current, currentPage)) {
       scrollMemo.current = el.scrollTop;
+      writtenScroll.current = el.scrollTop;
       setAnchorFromScroll(offsetsRef.current, el.scrollTop);
+      atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
     }
   }, [currentPage]);
 
@@ -371,8 +419,9 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
         <div className="sidebar-inner" style={{ height: layout.offsets[pageCount] ?? 0 }}>
           {renderWidth > 0 && rows.map((n) => (
             <Thumb key={`${docId}-${rotation}-${n}`} page={n} controller={controller} cache={cache} active={n === currentPage}
-              top={layout.offsets[n - 1]} height={layout.offsets[n] - layout.offsets[n - 1]} aspect={aspects[n - 1] ?? DEFAULT_ASPECT}
+              top={layout.offsets[n - 1]} height={layout.offsets[n] - layout.offsets[n - 1]} aspect={clampAspect(aspects[n - 1] ?? DEFAULT_ASPECT)}
               renderWidth={renderWidth} dprTick={dprTick} resizing={resizing} buffered={n < visFirst || n > visLast}
+              renderAspect={aspects[n - 1] ?? DEFAULT_ASPECT}
               wantedRef={wantedRef} onSelect={onSelect} />
           ))}
         </div>

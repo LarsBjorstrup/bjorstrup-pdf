@@ -45,11 +45,23 @@ export function thumbWidthFor(innerWidth: number): number {
   return Math.max(16, Math.floor(w - 2 * thumbMetrics(w).padX));
 }
 
+/** Sidens eget forhold højde/bredde (ikke klemt), ellers A4. Bruges til loftet over lærredets pixelareal. */
+export function rawAspect(width: number, height: number): number {
+  if (!(width > 0) || !(height > 0) || !Number.isFinite(width) || !Number.isFinite(height)) return DEFAULT_ASPECT;
+  return height / width;
+}
+
 /** Gyldigt forhold højde/bredde, ellers A4. */
 export function sanitizeAspect(width: number, height: number): number {
   if (!(width > 0) || !(height > 0) || !Number.isFinite(width) || !Number.isFinite(height)) return DEFAULT_ASPECT;
   const a = height / width;
   // Ekstreme, men gyldige formater klemmes i stedet for at blive til A4, så lærred og ramme passer sammen.
+  return clampAspect(a);
+}
+
+/** Klemmer et forhold til det område, rammen og rækkehøjden bruger (1:20 til 20:1). */
+export function clampAspect(a: number): number {
+  if (!Number.isFinite(a) || !(a > 0)) return DEFAULT_ASPECT;
   return Math.min(20, Math.max(0.05, a));
 }
 
@@ -128,6 +140,7 @@ export const MAX_RENDER_PIXELS = 4_000_000;
 /** Begrænser tegnebredden, så lærredet (inkl. pixeltæthed) ikke overstiger MAX_RENDER_PIXELS ved høje sider. */
 export function capRenderWidth(width: number, aspect: number, dpr: number): number {
   const w = renderWidthFor(width);
+  // Sidens eget forhold, også uden for 1:20..20:1, så lærredet aldrig overstiger loftet (D1).
   const a = Number.isFinite(aspect) && aspect > 0 ? aspect : DEFAULT_ASPECT;
   const d = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   const pixels = w * d * w * a * d;

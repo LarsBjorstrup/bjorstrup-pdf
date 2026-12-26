@@ -166,7 +166,8 @@ kbd { font-family: inherit; font-size: calc(11 / 13 * 1rem); padding: 1px 6px; b
   border-radius: 3px; background: var(--panel-2); outline: 1px solid var(--border); transition: outline-color var(--fast);
 }
 /* v1.24: lærredet fylder miniaturens bredde og beholder sidens format; skalering under træk sker kun i CSS. */
-.thumb-frame canvas { display: block; width: 100% !important; height: auto !important; max-width: 100%; background: #fff; }
+/* D1: lærredet fylder rammen; er siden mere ekstrem end rammens klemte format (1:20..20:1), vises hele siden uden beskæring. */
+.thumb-frame canvas { display: block; width: 100% !important; height: 100% !important; max-width: 100%; object-fit: contain; background: #fff; }
 .thumb:hover .thumb-frame { outline-color: var(--border-strong); }
 .thumb.is-active .thumb-frame { outline: 2px solid var(--accent); }
 .thumb-num { font-size: calc(11 / 13 * 1rem); color: var(--muted); height: var(--thumb-label, 20px); line-height: var(--thumb-label, 20px); }

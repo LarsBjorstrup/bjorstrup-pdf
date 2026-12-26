@@ -350,3 +350,120 @@ test("træk frem og tilbage: miniaturer, der kom frem undervejs, bliver skarpe i
   await page.waitForTimeout(800);
   expect(await sharpness()).toBeGreaterThanOrEqual(0.8);
 });
+
+// ---- Regressionstests for Esters fund D1–D3 (gentest af v1.24) ----
+
+test("D1: meget høj side (1:50) vises helt i miniaturen, og lærredet holder sig under 4 mio. pixel", async () => {
+  l = await launch(tmpDir());
+  const page = l.page;
+  await openDoc(page, "v124/ekstrem.pdf");
+  for (const target of [184, 520]) {
+    await dragSidebarTo(page, target);
+    await page.waitForTimeout(600);
+    const info = await page.evaluate(() => {
+      const t = document.querySelector<HTMLElement>('.thumb[aria-label="Page 1"]')!;
+      const f = t.querySelector<HTMLElement>(".thumb-frame")!;
+      const c = f.querySelector("canvas")!;
+      const fr = f.getBoundingClientRect();
+      // Hvor ligger sidens indhold i lærredet? Tegn lærredet i rammens størrelse med object-fit og find røde kantpixel.
+      const cs = getComputedStyle(c);
+      return {
+        sb: Math.round(document.querySelector(".sidebar")!.getBoundingClientRect().width),
+        fw: fr.width, fh: fr.height, cw: c.width, ch: c.height,
+        objectFit: cs.objectFit, cssH: c.getBoundingClientRect().height, cssW: c.getBoundingClientRect().width,
+        canvasAspect: c.height / c.width,
+      };
+    });
+    expect(info.canvasAspect, "lærredet har sidens rigtige format 1:50").toBeGreaterThan(45);
+    expect(info.cw * info.ch, "lærredets pixelareal ved bredde " + target).toBeLessThanOrEqual(4_000_000);
+    expect(info.objectFit).toBe("contain");
+    // Hele siden vises: lærredets indhold skaleres ind i rammen, så både top og bund er inden for rammen.
+    const scale = Math.min(info.fw / info.cw, info.fh / info.ch);
+    const shownH = info.ch * scale;
+    const shownW = info.cw * scale;
+    expect(shownH).toBeLessThanOrEqual(info.fh + 1);
+    expect(shownW).toBeLessThanOrEqual(info.fw + 1);
+    // Rammens element (lærredet) er ikke højere end rammen, så intet klippes af overflow: hidden.
+    expect(info.cssH).toBeLessThanOrEqual(info.fh + 1);
+    // Top- og bundkant af siden findes i lærredet.
+    const edges = await page.evaluate(() => {
+      const c = document.querySelector<HTMLCanvasElement>('.thumb[aria-label="Page 1"] canvas')!;
+      const ctx = c.getContext("2d")!;
+      const red = (y0: number, y1: number): boolean => {
+        const d = ctx.getImageData(0, y0, c.width, y1 - y0).data;
+        for (let i = 0; i < d.length; i += 4) if (d[i] > 120 && d[i + 1] < 90 && d[i + 2] < 90) return true;
+        return false;
+      };
+      const band = Math.max(2, Math.round(c.height * 0.01));
+      return { top: red(0, band), bottom: red(c.height - band, c.height) };
+    });
+    expect(edges.top, "øverste kant ved bredde " + target).toBe(true);
+    expect(edges.bottom, "nederste kant ved bredde " + target).toBe(true);
+  }
+  // Normale sider fylder stadig rammen helt (ingen synlig ændring).
+  const normal = await page.evaluate(() => {
+    const f = document.querySelector<HTMLElement>('.thumb[aria-label="Page 3"] .thumb-frame')!;
+    const c = f.querySelector("canvas")!;
+    const fr = f.getBoundingClientRect();
+    const fit = Math.min(fr.width / c.width, fr.height / c.height);
+    return { fw: fr.width, fh: fr.height, dw: c.width * fit, dh: c.height * fit };
+  });
+  expect(Math.abs(normal.dw - normal.fw)).toBeLessThanOrEqual(1.5);
+  expect(Math.abs(normal.dh - normal.fh)).toBeLessThanOrEqual(1.5);
+});
+
+test("D2: panelet bliver i bunden, når bredden ændres frem og tilbage", async () => {
+  l = await launch(tmpDir());
+  const page = l.page;
+  await openDoc(page, "large-600.pdf");
+  await dragSidebarTo(page, 300);
+  const pos = () => page.evaluate(() => {
+    const el = document.querySelector(".sidebar-scroll")!;
+    return { top: el.scrollTop, max: el.scrollHeight - el.clientHeight };
+  });
+  await page.evaluate(() => { const el = document.querySelector(".sidebar-scroll")!; el.scrollTop = el.scrollHeight; });
+  await page.waitForTimeout(800);
+  let p = await pos();
+  expect(p.max - p.top).toBeLessThanOrEqual(2);
+  for (const target of [120, 300, 520, 300]) {
+    await dragSidebarTo(page, target);
+    await page.waitForTimeout(600);
+    p = await pos();
+    expect(p.max - p.top, "afstand til bunden ved bredde " + target).toBeLessThanOrEqual(2);
+  }
+});
+
+test("D3: aktiv miniature, der er højere end panelet og kun delvist synlig, rulles frem", async () => {
+  l = await launch(tmpDir());
+  const page = l.page;
+  await openDoc(page, "large-600.pdf");
+  await dragSidebarTo(page, 520);
+  await l.app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].setBounds({ width: 1200, height: 420 }); });
+  await page.waitForTimeout(800);
+  const geo = () => page.evaluate(() => {
+    const el = document.querySelector(".sidebar-scroll")!;
+    const t = document.querySelector<HTMLElement>('.thumb[aria-label="Page 2"]');
+    const sr = el.getBoundingClientRect();
+    const r = t?.getBoundingClientRect();
+    const n = t?.querySelector(".thumb-num")?.getBoundingClientRect();
+    return {
+      scrollTop: el.scrollTop, clientH: el.clientHeight,
+      rowTop: r ? r.top - sr.top : NaN, rowBottom: r ? r.bottom - sr.top : NaN, rowH: r ? r.height : NaN,
+      numVisible: !!n && n.top >= sr.top - 1 && n.bottom <= sr.bottom + 1,
+    };
+  });
+  let g = await geo();
+  expect(g.rowH).toBeGreaterThan(g.clientH);
+  // Rul, så kun toppen af side 2 lige er synlig nederst i panelet.
+  await page.evaluate((d) => { document.querySelector(".sidebar-scroll")!.scrollTop = d; }, g.scrollTop + g.rowTop - (g.clientH - 40));
+  await page.waitForTimeout(500);
+  g = await geo();
+  expect(g.rowTop).toBeGreaterThan(0);
+  expect(g.rowTop).toBeLessThan(g.clientH);
+  expect(g.rowBottom).toBeGreaterThan(g.clientH);
+  await page.evaluate(() => window.__folioTest!.goToPage(2));
+  await expect.poll(async () => (await st(page)).page).toBe(2);
+  await expect.poll(async () => Math.abs((await geo()).rowTop), { timeout: 5000 }).toBeLessThanOrEqual(2);
+  g = await geo();
+  expect(g.numVisible).toBe(false); // rækken er højere end panelet; toppen står øverst
+});

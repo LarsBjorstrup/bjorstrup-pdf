@@ -56,3 +56,20 @@ describe("capRenderWidth (v1.24)", () => {
     expect(w * 2 * w * 20 * 2).toBeLessThanOrEqual(MAX_RENDER_PIXELS * 1.001);
   });
 });
+
+describe("D1: loft over lærredets pixelareal ved ekstreme sideformater", () => {
+  it("bruger sidens eget forhold 1:50, så lærredet holder sig under 4 mio. pixel", () => {
+    const dpr = 1;
+    const w = capRenderWidth(477, 50, dpr);
+    const h = w * 50;
+    expect(w * dpr * h * dpr).toBeLessThanOrEqual(MAX_RENDER_PIXELS * 1.001);
+    // Med det klemte forhold 1:20 blev lærredet ca. 447 × 22350 px (ca. 10 mio. pixel).
+    const clamped = capRenderWidth(477, 20, dpr);
+    expect(clamped * clamped * 50).toBeGreaterThan(MAX_RENDER_PIXELS);
+  });
+  it("begrænser også meget brede sider (50:1)", () => {
+    const w = capRenderWidth(477, 1 / 50, 2);
+    expect(w).toBeGreaterThan(0);
+    expect(w * 2 * w * (1 / 50) * 2).toBeLessThanOrEqual(MAX_RENDER_PIXELS * 1.001);
+  });
+});
