@@ -949,7 +949,7 @@ export default function App({
         })();
         return;
       }
-      // Overstreg (highlight) eller Tegn (draw) inde i Rediger-tilstand
+      // Overstreg (highlight), Tegn (draw) eller Vælg og flyt (move) inde i Rediger-tilstand
       setSignatureOpen(false);
       void (async () => {
         await ec.pauseForAnnotations();
@@ -1200,10 +1200,45 @@ export default function App({
     });
   }, [controller, platform, openPath, goToLibrary, changeTheme, changeNight, changeUiFont, changeUiFontSize, selectTool, save, adoptSavedAs, lastToast]);
 
+  // v1.25: efter en godkendt underskrift bliver den markeret i «Vælg og flyt», så den kan flyttes straks,
+  // og Ctrl+Z kan fortryde den (annoteringernes fortryd-historik bevares, fordi «Vælg» ikke genoptages).
   const signatureHost = useMemo<SignatureHost | null>(
-    () => (controller ? { viewer: controller, isTest: platform.isTest, notify } : null),
+    () => (controller ? {
+      viewer: controller,
+      isTest: platform.isTest,
+      notify,
+      signaturesOn: (pageIndex: number) => controller.signatureCount(pageIndex),
+      onPlaced: (pageIndex: number, before: number) => {
+        const c = controller;
+        void c.setTool("move").then(async () => {
+          // Editoren oprettes asynkront; prøv igen, til den kan markeres (højst ca. 1,5 s).
+          for (let n = 0; n < 30; n++) {
+            if (c.selectLastSignature(pageIndex, before)) return;
+            await new Promise((r) => window.setTimeout(r, 50));
+          }
+        }).catch(() => undefined);
+      },
+    } : null),
     [controller, platform, notify],
   );
+
+  // v1.25: i «Vælg» skifter et tryk på en underskrift eller markering til «Vælg og flyt» og markerer den.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !pdfiumActive || signatureOpen) return undefined;
+    const onDown = (e: PointerEvent): void => {
+      if (e.button !== 0) return;
+      const c = ctrlRef.current;
+      if (!c?.pdfDocument) return;
+      const t = e.target;
+      if (!(t instanceof Element) || !t.closest(".page")) return;
+      void c.activateAnnotationAt(e.clientX, e.clientY).then((hit) => {
+        if (hit) void editRef.current?.pauseForAnnotations();
+      }).catch(() => undefined);
+    };
+    el.addEventListener("pointerdown", onDown, true);
+    return () => el.removeEventListener("pointerdown", onDown, true);
+  }, [controller, pdfiumActive, signatureOpen]);
 
   const activeTool: ToolName = signatureOpen ? "signature" : editor.tool;
   const toolbarProps = (toolParams: ToolParams) => ({
@@ -1332,8 +1367,10 @@ export default function App({
       )}
       {docOpen && signatureHost && (
         <Suspense fallback={null}>
-          <SignatureFlow host={signatureHost} open={signatureOpen} onClose={() => {
+          <SignatureFlow host={signatureHost} open={signatureOpen} onClose={(placed) => {
             setSignatureOpen(false);
+            // v1.25: efter en lagt underskrift bliver «Vælg og flyt» stående med underskriften markeret.
+            if (placed) return;
             if (editRef.current?.state().active && editRef.current.state().paused && ctrlRef.current?.editorState.tool === "select") {
               void editRef.current.resumeFromAnnotations();
             }

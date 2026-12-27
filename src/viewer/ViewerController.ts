@@ -5,7 +5,7 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.bj.min.mjs?url";
 import type { ToolName } from "../shared/api";
 import { stampDeserializeRect } from "./stampRect";
 import { attachSpacePan } from "./spacePan";
-import { viewportBoxToPdfRect, type ViewportLike } from "../lib/signatureGeometry";
+import { pdfRectToViewportBox, viewportBoxToPdfRect, type ViewportLike } from "../lib/signatureGeometry";
 import { attachPenLayer, PEN_MODE_CLASS, type PenPage } from "../pen/PenLayer";
 import { watchPenStrokes } from "../pen/penStrokeMark";
 import { isPenInk, type PageStroke, type PenInk } from "../pen/penInk";
@@ -165,7 +165,9 @@ class Emitter<M extends object> {
 }
 
 // v1.23: «draw» er Bjorstrup-PDF's egen pen; pdf.js står i STAMP-tilstand, så stregerne (stempler) kan markeres og flyttes.
-const TOOL_MODES: Record<EditorTool, number> = { select: ET.NONE, highlight: ET.HIGHLIGHT, draw: ET.STAMP, text: ET.FREETEXT };
+// v1.25: «move» bruger pdf.js' overstregningstilstand, så editorlaget er aktivt og stempler/markeringer kan
+// markeres og flyttes; selve overstregningen spærres af klassen bj-move-on (tekstlaget får ingen pointere).
+const TOOL_MODES: Record<EditorTool, number> = { select: ET.NONE, move: ET.HIGHLIGHT, highlight: ET.HIGHLIGHT, draw: ET.STAMP, text: ET.FREETEXT };
 type NativeParam = Exclude<keyof ToolParams, "pen">;
 const PARAMS: Record<NativeParam, { type: number; mode: number }> = {
   highlightColor: { type: PT.HIGHLIGHT_COLOR, mode: ET.HIGHLIGHT },
@@ -175,11 +177,23 @@ const PARAMS: Record<NativeParam, { type: number; mode: number }> = {
 const PHASES: Record<number, FindPhase> = { [FindState.FOUND]: "found", [FindState.NOT_FOUND]: "notfound", [FindState.WRAPPED]: "wrapped", [FindState.PENDING]: "pending" };
 const PRESETS = new Set(["page-width", "page-fit", "auto", "page-actual"]);
 
-function toolFromMode(mode: number, pen: boolean): EditorTool {
+function toolFromMode(mode: number, pen: boolean, move = false): EditorTool {
   // STAMP bruges også kortvarigt, når et stempel indsættes; kun med pennen fremme er det «Tegn».
   if (mode === ET.STAMP) return pen ? "draw" : "select";
-  return (Object.keys(TOOL_MODES) as EditorTool[]).find((t) => TOOL_MODES[t] === mode) ?? "select";
+  if (mode === ET.HIGHLIGHT && move) return "move";
+  return (Object.keys(TOOL_MODES) as EditorTool[]).find((t) => t !== "move" && TOOL_MODES[t] === mode) ?? "select";
 }
+export const MOVE_MODE_CLASS = "bj-move-on";
+
+/**
+ * v1.25: rammer punktet editoren? Hele editorens ramme tæller, så en underskrift også kan vælges
+ * ved at klikke mellem stregerne i den.
+ */
+function editorHit(div: HTMLElement, clientX: number, clientY: number): boolean {
+  const r = div.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+}
+
 /** v1.23: er der blæk (alfa) i stemplets lærred tæt på punktet? Virker uanset drejning. */
 function inkAt(div: HTMLElement, clientX: number, clientY: number): boolean {
   const r = div.getBoundingClientRect();
@@ -418,7 +432,8 @@ export class ViewerController {
       this.mode = e.mode;
       this.applyParamsFor(e.mode);
       if (e.mode !== ET.STAMP) this.setPenMode(false);
-      this.setState({ tool: toolFromMode(e.mode, this.penMode) });
+      if (e.mode !== ET.HIGHLIGHT) this.setMoveMode(false);
+      this.setState({ tool: toolFromMode(e.mode, this.penMode, this.moveMode) });
     });
     this.listen<{ matchesCount: { current: number; total: number } }>("updatefindmatchescount", (e) =>
       this.setFind({ current: e.matchesCount.current, total: e.matchesCount.total }),
@@ -1119,11 +1134,123 @@ export class ViewerController {
     }
     await changed;
   }
-  setTool(tool: EditorTool): Promise<void> {
-    if (this.annotationEditingOff && tool !== "select") return Promise.resolve();
+  async setTool(tool: EditorTool): Promise<void> {
+    if (this.annotationEditingOff && tool !== "select") return;
     this.setPenMode(tool === "draw" && Boolean(this.doc));
-    return this.setEditorMode(TOOL_MODES[tool]);
+    const wantMove = tool === "move" && Boolean(this.doc);
+    // v1.25 (Opus runde 2, P3-2): en eksisterende tekstmarkering må ikke blive til en overstregning.
+    if (wantMove) document.getSelection()?.removeAllRanges();
+    if (wantMove && this.mode === ET.HIGHLIGHT) {
+      // Allerede i overstregningstilstand: kun flaget skifter.
+      this.setMoveMode(true);
+      this.setState({ tool: "move" });
+      return;
+    }
+    if (!wantMove && tool === "highlight" && this.moveMode && this.mode === ET.HIGHLIGHT) {
+      // v1.25 (Opus P2-3): fra «Vælg og flyt» til Overstreg skifter pdf.js ikke tilstand; kun flaget skifter.
+      this.setMoveMode(false);
+      this.setState({ tool: "highlight" });
+      return;
+    }
+    this.setMoveMode(wantMove);
+    await this.setEditorMode(TOOL_MODES[tool]);
+    if (wantMove && this.mode === ET.HIGHLIGHT) this.setState({ tool: "move" });
   }
+
+  // ---- v1.25: vælg og flyt ----
+  private moveMode = false;
+  private setMoveMode(on: boolean): void {
+    if (this.moveMode === on) return;
+    this.moveMode = on;
+    this.containerEl.classList.toggle(MOVE_MODE_CLASS, on);
+  }
+
+  /** Markerer editoren (stempel, pennestreg, overstregning, tekst) under punktet; false hvis ingen. */
+  selectEditorAt(clientX: number, clientY: number): boolean {
+    const ui = this.ui;
+    if (!ui || this.annotationEditingOff) return false;
+    for (let i = 0; i < this.pagesCount; i++) {
+      const hit = [...(ui.getEditors?.(i) ?? [])].reverse().find((e) => e.div?.isConnected && editorHit(e.div, clientX, clientY));
+      if (!hit) continue;
+      ui.setSelected?.(hit);
+      this.picked = hit;
+      this.pickCount++;
+      hit.div?.focus({ preventScroll: true });
+      return true;
+    }
+    return false;
+  }
+
+  /** Markerer den sidst indsatte underskrift (stempel, der ikke er en pennestreg) på siden. */
+  /** Antal underskrifter (stempler, der ikke er pennestreger) på siden. */
+  signatureCount(pageIndex: number): number {
+    return [...(this.ui?.getEditors?.(pageIndex) ?? [])].filter((e) => e.div?.isConnected && e.div.classList.contains("stampEditor") && !e.div.classList.contains("bj-pen-stroke")).length;
+  }
+
+  /** Markerer den sidst indsatte underskrift; before er antallet før indsættelsen, så en ældre ikke markeres. */
+  selectLastSignature(pageIndex: number, before = 0): boolean {
+    const ui = this.ui;
+    if (!ui) return false;
+    const list = [...(ui.getEditors?.(pageIndex) ?? [])].filter((e) => e.div?.isConnected && e.div.classList.contains("stampEditor") && !e.div.classList.contains("bj-pen-stroke"));
+    if (list.length <= before) return false;
+    const hit = list[list.length - 1];
+    if (!hit) return false;
+    ui.setSelected?.(hit);
+    this.picked = hit;
+    this.pickCount++;
+    hit.div?.focus({ preventScroll: true });
+    return true;
+  }
+
+  /**
+   * v1.25: i «Vælg» (PDFium-indholdsredigering) er notelaget slået fra. Et tryk på en underskrift eller
+   * markering skifter til «Vælg og flyt» og markerer den, så den kan flyttes med det samme.
+   */
+  async activateAnnotationAt(clientX: number, clientY: number): Promise<boolean> {
+    if (!this.doc) return false;
+    const target = await this.annotationPageAt(clientX, clientY);
+    if (target < 0) return false;
+    await this.setAnnotationEditing(true);
+    await this.setTool("move");
+    await this.waitUntil(() => [...(this.ui?.getEditors?.(target) ?? [])].some((e) => e.div?.isConnected), 3000).catch(() => undefined);
+    // Editorerne genopbygges asynkront efter tilstandsskiftet.
+    for (let n = 0; n < 20; n++) {
+      if (this.selectEditorAt(clientX, clientY)) return true;
+      await new Promise((r) => window.setTimeout(r, 50));
+    }
+    // Intet kunne markeres (fx en note, pdf.js ikke gør til editor): tilbage til «Vælg».
+    await this.setTool("select").catch(() => undefined);
+    await this.setAnnotationEditing(false).catch(() => undefined);
+    return false;
+  }
+
+  /** Siden, hvor punktet rammer en note (stempel, pennestreg, overstregning, fritekst), ellers -1. */
+  private async annotationPageAt(clientX: number, clientY: number): Promise<number> {
+    for (let i = 0; i < this.pagesCount; i++) {
+      const view = this.getPageView(i);
+      const page = view?.div.getBoundingClientRect();
+      if (!view || !page || clientX < page.left || clientX > page.right || clientY < page.top || clientY > page.bottom) continue;
+      const live = [...(this.ui?.getEditors?.(i) ?? [])].filter((e) => e.div?.isConnected);
+      if (live.length) return live.some((e) => editorHit(e.div!, clientX, clientY)) ? i : -1;
+      const vp = view.viewport as unknown as ViewportLike | undefined;
+      if (!vp) return -1;
+      let rects: Array<[number, number, number, number]> = [];
+      try {
+        rects = await this.getAnnotationRects(i);
+      } catch {
+        return -1;
+      }
+      const x = clientX - page.left - view.div.clientLeft;
+      const y = clientY - page.top - view.div.clientTop;
+      for (const r of rects) {
+        const b = pdfRectToViewportBox(vp, r);
+        if (x >= b.x - 2 && x <= b.x + b.width + 2 && y >= b.y - 2 && y <= b.y + b.height + 2) return i;
+      }
+      return -1;
+    }
+    return -1;
+  }
+
 
   // ---- pen (v1.23) ----
   private setPenMode(on: boolean): void {

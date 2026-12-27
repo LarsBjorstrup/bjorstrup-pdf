@@ -406,15 +406,28 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       // D7: tryk på en miniature vælger siden; browserens fremrulning af den er ikke brugerens rulning.
       if (e.target instanceof Element && e.target.closest(".thumb")) selectPending.current = true;
     };
-    const onPointerUp = (): void => {
+    const onPointerUp = (e: PointerEvent): void => {
       if (userGesture.current) armGestureExpiry();
+      // D9: afbrydes trykket (touch-rulning/panorering overtager), var det ikke et valg.
+      if (e.type === "pointercancel") {
+        selectPending.current = false;
+        return;
+      }
       // Et klik, der ikke skifter side, må ikke efterlade markeringen.
       if (selectPending.current) window.setTimeout(() => { selectPending.current = false; }, 300);
     };
+    // D9: rulning mens fingeren er nede på en miniature er brugerens rulning, ikke et valg.
+    const onTouchMove = (): void => { selectPending.current = false; };
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) {
+      const spaceOnThumb = e.key === " " && e.target instanceof Element && e.target.closest(".thumb") !== null;
+      if (!spaceOnThumb && ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) {
         userGesture.current = true;
         armGestureExpiry();
+      }
+      // D8: valg med tastaturet (Enter/mellemrum) giver intet pointerdown; det skal behandles som et museklik.
+      if ((e.key === "Enter" || e.key === " ") && e.target instanceof Element && e.target.closest(".thumb")) {
+        selectPending.current = true;
+        window.setTimeout(() => { selectPending.current = false; }, 300);
       }
     };
     // Bredden opdateres synkront (før næste maling), så miniaturerne følger panelet uden at halte et billede.
@@ -430,6 +443,7 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
     window.addEventListener("pointerup", onPointerUp, { passive: true });
     window.addEventListener("pointercancel", onPointerUp, { passive: true });
     el.addEventListener("keydown", onKeyDown);
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
     observer.observe(el);
     updateRange();
     return () => {
@@ -441,6 +455,7 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       window.removeEventListener("pointercancel", onPointerUp);
       window.clearTimeout(gestureTimer.current);
       el.removeEventListener("keydown", onKeyDown);
+      el.removeEventListener("touchmove", onTouchMove);
       observer.disconnect();
       cancelAnimationFrame(raf);
     };

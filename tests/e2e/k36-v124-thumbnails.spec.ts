@@ -698,3 +698,81 @@ test("D7: klik på en miniature nær bunden i smalt panel holder den valgte side
   await dragSidebarTo(page, 500);
   await expect.poll(activeVisible, { timeout: 5000 }).toBe(true);
 });
+
+// ---- v1.25: Esters D8 og D9 (testrapport Bjorstrup-PDF v1.24 v1.03) ----
+const visible598 = (page: Page) => page.evaluate(() => {
+  const t = document.querySelector<HTMLElement>('.thumb[aria-label="Page 598"]');
+  if (!t) return false;
+  const sc = document.querySelector(".sidebar-scroll")!.getBoundingClientRect();
+  const r = t.getBoundingClientRect();
+  return r.top >= sc.top - 1 && r.bottom <= sc.bottom + 1;
+});
+
+async function bottomByWheel(page: Page): Promise<void> {
+  const bb = (await page.locator(".sidebar-scroll").boundingBox())!;
+  await page.mouse.move(bb.x + 40, bb.y + 200);
+  for (let i = 0; i < 4; i++) {
+    await page.mouse.wheel(0, 20000);
+    await page.waitForTimeout(150);
+  }
+  await page.waitForTimeout(800);
+}
+
+test("D8: valg af miniature med Enter holder den valgte side synlig, når panelet bliver bredt", async () => {
+  l = await launch(tmpDir());
+  const page = l.page;
+  await openDoc(page, "large-600.pdf");
+  await dragSidebarTo(page, 120);
+  await page.evaluate(() => window.__folioTest!.goToPage(590));
+  await expect.poll(async () => (await st(page)).page).toBe(590);
+  await page.waitForTimeout(800);
+  await bottomByWheel(page);
+  expect((await bottomState(page)).fromBottom, "udgangspunkt i bund").toBeLessThanOrEqual(2);
+  const target = page.locator('.thumb[aria-label="Page 598"]');
+  await expect(target).toBeVisible();
+  await target.focus();
+  await expect(target).toBeFocused();
+  // Fokus må ikke selv have rullet panelet.
+  expect((await bottomState(page)).fromBottom, "stadig i bund efter fokus").toBeLessThanOrEqual(2);
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await st(page)).page).toBe(598);
+  await page.waitForTimeout(800);
+  expect(await visible598(page)).toBe(true);
+  await dragSidebarTo(page, 500);
+  await expect.poll(visible598.bind(null, page), { timeout: 5000 }).toBe(true);
+});
+
+test("D9: touch-rulning i bund i smalt panel fastholdes, når panelet udvides", async () => {
+  l = await launch(tmpDir());
+  const page = l.page;
+  await openDoc(page, "large-600.pdf");
+  await dragSidebarTo(page, 120);
+  await page.evaluate(() => window.__folioTest!.goToPage(598));
+  await expect.poll(async () => (await st(page)).page).toBe(598);
+  await page.waitForTimeout(800);
+  // Start lidt over bunden, så fingeren kan rulle nedad til bunden.
+  await wheelSidebarUp(page, 400);
+  expect((await bottomState(page)).fromBottom).toBeGreaterThan(100);
+  const thumb = await page.evaluate(() => {
+    const sc = document.querySelector(".sidebar-scroll")!.getBoundingClientRect();
+    const t = [...document.querySelectorAll<HTMLElement>(".thumb")].map((e) => e.getBoundingClientRect())
+      .find((r) => r.top > sc.top + 150 && r.bottom < sc.bottom - 20)!;
+    return { x: t.left + t.width / 2, y: t.top + t.height / 2 };
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: thumb.x, y: thumb.y }] });
+  for (let i = 1; i <= 12; i++) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: thumb.x, y: thumb.y - i * 60 }] });
+    await page.waitForTimeout(16);
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.waitForTimeout(1200);
+  const s = await bottomState(page);
+  console.log("D9 efter touch", JSON.stringify(s), "startside", (await st(page)).page);
+  expect(s.fromBottom, "touch rullede i bund").toBeLessThanOrEqual(2);
+  await dragSidebarTo(page, 500);
+  await page.waitForTimeout(800);
+  const after = await bottomState(page);
+  console.log("D9 ved 500", JSON.stringify(after));
+  expect(after.fromBottom, "panelet bliver i bunden efter touch-rulning").toBeLessThanOrEqual(2);
+});

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { Modal } from "../components/Modal";
 import { forgetSignature, getSavedSignature } from "../lib/db";
@@ -234,9 +234,69 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
     });
 
   const changeStrokes = (next: readonly Stroke[]): void => {
+    strokesRef.current = next;
+    setStrokes(next);
+    // v1.25: en ny streg (eller «Clear») gør de fortrudte streger forældede.
+    redoStrokes.current = [];
+    setRedoCount(0);
+    if (!next.length) dropPreview("draw");
+  };
+
+  // v1.25: fortryd/gentag én streg ad gangen i skrivefeltet (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z og knapperne).
+  const redoStrokes = useRef<readonly Stroke[]>([]);
+  const padRef = useRef<HTMLDivElement>(null);
+  const [redoCount, setRedoCount] = useState(0);
+  const strokesRef = useRef(strokes);
+  const undoStroke = (): void => {
+    const cur = strokesRef.current;
+    if (!cur.length) return;
+    const last = cur[cur.length - 1]!;
+    redoStrokes.current = [...redoStrokes.current, last];
+    setRedoCount(redoStrokes.current.length);
+    const next = cur.slice(0, -1);
+    strokesRef.current = next;
     setStrokes(next);
     if (!next.length) dropPreview("draw");
   };
+  const redoStroke = (): void => {
+    const redo = redoStrokes.current;
+    if (!redo.length) return;
+    const last = redo[redo.length - 1]!;
+    redoStrokes.current = redo.slice(0, -1);
+    setRedoCount(redoStrokes.current.length);
+    const next = [...strokesRef.current, last];
+    strokesRef.current = next;
+    setStrokes(next);
+  };
+  const undoRef = useRef(undoStroke);
+  const redoRef = useRef(redoStroke);
+  useLayoutEffect(() => {
+    undoRef.current = undoStroke;
+    redoRef.current = redoStroke;
+    strokesRef.current = strokes;
+  });
+  useEffect(() => {
+    // Capture-fase på window: tasten stoppes, før pdf.js eller dokumentets genveje kan se den,
+    // så Ctrl+Z i underskriftsdialogen aldrig fortryder noget i PDF-dokumentet bagved.
+    const onKey = (e: KeyboardEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      const t = e.target;
+      if (t instanceof HTMLElement && (t.isContentEditable || t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && t.type !== "range" && t.type !== "checkbox" && t.type !== "color"))) {
+        // Tekstfelter beholder deres egen fortryd; dokumentet bag dialogen må stadig ikke få tasten.
+        e.stopImmediatePropagation();
+        return;
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!padRef.current) return;
+      if (key === "y" || e.shiftKey) redoRef.current();
+      else undoRef.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   const savedResult: ProcessedSignature | null = saved
     ? { dataUrl: saved.dataUrl, width: saved.width, height: saved.height, ...(isPenInk(saved.ink) ? { ink: saved.ink } : {}) }
@@ -336,10 +396,10 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
       </div>
       <div className="sig-tabpanel" role="tabpanel" id={`${baseId}-panel`} aria-labelledby={`${baseId}-tab-${tab}`}>
         {tab === "draw" && (
-          <>
+          <div ref={padRef} className="sig-draw-tab">
             <PenOptions kind="sign" value={pen} onChange={changePen} />
-            <DrawPad pen={pen} strokes={strokes} onChange={changeStrokes} />
-          </>
+            <DrawPad pen={pen} strokes={strokes} onChange={changeStrokes} onUndo={undoStroke} onRedo={redoStroke} canRedo={redoCount > 0} />
+          </div>
         )}
         {tab === "import" && (
           <>

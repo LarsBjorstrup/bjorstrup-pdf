@@ -48,3 +48,12 @@
    Underskrifter og indsatte billeder beholder deres «Alt text»-knap. */
 .annotationEditorLayer .stampEditor.bj-pen-stroke .editToolbar .altText,
 .annotationEditorLayer .stampEditor.bj-pen-stroke .editToolbar .altText + .divider { display: none; }
+
+/* v1.25: «Vælg og flyt». Tekstlaget slipper pointerne, så et træk ikke starter en overstregning;
+   editorerne (underskrifter, pennestreger, overstregninger, tekst) kan markeres og flyttes. */
+.bj-move-on .textLayer { pointer-events: none !important; }
+.bj-move-on .annotationEditorLayer { cursor: default; }
+.bj-move-on .annotationEditorLayer > .stampEditor,
+.bj-move-on .annotationEditorLayer > .highlightEditor,
+.bj-move-on .annotationEditorLayer > .freeTextEditor,
+.bj-move-on .annotationEditorLayer > .inkEditor { cursor: move; }

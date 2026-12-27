@@ -1,7 +1,10 @@
 // v1.23: pennens indstillinger (huskes lokalt, hver for sig for tegning og underskrift).
 // Bevidst localStorage og ikke IndexedDB-prefs: loadPen er synkron, så Tegn og underskriftsdialogen
 // starter med den rigtige pen i første frame og ikke skifter fra standardpennen bagefter.
+// v1.25: hver ændring gemmes også i IndexedDB-prefs (samme lager som sidepanelets bredde), og ved start
+// lægges prefs tilbage i localStorage (hydratePens), så pennen huskes, selv hvis localStorage er ryddet.
 import type { PenStyle } from "./strokeGeometry";
+import { getPref, setPref } from "../lib/db";
 
 export interface PenSettings {
   color: string;
@@ -64,8 +67,10 @@ function flushPen(): void {
   if (saveTimer !== undefined) clearTimeout(saveTimer);
   saveTimer = undefined;
   for (const [kind, pen] of pending) {
+    const at = Date.now();
+    void setPref(KEY[kind], { pen, at }).catch(() => undefined);
     try {
-      globalThis.localStorage?.setItem(KEY[kind], JSON.stringify(pen));
+      globalThis.localStorage?.setItem(KEY[kind], JSON.stringify({ pen, at }));
     } catch {
       // Kun en bekvemmelighed; indstillingen gælder stadig i denne session.
     }
@@ -80,13 +85,48 @@ export function loadPen(kind: PenKind): PenSettings {
   const queued = pending.get(kind);
   if (queued) return { ...queued };
   try {
-    return normalizePen(JSON.parse(globalThis.localStorage?.getItem(KEY[kind]) ?? "null"), kind);
+    return normalizePen(unwrap(JSON.parse(globalThis.localStorage?.getItem(KEY[kind]) ?? "null")).pen, kind);
   } catch {
     return { ...PEN_DEFAULTS[kind] };
   }
 }
 
+/** v1.25: gemt format er enten selve pennen (v1.23/v1.24) eller { pen, at }. */
+function unwrap(value: unknown): { pen: unknown; at: number } {
+  if (typeof value === "object" && value !== null && "pen" in value) {
+    const o = value as { pen: unknown; at?: unknown };
+    return { pen: o.pen, at: typeof o.at === "number" ? o.at : 0 };
+  }
+  return { pen: value, at: 0 };
+}
+
 export function savePen(kind: PenKind, pen: PenSettings): void {
   pending.set(kind, normalizePen(pen, kind));
   if (saveTimer === undefined) saveTimer = setTimeout(flushPen, SAVE_DELAY_MS);
+}
+
+/** v1.25: kaldes før første render. Den nyeste gemte pen (localStorage eller prefs) vinder; mangler localStorage, bruges prefs. */
+export async function hydratePens(): Promise<void> {
+  await Promise.all((["draw", "sign"] as const).map(async (kind) => {
+    try {
+      const storedRaw = await getPref<unknown>(KEY[kind], undefined);
+      const localRaw = globalThis.localStorage?.getItem(KEY[kind]) ?? null;
+      const stored = storedRaw === undefined || storedRaw === null ? null : unwrap(storedRaw);
+      let local: { pen: unknown; at: number } | null = null;
+      try {
+        local = localRaw === null ? null : unwrap(JSON.parse(localRaw));
+      } catch {
+        local = null;
+      }
+      if (!stored && !local) return;
+      let pick = stored ?? local!;
+      if (stored && local) pick = local.at >= stored.at ? local : stored;
+      const pen = normalizePen(pick.pen, kind);
+      const wrapped = JSON.stringify({ pen, at: pick.at });
+      globalThis.localStorage?.setItem(KEY[kind], wrapped);
+      if (!stored || stored.pen !== pick.pen || stored.at !== pick.at) await setPref(KEY[kind], { pen, at: pick.at });
+    } catch {
+      // Kun en bekvemmelighed.
+    }
+  }));
 }

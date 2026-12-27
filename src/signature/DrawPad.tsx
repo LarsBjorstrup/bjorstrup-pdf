@@ -51,6 +51,10 @@ interface DrawPadProps {
   pen: PenSettings;
   strokes: readonly Stroke[];
   onChange(next: readonly Stroke[]): void;
+  /** v1.25: fortryd/gentag én streg (styres af dialogen, som også håndterer Ctrl+Z). */
+  onUndo?(): void;
+  onRedo?(): void;
+  canRedo?: boolean;
 }
 
 interface Active {
@@ -61,7 +65,7 @@ interface Active {
   frame: number;
 }
 
-export function DrawPad({ pen, strokes, onChange }: DrawPadProps) {
+export function DrawPad({ pen, strokes, onChange, onUndo, onRedo, canRedo = false }: DrawPadProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const active = useRef<Active | null>(null);
   const [inking, setInking] = useState(false);
@@ -183,9 +187,15 @@ export function DrawPad({ pen, strokes, onChange }: DrawPadProps) {
         </span>
       </div>
       <div className="sig-row">
-        <button type="button" className="sig-btn" data-testid="sig-undo" disabled={!strokes.length} onClick={() => onChange(strokes.slice(0, -1))}>
+        <button type="button" className="sig-btn" data-testid="sig-undo" title="Undo stroke (Ctrl+Z)" disabled={!strokes.length}
+          onClick={() => (onUndo ? onUndo() : onChange(strokes.slice(0, -1)))}>
           Undo stroke
         </button>
+        {onRedo && (
+          <button type="button" className="sig-btn" data-testid="sig-redo" title="Redo stroke (Ctrl+Y)" disabled={!canRedo} onClick={onRedo}>
+            Redo stroke
+          </button>
+        )}
         <button type="button" className="sig-btn" data-testid="sig-clear" disabled={!strokes.length} onClick={() => onChange([])}>
           Clear
         </button>

@@ -49,7 +49,10 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
   const notify = useCallback((msg: string, kind?: NotifyKind) => hostRef.current.notify(msg, kind), []);
 
   /** Cancel/finish at any phase: stops the camera and discards the signature. */
+  const placedRef = useRef(false);
   const close = useCallback(() => {
+    const placed = placedRef.current;
+    placedRef.current = false;
     genRef.current++;
     stopAllCameraTracks();
     busyRef.current = false;
@@ -57,7 +60,7 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
     signatureRef.current = null;
     setSignature(null);
     setPhase("closed");
-    onCloseRef.current();
+    onCloseRef.current(placed);
   }, [setPhase]);
 
   const startPlacement = useCallback(
@@ -82,6 +85,7 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
       const gen = genRef.current;
       busyRef.current = true;
       setBusy(true);
+      const signaturesBefore = hostRef.current.signaturesOn?.(pageIndex) ?? 0;
       try {
         await hostRef.current.viewer.addStampFromDataUrl({ pageIndex, rect, dataUrl: sig.dataUrl, altText: "Signature", ...(sig.ink ? { ink: sig.ink } : {}) });
         if (hostRef.current.isTest) {
@@ -105,6 +109,10 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
         } catch {
           notify("The signature was added, but it could not be saved for reuse.", "error");
         }
+      }
+      if (gen === genRef.current) {
+        placedRef.current = true;
+        hostRef.current.onPlaced?.(pageIndex, signaturesBefore);
       }
       notify("Signature added", "success");
       if (gen === genRef.current) close();

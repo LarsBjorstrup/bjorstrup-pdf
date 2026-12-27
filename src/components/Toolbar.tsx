@@ -260,6 +260,8 @@ export function ToolPill(p: ToolbarProps) {
   }, []);
 
   const isSelect = !p.editPaused && p.editInsertMode === "select";
+  // v1.25: «Vælg og flyt» – underskrifter og markeringer kan markeres og flyttes.
+  const isMove = p.editPaused && p.tool === "move";
   const isAddText = !p.editPaused && p.editInsertMode === "addText";
   const isHighlight = p.editPaused && p.tool === "highlight";
   const isDraw = p.editPaused && p.tool === "draw";
@@ -295,6 +297,8 @@ export function ToolPill(p: ToolbarProps) {
       </div>
       <span className="pill-divider" aria-hidden="true" />
       <div className="tb-group tools" aria-label="Markeringer og underskrift" role="group">
+        <IconButton icon="move" label="Vælg og flyt (underskrift og markeringer)" active={isMove} disabled={!on}
+          onClick={() => a.tool(isMove ? "select" : "move")} />
         <div className="tool-split">
           <IconButton icon="highlight" label="Overstreg" shortcut="H" active={isHighlight} disabled={!on}
             onClick={() => a.tool(isHighlight ? "select" : "highlight")} />

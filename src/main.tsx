@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { getPlatform } from "./platform";
 import { getPref, setPref } from "./lib/db";
+import { hydratePens } from "./pen/penSettings";
 import { LIBRARY_SPLIT, SIDEBAR_SPLIT, sanitizeStoredOpen, sanitizeStoredWidth } from "./lib/splitter";
 import { applyTheme, resolveTheme } from "./lib/theme";
 import { DEFAULT_UI_FONT_SIZE, applyUiFont, migrateUiFontSize, sanitizeUiFont, sanitizeUiFontSize } from "./lib/uiFont";
@@ -75,7 +76,7 @@ async function readLayoutPrefs(): Promise<Layout> {
 async function boot(): Promise<void> {
   const rootEl = document.getElementById("root");
   if (!rootEl) throw new Error("Missing #root element");
-  const [{ theme, night, uiFont, uiFontSize }, layout] = await Promise.all([readPreferences(), readLayout()]);
+  const [{ theme, night, uiFont, uiFontSize }, layout] = await Promise.all([readPreferences(), readLayout(), hydratePens().catch(() => undefined)]);
   // Skriften sættes før første render, så brugerfladen ikke skifter skrift synligt.
   applyUiFont(uiFont, uiFontSize);
   const resolved = resolveTheme(theme);

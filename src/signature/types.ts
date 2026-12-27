@@ -5,12 +5,17 @@ export interface SignatureHost {
   viewer: ViewerController;
   isTest: boolean;
   notify(msg: string, kind?: "info" | "error" | "success"): void;
+  /** v1.25: en underskrift er lige lagt på siden (godkendt). */
+  onPlaced?(pageIndex: number, signaturesBefore: number): void;
+  /** v1.25: antal underskrifter på siden før en ny lægges på. */
+  signaturesOn?(pageIndex: number): number;
 }
 
 export interface SignatureFlowProps {
   host: SignatureHost;
   open: boolean;
-  onClose(): void;
+  /** v1.25: placed er sand, når lukningen følger en godkendt placering. */
+  onClose(placed?: boolean): void;
 }
 
 /**

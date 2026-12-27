@@ -222,7 +222,8 @@ export interface FolioApi {
   onFullscreenChanged(callback: (fullscreen: boolean) => void): Unsubscribe;
 }
 
-export type ToolName = "select" | "highlight" | "draw" | "text" | "signature";
+/** v1.25: «move» = «Vælg og flyt» (underskrifter og markeringer). */
+export type ToolName = "select" | "move" | "highlight" | "draw" | "text" | "signature";
 
 export interface FolioTestState {
   view: "library" | "loading" | "document" | "error";
