@@ -376,7 +376,12 @@ export default function SignatureDialog({ onUse, onCancel, notify }: SignatureDi
   );
 
   return (
-    <Modal title="Add signature" onCancel={cancel} className="sig-dialog" describedBy={noteId} footer={footer}>
+    <Modal title="Add signature" onCancel={cancel} className="sig-dialog" describedBy={noteId} footer={footer} passUndoKeysFromBody onBodyUndoKey={(e) => {
+        if (!padRef.current) return;
+        const key = e.key.toLowerCase();
+        if (key === "y" || e.shiftKey) redoRef.current();
+        else undoRef.current();
+      }}>
       <div className="sig-tabs" role="tablist" aria-label="Signature source">
         {tabs.map((t) => (
           <button

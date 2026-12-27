@@ -40,6 +40,8 @@ export function createEditHost(viewer: ViewerController, opts: EditHostOptions):
     settleAnnotations: () => viewer.settleAnnotations(),
     hasPendingAnnotations: () => viewer.hasPendingAnnotations(),
     getAnnotationRects: (pageIndex: number): Promise<Bounds[]> => viewer.getAnnotationRects(pageIndex),
+    annotationHitSync: (pageIndex: number, x: number, y: number): boolean | undefined => viewer.annotationHitSync(pageIndex, x, y),
+    prepareAnnotationInk: (pageIndex: number): Promise<void> => viewer.prepareAnnotationInk(pageIndex),
     onPageRendered: (cb: (pageIndex: number) => void) => viewer.onPageRendered(cb),
     markContentDirty: () => {
       const revert = viewer.markContentDirty();

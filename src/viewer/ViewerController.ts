@@ -322,6 +322,34 @@ interface ModifiedHooks { onSetModified: (() => void) | null; onResetModified: (
 /** pdf.js AnnotationType: tekst, fritekst, linje, firkant, cirkel, polygon, polylinje, markering, understreg, bølget, gennemstreg, stempel, indsæt, frihånd, filvedhæftning. */
 const NOTE_ANNOTATION_TYPES = new Set([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17]);
 
+
+/** v1.25 gentest (D12): blækmaske for sidens noter, så en pennestregs ramme kun rammes på selve blækket. */
+interface InkMask {
+  key: string;
+  vp: ViewportLike;
+  width: number;
+  height: number;
+  /** 1 = notens blæk (forskel mellem siden med og uden noter). */
+  ink: Uint8Array;
+  /** Pennestregenes rektangler (PDF-brugerrum). */
+  pens: Array<[number, number, number, number]>;
+  /** Øvrige noters rektangler (PDF-brugerrum). */
+  others: Array<[number, number, number, number]>;
+}
+
+function invertPoint(t: readonly number[], x: number, y: number): [number, number] {
+  const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = t;
+  const det = a * d - b * c || 1;
+  const px = x - e;
+  const py = y - f;
+  return [(d * px - c * py) / det, (-b * px + a * py) / det];
+}
+
+function applyT(t: readonly number[], x: number, y: number): [number, number] {
+  const [a = 1, b = 0, c = 0, d = 1, e = 0, f = 0] = t;
+  return [a * x + c * y + e, b * x + d * y + f];
+}
+
 export class ViewerController {
   readonly events = new Emitter<ViewerEvents>();
   private readonly bus = new EventBus();
@@ -763,6 +791,8 @@ export class ViewerController {
     this.clearFreeze();
     this.setPenMode(false);
     this.generation++;
+    this.inkMasks.clear();
+    this.inkPending.clear();
     this.earlyTextClick?.clear();
     // Review D1/D2 fund 5: et hængende stempeljob fra det gamle dokument må ikke blokere det nye.
     this.stampQueue = Promise.resolve();
@@ -846,6 +876,174 @@ export class ViewerController {
     this.unselectEditors();
     await this.setEditorMode(ET.NONE).catch(() => undefined);
   }
+
+  /**
+   * D12: blækmaske for siden. Siden tegnes lille (højst ca. 1,5 px pr. pt) med og uden noter; forskellen er noternes blæk.
+   * Pennestreger kendes på alt-teksten «Drawing» i strukturtræet.
+   */
+  private readonly inkMasks = new Map<number, InkMask>();
+  /** Opus gentest 1: igangværende beregninger deles, så samme side ikke tegnes flere gange samtidig. */
+  private readonly inkPending = new Map<number, Promise<InkMask | null>>();
+  /** Kun én maske beregnes ad gangen, så mange sider med pennestreger ikke tegnes parallelt. */
+  private inkQueue: Promise<unknown> = Promise.resolve();
+  private inkMask(pageIndex: number): Promise<InkMask | null> {
+    const running = this.inkPending.get(pageIndex);
+    if (running) return running;
+    const job = this.inkQueue.then(() => this.computeInkMask(pageIndex)).finally(() => {
+      if (this.inkPending.get(pageIndex) === job) this.inkPending.delete(pageIndex);
+    });
+    this.inkPending.set(pageIndex, job);
+    this.inkQueue = job.catch(() => undefined);
+    return job;
+  }
+  private async computeInkMask(pageIndex: number): Promise<InkMask | null> {
+    const doc = this.requireDoc();
+    const gen = this.generation;
+    const page = await doc.getPage(pageIndex + 1);
+    const annots = (await page.getAnnotations()) as Array<{ id?: string; rect?: number[]; annotationType?: number }>;
+    const notes = annots.filter((a) => a.annotationType === undefined || NOTE_ANNOTATION_TYPES.has(a.annotationType));
+    const key = `${gen}|` + notes.map((a) => `${a.id ?? ""}:${(a.rect ?? []).map((v) => v.toFixed(2)).join(",")}`).join("|");
+    const cached = this.inkMasks.get(pageIndex);
+    if (cached && cached.key === key) {
+      // LRU: senest brugte sidst.
+      this.inkMasks.delete(pageIndex);
+      this.inkMasks.set(pageIndex, cached);
+      return cached;
+    }
+    const drawing = new Set<string>();
+    try {
+      const tree = (await page.getStructTree()) as { alt?: string; children?: unknown[] } | null;
+      const walk = (n: { alt?: string; children?: unknown[]; type?: string; id?: string } | null): void => {
+        if (!n) return;
+        if (n.type === "annotation" && typeof n.id === "string") return;
+        for (const c of (n.children ?? []) as Array<{ alt?: string; children?: unknown[]; type?: string; id?: string }>) {
+          if (c.type === "annotation" && typeof c.id === "string") {
+            if (n.alt === "Drawing") drawing.add(c.id.replace(/^pdfjs_internal_id_/, ""));
+          } else walk(c);
+        }
+      };
+      walk(tree);
+    } catch {
+      // Uden strukturtræ behandles alle noter som hidtil (hele rammen tæller).
+    }
+    const pens: Array<[number, number, number, number]> = [];
+    const others: Array<[number, number, number, number]> = [];
+    for (const a of notes) {
+      const r = a.rect;
+      if (!r || r.length !== 4) continue;
+      const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = r;
+      (a.id && drawing.has(a.id) ? pens : others).push([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]);
+    }
+    if (!pens.length) {
+      const empty: InkMask = { key, vp: page.getViewport({ scale: 1 }) as unknown as ViewportLike, width: 0, height: 0, ink: new Uint8Array(0), pens, others };
+      if (gen === this.generation) this.storeInkMask(pageIndex, empty);
+      return empty;
+    }
+    const base = page.getViewport({ scale: 1 });
+    const scale = Math.min(1.5, Math.sqrt(4_000_000 / Math.max(1, base.width * base.height)));
+    const vp = page.getViewport({ scale });
+    const width = Math.max(1, Math.ceil(vp.width));
+    const height = Math.max(1, Math.ceil(vp.height));
+    const render = async (annotationMode: number): Promise<Uint8ClampedArray> => {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      try {
+        if (!ctx) throw new Error("Canvas is unavailable.");
+        await page.render({ canvas, canvasContext: ctx, viewport: vp, annotationMode } as unknown as Parameters<PDFPageProxy["render"]>[0]).promise;
+        return ctx.getImageData(0, 0, width, height).data;
+      } finally {
+        canvas.width = canvas.height = 0;
+      }
+    };
+    // Én tegning ad gangen.
+    const withNotes = await render(AnnotationMode.ENABLE);
+    const without = await render(AnnotationMode.DISABLE);
+    const ink = new Uint8Array(width * height);
+    for (let i = 0, p = 0; i < ink.length; i++, p += 4) {
+      const diff = Math.abs(withNotes[p]! - without[p]!) + Math.abs(withNotes[p + 1]! - without[p + 1]!) + Math.abs(withNotes[p + 2]! - without[p + 2]!) + Math.abs(withNotes[p + 3]! - without[p + 3]!);
+      if (diff > 24) ink[i] = 1;
+    }
+    const mask: InkMask = { key, vp: vp as unknown as ViewportLike, width, height, ink, pens, others };
+    if (gen === this.generation) this.storeInkMask(pageIndex, mask);
+    return mask;
+  }
+
+  /**
+   * D12: rammer punktet (PDF-brugerrum) en note? Inde i en pennestregs ramme tæller kun selve blækket,
+   * så tekst inde i en tegnet ramme kan markeres i «Vælg». Andre noter rammes som hidtil i hele rammen.
+   */
+  async annotationHitPdf(pageIndex: number, x: number, y: number, slackPt = 2): Promise<boolean> {
+    let rects: Array<[number, number, number, number]> = [];
+    try {
+      rects = await this.getAnnotationRects(pageIndex);
+    } catch {
+      return false;
+    }
+    const inside = rects.filter((r) => x >= r[0] - slackPt && x <= r[2] + slackPt && y >= r[1] - slackPt && y <= r[3] + slackPt);
+    if (!inside.length) return false;
+    let mask: InkMask | null = null;
+    try {
+      mask = await this.inkMask(pageIndex);
+    } catch {
+      return true;
+    }
+    if (!mask || !mask.pens.length) return true;
+    const inPen = (r: [number, number, number, number]): boolean => mask!.pens.some((p) => Math.abs(p[0] - r[0]) < 0.01 && Math.abs(p[1] - r[1]) < 0.01 && Math.abs(p[2] - r[2]) < 0.01 && Math.abs(p[3] - r[3]) < 0.01);
+    if (inside.some((r) => !inPen(r))) return true;
+    const [mx, my] = applyT(mask.vp.transform, x, y);
+    const rad = Math.max(2, Math.ceil((slackPt + 2) * (mask.vp.scale || 1)));
+    const cx = Math.round(mx);
+    const cy = Math.round(my);
+    for (let yy = cy - rad; yy <= cy + rad; yy++) {
+      if (yy < 0 || yy >= mask.height) continue;
+      for (let xx = cx - rad; xx <= cx + rad; xx++) {
+        if (xx < 0 || xx >= mask.width) continue;
+        if (mask.ink[yy * mask.width + xx]) return true;
+      }
+    }
+    return false;
+  }
+
+  private storeInkMask(pageIndex: number, mask: InkMask): void {
+    this.inkMasks.delete(pageIndex);
+    this.inkMasks.set(pageIndex, mask);
+    // Højst 8 sider gemmes (en maske kan fylde op til 4 MB).
+    while (this.inkMasks.size > 8) {
+      const oldest = this.inkMasks.keys().next().value;
+      if (oldest === undefined) break;
+      this.inkMasks.delete(oldest);
+    }
+  }
+
+  async prepareAnnotationInk(pageIndex: number): Promise<void> {
+    await this.inkMask(pageIndex).catch(() => null);
+  }
+
+  /** D12: som annotationHitPdf, men kun ud fra den klargjorte maske; undefined hvis den ikke er klar. */
+  annotationHitSync(pageIndex: number, x: number, y: number, slackPt = 2): boolean | undefined {
+    const mask = this.inkMasks.get(pageIndex);
+    if (!mask) return undefined;
+    if (!mask.pens.length) return true;
+    const inPenRect = mask.pens.some((r) => x >= r[0] - slackPt && x <= r[2] + slackPt && y >= r[1] - slackPt && y <= r[3] + slackPt);
+    if (!inPenRect) return true;
+    // Ligger punktet også i en anden note (ikke pennestreg), tæller hele den ramme.
+    if (mask.others.some((r) => x >= r[0] - slackPt && x <= r[2] + slackPt && y >= r[1] - slackPt && y <= r[3] + slackPt)) return true;
+    const [mx, my] = applyT(mask.vp.transform, x, y);
+    const rad = Math.max(2, Math.ceil((slackPt + 2) * (mask.vp.scale || 1)));
+    const cx = Math.round(mx);
+    const cy = Math.round(my);
+    for (let yy = cy - rad; yy <= cy + rad; yy++) {
+      if (yy < 0 || yy >= mask.height) continue;
+      for (let xx = cx - rad; xx <= cx + rad; xx++) {
+        if (xx < 0 || xx >= mask.width) continue;
+        if (mask.ink[yy * mask.width + xx]) return true;
+      }
+    }
+    return false;
+  }
+
   /** Noternes rektangler (PDF-brugerrum, normaliseret til venstre, bund, højre, top). */
   async getAnnotationRects(pageIndex: number): Promise<Array<[number, number, number, number]>> {
     const page = await this.requireDoc().getPage(pageIndex + 1);
@@ -1242,11 +1440,15 @@ export class ViewerController {
       }
       const x = clientX - page.left - view.div.clientLeft;
       const y = clientY - page.top - view.div.clientTop;
+      let inRect = false;
       for (const r of rects) {
         const b = pdfRectToViewportBox(vp, r);
-        if (x >= b.x - 2 && x <= b.x + b.width + 2 && y >= b.y - 2 && y <= b.y + b.height + 2) return i;
+        if (x >= b.x - 2 && x <= b.x + b.width + 2 && y >= b.y - 2 && y <= b.y + b.height + 2) inRect = true;
       }
-      return -1;
+      if (!inRect) return -1;
+      // D12: inde i en pennestregs ramme tæller kun blækket.
+      const [px, py] = invertPoint(vp.transform, x, y);
+      return (await this.annotationHitPdf(i, px, py, 2 / (vp.scale || 1))) ? i : -1;
     }
     return -1;
   }

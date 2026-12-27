@@ -16,6 +16,8 @@ export interface OverlayDelegate {
   objects(pageIndex: number): ObjInfo[] | undefined;
   /** v1.15 (A5): sidens cachede noterammer (PDF-punkter); undefined indtil de er indlæst. */
   annotRects(pageIndex: number): readonly Bounds[] | undefined;
+  /** D12: rammer punktet en note? Inde i en pennestregs ramme tæller kun blækket. */
+  annotHit?(pageIndex: number, x: number, y: number): boolean;
   ensureObjects(pageIndex: number): Promise<void>;
   hover(pageIndex: number, x: number, y: number): ObjInfo | null;
   click(pageIndex: number, x: number, y: number): void;
@@ -1010,6 +1012,7 @@ export class EditOverlay {
 
   /** v1.15 (A5): a note blocks its whole bounding box (v1 rule). */
   private inAnnotation(i: number, x: number, y: number): boolean {
+    if (this.d.annotHit) return this.d.annotHit(i, x, y);
     return (this.d.annotRects(i) ?? []).some((r) => boundsContain(r, x, y));
   }
 

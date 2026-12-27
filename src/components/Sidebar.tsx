@@ -303,6 +303,9 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
   const followFromUser = useRef(false);
   /** D7: sandt fra klik på en miniature, til sideskiftet er behandlet; browserens fremrulning er da ikke brugerens rulning. */
   const selectPending = useRef(false);
+  /** D11: mellemrum holdt nede på en miniature; markeringen ryddes 300 ms efter keyup (nødfald efter 10 s). */
+  const spaceTimer = useRef(0);
+  const spaceFallback = useRef(0);
 
   // Breddeændring: bevar den side, der står øverst, hold den aktive side synlig, og genberegn de synlige rækker.
   useLayoutEffect(() => {
@@ -427,8 +430,29 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       // D8: valg med tastaturet (Enter/mellemrum) giver intet pointerdown; det skal behandles som et museklik.
       if ((e.key === "Enter" || e.key === " ") && e.target instanceof Element && e.target.closest(".thumb")) {
         selectPending.current = true;
-        window.setTimeout(() => { selectPending.current = false; }, 300);
+        // D11: mellemrum vælger først, når tasten slippes; markeringen ryddes derfor først efter keyup.
+        if (e.key === "Enter") {
+          window.clearTimeout(spaceTimer.current);
+          spaceTimer.current = window.setTimeout(() => { selectPending.current = false; }, 300);
+          return;
+        }
+        if (e.repeat) return;
+        window.clearTimeout(spaceTimer.current);
+        window.clearTimeout(spaceFallback.current);
+        spaceFallback.current = window.setTimeout(() => { selectPending.current = false; }, 10000);
       }
+    };
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (e.key !== " " || !selectPending.current) return;
+      window.clearTimeout(spaceFallback.current);
+      window.clearTimeout(spaceTimer.current);
+      spaceTimer.current = window.setTimeout(() => { selectPending.current = false; }, 300);
+    };
+    // D11: mistes keyup (fx Alt+Tab), ryddes markeringen, så brugerens rulning bagefter tæller som hidtil.
+    const onWindowBlur = (): void => {
+      window.clearTimeout(spaceFallback.current);
+      window.clearTimeout(spaceTimer.current);
+      selectPending.current = false;
     };
     // Bredden opdateres synkront (før næste maling), så miniaturerne følger panelet uden at halte et billede.
     const observer = new ResizeObserver(() => {
@@ -443,6 +467,8 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
     window.addEventListener("pointerup", onPointerUp, { passive: true });
     window.addEventListener("pointercancel", onPointerUp, { passive: true });
     el.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onWindowBlur);
     el.addEventListener("touchmove", onTouchMove, { passive: true });
     observer.observe(el);
     updateRange();
@@ -455,6 +481,10 @@ export const Sidebar = memo(function Sidebar({ controller, docId, pageCount, cur
       window.removeEventListener("pointercancel", onPointerUp);
       window.clearTimeout(gestureTimer.current);
       el.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onWindowBlur);
+      window.clearTimeout(spaceTimer.current);
+      window.clearTimeout(spaceFallback.current);
       el.removeEventListener("touchmove", onTouchMove);
       observer.disconnect();
       cancelAnimationFrame(raf);

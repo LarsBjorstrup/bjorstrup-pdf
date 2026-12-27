@@ -35,6 +35,9 @@ export interface EditHost {
   /** v1.14: noter, der kun findes i pdf.js (ikke i de indlæste bytes). */
   hasPendingAnnotations?(): boolean;
   getAnnotationRects(pageIndex: number): Promise<Bounds[]>;
+  /** D12: rammer punktet en note? Inde i en pennestregs ramme tæller kun blækket. */
+  annotationHitSync?(pageIndex: number, x: number, y: number): boolean | undefined;
+  prepareAnnotationInk?(pageIndex: number): Promise<void>;
   onPageRendered(cb: (pageIndex: number) => void): () => void;
   /** Må returnere en funktion, der fortryder markeringen (bruges, når en rettelse afvises). */
   markContentDirty(): void | (() => void);
@@ -502,8 +505,13 @@ export class EditController {
     const rects = await this.loadAnnots(i);
     if (stale()) return null;
     if (rects.some((r) => boundsContain(r, x, y))) {
-      this.setSel(null, -1, ANNOTATION_STATUS);
-      return null;
+      // D12: inde i en pennestregs ramme tæller kun blækket, så tekst inde i rammen kan markeres.
+      const hit = this.host.annotationHitSync ? (await this.prepareInk(i), this.host.annotationHitSync(i, x, y) ?? true) : true;
+      if (stale()) return null;
+      if (hit) {
+        this.setSel(null, -1, ANNOTATION_STATUS);
+        return null;
+      }
     }
     const hit = hitTest(objs, x, y, area);
     if (!hit) {
@@ -1269,6 +1277,7 @@ export class EditController {
     return {
       objects: (i) => this.cache.get(i),
       annotRects: (i) => this.annots.get(i),
+      annotHit: (i, x, y) => this.inAnnotation(i, x, y),
       ensureObjects: (i) =>
         Promise.all([this.listObjects(i + 1), this.loadAnnots(i)]).then(
           () => undefined,
@@ -1549,19 +1558,34 @@ export class EditController {
 
   private async loadAnnots(i: number): Promise<Bounds[]> {
     const cached = this.annots.get(i);
-    if (cached) return cached;
+    if (cached) {
+      if (cached.length) void this.prepareInk(i);
+      return cached;
+    }
     const sid = this.sid;
     try {
       const rects = await this.host.getAnnotationRects(i);
       if (sid !== null && this.sid === sid) this.annots.set(i, rects);
+      if (rects.length) void this.prepareInk(i);
       return rects;
     } catch {
       return [];
     }
   }
 
+  /** D12: sørg for, at blækmasken for siden er klar (bruges af annotationHitSync). */
+  private async prepareInk(i: number): Promise<void> {
+    try {
+      await this.host.prepareAnnotationInk?.(i);
+    } catch {
+      // Uden maske gælder hele rammen som hidtil.
+    }
+  }
+
   private inAnnotation(i: number, x: number, y: number): boolean {
-    return (this.annots.get(i) ?? []).some((r) => boundsContain(r, x, y));
+    if (!(this.annots.get(i) ?? []).some((r) => boundsContain(r, x, y))) return false;
+    // D12: inde i en pennestregs ramme tæller kun blækket. Uden svar fra blækmasken gælder hele rammen som hidtil.
+    return this.host.annotationHitSync?.(i, x, y) ?? true;
   }
 
   private async leave(): Promise<void> {

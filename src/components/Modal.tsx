@@ -12,6 +12,13 @@ interface ModalProps {
   className?: string;
   initialFocus?: RefObject<HTMLElement | null>;
   describedBy?: string;
+  /**
+   * D10: Ctrl+Z/Ctrl+Y/Ctrl+Shift+Z, når fokus er faldet til body, skal nå dialogens egen lytter (underskriftsdialogen).
+   * Kun for dialoger, der selv håndterer de taster og stopper dem.
+   */
+  passUndoKeysFromBody?: boolean;
+  /** D10: kaldes for Ctrl+Z/Ctrl+Y/Ctrl+Shift+Z, når fokus står på body; derefter stoppes tasten helt. */
+  onBodyUndoKey?(e: globalThis.KeyboardEvent): void;
 }
 
 /** v1.21: åbne dialoger i den rækkefølge, de blev åbnet; den sidste er øverst (uafhængigt af rækkefølgen i DOM'en). */
@@ -24,12 +31,16 @@ function focusables(root: HTMLElement | null): HTMLElement[] {
 }
 
 /** Accessible modal dialog: focus trap, initial focus, Escape = cancel, focus restored on close. */
-export function Modal({ title, onCancel, children, footer, className = "", initialFocus, describedBy }: ModalProps) {
+export function Modal({ title, onCancel, children, footer, className = "", initialFocus, describedBy, passUndoKeysFromBody = false, onBodyUndoKey }: ModalProps) {
   const titleId = useId();
   const panel = useRef<HTMLDivElement>(null);
   const cancelRef = useRef(onCancel);
+  const passUndoRef = useRef(passUndoKeysFromBody);
+  const bodyUndoRef = useRef(onBodyUndoKey);
   useLayoutEffect(() => {
     cancelRef.current = onCancel;
+    passUndoRef.current = passUndoKeysFromBody;
+    bodyUndoRef.current = onBodyUndoKey;
   });
 
   // v1.22 (Opus P3-C): dialogen registreres og får sin tastelytter, før browseren tegner, så der ikke er et hul,
@@ -81,6 +92,13 @@ export function Modal({ title, onCancel, children, footer, className = "", initi
         return;
       }
       // Andre taster uden for dialogen må ikke nå dokumentet eller et tekstfelt bag den.
+      // D10: Ctrl+Z/Ctrl+Y/Ctrl+Shift+Z, når fokus er faldet til body, gives direkte til underskriftsdialogen.
+      const k = e.key.toLowerCase();
+      if (passUndoRef.current && bodyUndoRef.current && (e.ctrlKey || e.metaKey) && !e.altKey && (k === "z" || k === "y") && (e.target === document.body || e.target === document.documentElement)) {
+        // Kaldes direkte, så det ikke afhænger af rækkefølgen af lyttere; derefter stoppes tasten helt.
+        e.preventDefault();
+        bodyUndoRef.current(e);
+      }
       e.stopImmediatePropagation();
       const t = e.target;
       const editable = t instanceof HTMLElement && (t.isContentEditable || t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement);

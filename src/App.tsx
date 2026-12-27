@@ -1226,18 +1226,43 @@ export default function App({
   useEffect(() => {
     const el = containerRef.current;
     if (!el || !pdfiumActive || signatureOpen) return undefined;
+    // D12: et træk er tekstmarkering, ikke et klik. Først et tryk uden bevægelse (slip) skifter til «Vælg og flyt»,
+    // så et træk hen over tekst inde i en tegnet ramme markerer teksten og bliver i «Vælg».
+    let press: { id: number; x: number; y: number; moved: boolean } | null = null;
     const onDown = (e: PointerEvent): void => {
+      press = null;
       if (e.button !== 0) return;
       const c = ctrlRef.current;
       if (!c?.pdfDocument) return;
       const t = e.target;
       if (!(t instanceof Element) || !t.closest(".page")) return;
-      void c.activateAnnotationAt(e.clientX, e.clientY).then((hit) => {
+      press = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+    };
+    const onMove = (e: PointerEvent): void => {
+      if (!press || e.pointerId !== press.id || press.moved) return;
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > (e.pointerType === "mouse" ? 4 : 8)) press.moved = true;
+    };
+    const onUp = (e: PointerEvent): void => {
+      const p = press;
+      press = null;
+      if (!p || e.pointerId !== p.id || p.moved || e.type === "pointercancel") return;
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > (e.pointerType === "mouse" ? 4 : 8)) return;
+      const c = ctrlRef.current;
+      if (!c?.pdfDocument) return;
+      void c.activateAnnotationAt(p.x, p.y).then((hit) => {
         if (hit) void editRef.current?.pauseForAnnotations();
       }).catch(() => undefined);
     };
     el.addEventListener("pointerdown", onDown, true);
-    return () => el.removeEventListener("pointerdown", onDown, true);
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onUp, true);
+    return () => {
+      el.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
+    };
   }, [controller, pdfiumActive, signatureOpen]);
 
   const activeTool: ToolName = signatureOpen ? "signature" : editor.tool;

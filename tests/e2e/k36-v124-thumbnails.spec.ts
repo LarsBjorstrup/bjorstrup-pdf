@@ -776,3 +776,30 @@ test("D9: touch-rulning i bund i smalt panel fastholdes, når panelet udvides", 
   console.log("D9 ved 500", JSON.stringify(after));
   expect(after.fromBottom, "panelet bliver i bunden efter touch-rulning").toBeLessThanOrEqual(2);
 });
+
+// ---- Gentest 1: Esters D11 (testrapport Bjorstrup-PDF v1.25 v1.00) ----
+for (const holdMs of [600, 1000]) {
+  test(`D11: mellemrum holdt ${holdMs} ms på miniature 598 holder den valgte side synlig, når panelet bliver bredt`, async () => {
+    l = await launch(tmpDir());
+    const page = l.page;
+    await openDoc(page, "large-600.pdf");
+    await dragSidebarTo(page, 120);
+    await page.evaluate(() => window.__folioTest!.goToPage(590));
+    await expect.poll(async () => (await st(page)).page).toBe(590);
+    await page.waitForTimeout(800);
+    await bottomByWheel(page);
+    expect((await bottomState(page)).fromBottom, "udgangspunkt i bund").toBeLessThanOrEqual(2);
+    const target = page.locator('.thumb[aria-label="Page 598"]');
+    await expect(target).toBeVisible();
+    await target.focus();
+    await expect(target).toBeFocused();
+    await page.keyboard.down(" ");
+    await page.waitForTimeout(holdMs);
+    await page.keyboard.up(" ");
+    await expect.poll(async () => (await st(page)).page).toBe(598);
+    await page.waitForTimeout(800);
+    expect(await visible598(page)).toBe(true);
+    await dragSidebarTo(page, 500);
+    await expect.poll(visible598.bind(null, page), { timeout: 5000 }).toBe(true);
+  });
+}

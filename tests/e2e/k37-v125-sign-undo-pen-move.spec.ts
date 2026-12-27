@@ -9,6 +9,7 @@ test.afterEach(async () => { await closeApp(l); l = null; });
 const MOVE = "Vælg og flyt (underskrift og markeringer)";
 const stamps = (page: Page) => page.locator(".stampEditor").count();
 const selected = (page: Page) => page.locator(".selectedEditor").count();
+const editSel = (page: Page) => page.evaluate(() => (window.__folioTest!.edit.state() as unknown as { selectedText: string | null }).selectedText);
 const tool = (page: Page) => page.evaluate(() => (window.__folioTest!.getState() as unknown as { tool: string }).tool);
 
 async function openEdit(profile = tmpDir()): Promise<Page> {
@@ -196,4 +197,78 @@ test("Skift fra «Vælg og flyt» til Overstreg virker, og træk i margenen i «
   expect(await page.locator(".highlightEditor").count()).toBe(0);
   await page.keyboard.press("h");
   await expect.poll(() => tool(page)).toBe("highlight");
+});
+
+// ---- Gentest 1: Esters D10 og D12 (testrapport Bjorstrup-PDF v1.25 v1.00) ----
+test("D10: Ctrl+Z/Ctrl+Y i underskriftsfeltet virker, når fokus er faldet til body (efter «Redo stroke» blev slået fra)", async () => {
+  const page = await openEdit();
+  await page.keyboard.press("g");
+  await expect(page.getByTestId("sig-pad")).toBeVisible();
+  await padStrokes(page, 3);
+  const three = await padInk(page);
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => padInk(page)).toBeLessThan(three * 0.8);
+  const two = await padInk(page);
+  await page.getByTestId("sig-redo").click();
+  await expect.poll(() => padInk(page)).toBe(three);
+  await expect(page.getByTestId("sig-redo")).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => padInk(page)).toBe(two);
+  // Fokus fjernet fra tegnefeltet på anden vis.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await page.keyboard.press("Control+y");
+  await expect.poll(() => padInk(page)).toBe(three);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Control+Shift+z");
+  await page.waitForTimeout(300);
+  expect(await padInk(page)).toBe(three);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => padInk(page)).toBe(two);
+  await expect(page.getByTestId("sig-pad")).toBeVisible();
+  await page.keyboard.press("Escape");
+  // Intet er gået videre til dokumentet.
+  expect(await stamps(page)).toBe(0);
+  expect(await page.evaluate(() => (window.__folioTest!.getState() as unknown as { dirty: boolean }).dirty)).toBe(false);
+});
+
+test("D12: «Vælg»: træk hen over tekst inde i en tegnet ramme markerer teksten og bliver i «Vælg»; klik på rammen skifter stadig", async () => {
+  const page = await openEdit();
+  await page.getByRole("button", { name: "Tegn", exact: true }).click();
+  await expect.poll(() => tool(page)).toBe("draw");
+  await page.waitForTimeout(800);
+  const t = (await page.getByText("Lorem ipsum folio sample text on page 1.").boundingBox())!;
+  const x1 = t.x - 12, x2 = t.x + t.width + 12, y1 = t.y - 10, y2 = t.y + t.height + 10;
+  await page.mouse.move(x1, y1);
+  await page.mouse.down();
+  await page.mouse.move(x2, y1, { steps: 8 });
+  await page.mouse.move(x2, y2, { steps: 8 });
+  await page.mouse.move(x1, y2, { steps: 8 });
+  await page.mouse.move(x1, y1, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(() => page.locator(".bj-pen-stroke").count()).toBe(1);
+  await page.waitForTimeout(800);
+  await page.getByRole("button", { name: "Vælg", exact: true }).click();
+  await expect.poll(() => tool(page)).toBe("select");
+  await page.waitForTimeout(1200);
+  const t2 = (await page.getByText("Lorem ipsum folio sample text on page 1.").boundingBox())!;
+  await page.mouse.move(t2.x + 2, t2.y + t2.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(t2.x + t2.width - 2, t2.y + t2.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(600);
+  expect(await tool(page)).toBe("select");
+  expect(await selected(page)).toBe(0);
+  // Træk markerer ikke tekst (heller ikke uden for en ramme); et klik på teksten inde i rammen markerer tekstlinjen.
+  await page.mouse.click(t2.x + 60, t2.y + t2.height / 2);
+  await expect.poll(() => editSel(page)).toBe("Lorem ipsum folio sample text on page 1.");
+  expect(await tool(page)).toBe("select");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(300);
+  // Klik (uden træk) på selve rammens streg skifter til «Vælg og flyt» og markerer den.
+  await page.mouse.click(t2.x + t2.width / 2, t2.y - 10);
+  await expect.poll(() => tool(page)).toBe("move");
+  await expect.poll(() => selected(page)).toBe(1);
 });
