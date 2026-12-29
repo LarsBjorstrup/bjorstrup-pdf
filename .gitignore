@@ -9,3 +9,6 @@ test-results/
 dist-test/
 dist-electron-test/
 public/pdfium/
+
+# Python-bytecode fra scripts/make-icon-ico.py
+__pycache__/

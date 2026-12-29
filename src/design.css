@@ -108,6 +108,8 @@ kbd { font-family: var(--mono); font-size: 0.78em; padding: 1px 6px; border: 1px
 }
 .titlebar-brand { flex: none; gap: var(--s2); font-weight: 600; font-size: 0.8em; letter-spacing: 0.01em; color: var(--muted); }
 .titlebar-brand .brand-mark { flex: none; }
+/* v1.26 (D13): mærket er programikonet som billede; det må ikke kunne trækkes ud, og det står uden ekstra linjeafstand. */
+img.brand-mark { display: block; flex: none; object-fit: contain; -webkit-user-drag: none; user-select: none; }
 .titlebar-doc {
   position: absolute; top: 0; bottom: 0; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 2 * var(--tb-side));
   justify-content: center; gap: var(--s2); color: var(--text); font-size: 0.85em; -webkit-app-region: drag;

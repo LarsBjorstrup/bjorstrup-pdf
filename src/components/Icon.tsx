@@ -1,3 +1,4 @@
+import appIconUrl from "../../build/icon.png";
 import type { ButtonHTMLAttributes } from "react";
 
 const PATHS = {
@@ -80,32 +81,22 @@ export function IconButton({ icon, label, shortcut, active, showLabel, className
 }
 
 /**
- * v1.11: Bjorstrup-PDF's mærke = ikonvariant D (hvidt ark med flig og Lars' firkantede briller).
- * Tegnet som SVG, så det er skarpt i alle størrelser. Under 28 px bruges en forenklet tegning med
- * større briller og tykkere streg, så brillerne står tydeligt også i titellinjen.
+ * v1.26 (D13): Bjorstrup-PDF's mærke inde i appen er selve programikonet build/icon.png
+ * (rødt ark med hvidt foldet hjørne og Lars' briller), så form, proportioner og farver altid
+ * er de samme som programikonet, også hvis ikonet senere får en mørkere rød eller en gradient.
+ * build/icon.png er den ene kilde: logoet her viser den direkte, og build/icon.ico laves ud fra
+ * den med scripts/make-icon-ico.py. Billedet bundtes af Vite (egen fil under 'self', tilladt af CSP).
  */
 export function Logo({ size = 18 }: { size?: number }) {
-  const small = size < 28;
-  const ink = "#1F2A3A";
   return (
-    <svg className="brand-mark" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      {small ? (
-        <>
-          <path d="M5.2 1.6h9.3l5.3 5.3v13.3a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 20.2V3.8a2.2 2.2 0 0 1 2.2-2.2Z" fill="#FFFFFF" stroke={ink} strokeWidth="1.6" strokeLinejoin="round" />
-          <path d="M14.5 1.6v4.1a1.2 1.2 0 0 0 1.2 1.2h4.1Z" fill="#3E7F33" stroke={ink} strokeWidth="1.3" strokeLinejoin="round" />
-          <rect x="5.2" y="10.8" width="5.3" height="5.4" rx="1.3" fill="none" stroke={ink} strokeWidth="1.9" />
-          <rect x="12.3" y="10.8" width="5.3" height="5.4" rx="1.3" fill="none" stroke={ink} strokeWidth="1.9" />
-          <path d="M10.5 12.5h1.8" stroke={ink} strokeWidth="1.7" />
-        </>
-      ) : (
-        <>
-          <path d="M5.4 1.4h9.6l5.6 5.6v13.4a2.2 2.2 0 0 1-2.2 2.2H5.4a2.2 2.2 0 0 1-2.2-2.2V3.6a2.2 2.2 0 0 1 2.2-2.2Z" fill="#FFFFFF" stroke={ink} strokeWidth="1.3" strokeLinejoin="round" />
-          <path d="M15 1.4v4.4a1.2 1.2 0 0 0 1.2 1.2h4.4Z" fill="#3E7F33" stroke={ink} strokeWidth="1.1" strokeLinejoin="round" />
-          <rect x="5.6" y="11.4" width="5.4" height="5.2" rx="1.2" fill="none" stroke={ink} strokeWidth="1.6" />
-          <rect x="13" y="11.4" width="5.4" height="5.2" rx="1.2" fill="none" stroke={ink} strokeWidth="1.6" />
-          <path d="M11 12.7h2" stroke={ink} strokeWidth="1.4" />
-        </>
-      )}
-    </svg>
+    <img
+      className="brand-mark"
+      src={appIconUrl}
+      width={size}
+      height={size}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+    />
   );
 }
