@@ -3,7 +3,7 @@
 // farve, så et senere ikon (fx mørkere rød eller gradient) må gerne skiftes, bare samlet.
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { inflateSync } from "node:zlib";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,8 +92,12 @@ describe("D13: logoet i appen er programikonet", () => {
   });
 
   it("build/icon.ico er lavet ud fra den aktuelle build/icon.png, så programikonet ikke glider fra logoet", () => {
-    const r = spawnSync("python3", ["scripts/make-icon-ico.py", "--check"], { cwd: ROOT, encoding: "utf8" });
-    expect(r.status, (r.stdout ?? "") + (r.stderr ?? "")).toBe(0);
+    // scripts/make-icon-ico.py skriver sha256 for begge filer i build/icon-manifest.json.
+    // Tjekket sker i Node, så suiten også kan køre på Windows uden Python og Pillow.
+    const manifest = JSON.parse(read("build/icon-manifest.json")) as Record<string, string>;
+    const sha = (f: string) => createHash("sha256").update(readFileSync(path.join(ROOT, f))).digest("hex");
+    expect(sha("build/icon.png"), "build/icon.png er udskiftet uden scripts/make-icon-ico.py").toBe(manifest["icon.png"]);
+    expect(sha("build/icon.ico"), "build/icon.ico er udskiftet uden scripts/make-icon-ico.py").toBe(manifest["icon.ico"]);
   });
 
   it("build/icon.ico har de forventede størrelser som PNG-poster", () => {
