@@ -125,7 +125,9 @@ for (const v of [
     expect(missing).toEqual([]);
     await page.keyboard.press("?");
     const shortcuts = await page.$$eval(".shortcut-row", (rows) => rows.map((r) => (r.textContent || "").replace(/\s+/g, " ").trim()));
-    expect(shortcuts).toEqual(before.shortcuts);
+    // v1.26 (D21): oversigten er udvidet. Alle gamle genveje skal stadig stå der; kun «Delete» har fået ny tekst.
+    const renamed: Record<string, string> = { "Delete selected annotationDelete": "Delete selected itemDelete" };
+    expect(before.shortcuts.map((s) => renamed[s] ?? s).filter((s) => !shortcuts.includes(s))).toEqual([]);
   });
 }
 

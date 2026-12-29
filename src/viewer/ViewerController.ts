@@ -12,9 +12,13 @@ import { isPenInk, type PageStroke, type PenInk } from "../pen/penInk";
 import { loadPen, normalizePen, savePen, type PenSettings } from "../pen/penSettings";
 import { EarlyTextClick, installScaleGuard, type UiLike } from "./r10Fix";
 import { MAX_RENDER_PIXELS, rawAspect } from "../lib/thumbLayout";
+import { installFieldGuard } from "./fieldGuard";
+import { watchEditorToolbar } from "./toolbarAvoid";
 
 // v1.10 (Ø7 R10, årsag B): «scalechanging» uden skalaskift må ikke fjerne et tomt tekstfelt.
 installScaleGuard();
+// v1.26 (D15): tastatur og udklipsholder i appens tekstfelter må ikke nå pdf.js' redigeringshåndtering.
+installFieldGuard();
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -616,6 +620,8 @@ export class ViewerController {
     this.cleanups.push(() => this.penLayer?.detach());
     // v1.23 (Esters D1): pennestreger markeres med bj-pen-stroke, så «Alt text» skjules på dem.
     this.cleanups.push(watchPenStrokes(container));
+    // v1.26 (D19): værktøjslinjen til en valgt annotation holdes fri af .tool-pill og beskeder.
+    this.cleanups.push(watchEditorToolbar(container));
     // v1.23: fortryd/gentag lige efter et pennestrøg venter på strøget (ellers rammer pdf.js den forrige).
     const onPendingUndo = (e: KeyboardEvent): void => {
       if (!this.stampJobs.size || !(e.ctrlKey || e.metaKey) || e.altKey || isTextEntry(e.target)) return;

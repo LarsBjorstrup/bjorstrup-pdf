@@ -1,4 +1,5 @@
 import { blockInfo, blockOfKey, build, extractModel, type PageAccess } from "./paragraph";
+import { fixTrailerSize } from "./xrefSize";
 import type { BlockInfo, BlockResult } from "../protocol";
 import {
   EditWorkerError,
@@ -31,6 +32,14 @@ export interface PdfiumModule {
   FPDF_CloseDocument(doc: number): void;
   FPDF_GetPageCount(doc: number): number;
   FPDF_GetSignatureCount(doc: number): number;
+  // D16: valgfri. Mangler én, tælles alle signaturfelter som signerede (fejler lukket).
+  FPDF_GetSignatureObject?(doc: number, index: number): number;
+  FPDFSignatureObj_GetContents?(sig: number, buf: number, len: number): number;
+  FPDFSignatureObj_GetByteRange?(sig: number, buf: number, len: number): number;
+  FPDFSignatureObj_GetSubFilter?(sig: number, buf: number, len: number): number;
+  FPDFSignatureObj_GetTime?(sig: number, buf: number, len: number): number;
+  FPDFSignatureObj_GetReason?(sig: number, buf: number, len: number): number;
+  FPDFSignatureObj_GetDocMDPPermission?(sig: number): number;
   EPDF_IsEncrypted(doc: number): number | boolean;
   FPDF_GetSecurityHandlerRevision(doc: number): number;
   FPDF_GetDocUserPermissions(doc: number): number;
@@ -171,6 +180,28 @@ type Rgba = [number, number, number, number];
 const FPDF_INCREMENTAL = 1;
 /** RED-071 (Bossman 14.12.2026): Gem og Gem som skriver hele filen igen, så fjernet indhold er fysisk væk. */
 const FPDF_NO_INCREMENTAL = 2;
+
+/**
+ * D16: sikkerhedsnet for signaturer, som PDFiums gettere ikke ser, fx når /V ligger på et underfelt
+ * (/Kids) under et /FT /Sig-felt. En rigtig signatur har /ByteRange og /SubFilter uden for objektstreams.
+ * Navne med #xx-kodning genkendes også.
+ */
+function hasRawSignatureMarker(bytes: Uint8Array): boolean {
+  const dec = new TextDecoder("latin1");
+  const CHUNK = 1 << 20;
+  for (let at = 0; at < bytes.length; at += CHUNK) {
+    const s = dec.decode(bytes.subarray(at, at + CHUNK + 64));
+    if (s.includes("/ByteRange") || s.includes("/SubFilter")) return true;
+    if (s.includes("#")) {
+      for (const m of s.matchAll(/\/[A-Za-z0-9#]{9,30}/g)) {
+        if (!m[0].includes("#")) continue;
+        const name = m[0].replace(/#([0-9A-Fa-f]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+        if (name.startsWith("/ByteRange") || name.startsWith("/SubFilter")) return true;
+      }
+    }
+  }
+  return false;
+}
 /** #12: unedited pages beyond this many are closed again (wasm memory otherwise grows with every page listed). */
 const MAX_LOADED_PAGES = 32;
 /** FPDF_TEXTRENDERMODE_INVISIBLE (RED-022). */
@@ -318,7 +349,7 @@ export class PdfiumEngine {
     try {
       return {
         pages: m.FPDF_GetPageCount(doc),
-        signatures: m.FPDF_GetSignatureCount(doc),
+        signatures: this.signatureCount(doc, bytes),
         encrypted: !!m.EPDF_IsEncrypted(doc),
         secRev: m.FPDF_GetSecurityHandlerRevision(doc),
         userPerm: m.FPDF_GetDocUserPermissions(doc) >>> 0,
@@ -1064,6 +1095,44 @@ export class PdfiumEngine {
     }
   }
 
+  /**
+   * D16: FPDF_GetSignatureCount tæller alle /FT /Sig-felter, også tomme. Her tælles kun felter
+   * med Contents, ByteRange, SubFilter, Time, Reason eller DocMDP. Ved tvivl (håndtag 0, manglende
+   * API eller undtagelse) tælles feltet som signeret. Negativt antal returneres uændret.
+   * Ser alle felter tomme ud, men står der spor af en signatur i filen, tælles den som signeret.
+   */
+  private signatureCount(doc: number, bytes: Uint8Array): number {
+    const m = this.m;
+    const total = m.FPDF_GetSignatureCount(doc);
+    if (!(total > 0)) return total;
+    const getSig = m.FPDF_GetSignatureObject;
+    const getMdp = m.FPDFSignatureObj_GetDocMDPPermission;
+    if (typeof getSig !== "function" || typeof getMdp !== "function") return total;
+    const getters = [
+      m.FPDFSignatureObj_GetContents,
+      m.FPDFSignatureObj_GetByteRange,
+      m.FPDFSignatureObj_GetSubFilter,
+      m.FPDFSignatureObj_GetTime,
+      m.FPDFSignatureObj_GetReason,
+    ];
+    const probes: ((sig: number, buf: number, len: number) => number)[] = [];
+    for (const g of getters) {
+      if (typeof g !== "function") return total;
+      probes.push(g);
+    }
+    try {
+      let signed = 0;
+      for (let i = 0; i < total; i++) {
+        const sig = getSig.call(m, doc, i);
+        // Alt andet end et sikkert 0 tæller som "til stede".
+        if (!sig || getMdp.call(m, sig) !== 0 || probes.some((f) => f.call(m, sig, 0, 0) !== 0)) signed++;
+      }
+      return signed === 0 && hasRawSignatureMarker(bytes) ? 1 : signed;
+    } catch {
+      return total;
+    }
+  }
+
   save(sessionId: string): ArrayBuffer {
     return this.saveDoc(this.session(sessionId).doc, FPDF_INCREMENTAL);
   }
@@ -1073,7 +1142,8 @@ export class PdfiumEngine {
     const m = this.m;
     const { doc, buf } = this.load(bytes, password);
     try {
-      return this.saveDoc(doc, FPDF_NO_INCREMENTAL);
+      // D23: ret trailerens /Size. fixTrailerSize kaster aldrig og returnerer ellers input uændret.
+      return fixTrailerSize(this.saveDoc(doc, FPDF_NO_INCREMENTAL));
     } finally {
       m.FPDF_CloseDocument(doc);
       this.free(buf);

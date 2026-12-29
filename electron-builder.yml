@@ -16,6 +16,12 @@ files:
   - "!**/node_modules/@napi-rs/**"
   # v1.13 (RED-107): PDFium (wasm og JS) er bundtet af Vite i dist; node_modules-kopien skal ikke med.
   - "!**/node_modules/@embedpdf/**"
+  # v1.26: ingen kildekort i pakkerne.
+  - "!**/*.map"
+# v1.26 (D22, RED-108): licensmeddelelserne ligger i appens mappe ved siden af exe-filen.
+extraFiles:
+  - from: THIRD-PARTY-NOTICES.md
+    to: THIRD-PARTY-NOTICES.txt
 asar: true
 linux:
   icon: build/icon.png

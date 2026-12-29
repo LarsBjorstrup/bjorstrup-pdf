@@ -10,6 +10,8 @@ test("kamera starter først ved klik og stopper ved annullering, fanebytte og lu
   await waitForDocument(l.page);
   const active = () => l!.page.evaluate(() => window.__folioTest!.cameraActive());
   await l.page.evaluate(() => window.__folioTest!.edit.enter());
+  // v1.26: testkrogen vender tilbage, før React har tegnet Rediger-tilstanden. Vent som i de øvrige tests.
+  await expect(l.page.locator(".tool-pill")).toBeVisible();
   await l.page.keyboard.press("g");
   await expect(l.page.getByTestId("sig-tab-camera")).toBeVisible();
   await l.page.getByTestId("sig-tab-camera").click();

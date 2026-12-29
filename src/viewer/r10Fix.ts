@@ -127,11 +127,13 @@ export class EarlyTextClick {
     if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > MOVE_TOLERANCE_PX) return;
     const page = this.container.querySelector<HTMLElement>(`.page[data-page-number="${d.pageNumber}"]`) ?? this.pageAt(d.x, d.y, null);
     if (!page) return;
-    // pdf.js lægger redigeringslaget med sidens fulde bredde og højde, men fra sidens indre kant (efter rammen).
-    // Brøkdelen regnes derfor fra den indre kant og med sidens fulde mål.
+    // v1.26 (D14): .page er content-box, så redigeringslaget dækker sidens indhold inden for rammen.
+    // Brøkdelen regnes derfor fra den indre kant og med indholdets mål.
     const r = page.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return;
-    this.pending = { pageNumber: d.pageNumber, fx: (d.x - r.left - page.clientLeft) / r.width, fy: (d.y - r.top - page.clientTop) / r.height, at: performance.now() };
+    const w = r.width - 2 * page.clientLeft;
+    const h = r.height - 2 * page.clientTop;
+    if (w <= 0 || h <= 0) return;
+    this.pending = { pageNumber: d.pageNumber, fx: (d.x - r.left - page.clientLeft) / w, fy: (d.y - r.top - page.clientTop) / h, at: performance.now() };
     this.timer = setTimeout(() => this.clear(), PENDING_MAX_MS + 50);
     this.observer = new MutationObserver(() => this.tryCreate());
     this.observer.observe(this.container, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "class"] });

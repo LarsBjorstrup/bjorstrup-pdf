@@ -38,7 +38,9 @@ const edition = detectEdition({ isPackaged: app.isPackaged, env: process.env });
 // Kontrolvarianten «STYRBAR» genkendes på exe-navnet: egen datamappe og (sammen med sikringen) N7-tilladelse.
 const styrbar = app.isPackaged && !isCompiledTestBuild() && /STYRBAR/i.test(path.basename(process.execPath));
 const userDataOverride = allowTestHooks(app.isPackaged, process.env) ? process.env.BJPDF_TEST_USER_DATA : undefined;
-if (isCompiledTestBuild() && app.isPackaged && process.platform === "win32") {
+// v1.26: flaget læses direkte her, så esbuild fjerner hele blokken (og stierne) i produktbygningen.
+declare const __BJPDF_TEST_BUILD__: boolean | undefined;
+if (typeof __BJPDF_TEST_BUILD__ !== "undefined" && __BJPDF_TEST_BUILD__ === true && app.isPackaged && process.platform === "win32") {
   // v1.13 (Esters startkriterie): testbygningens profil, cache, logs, nedbrudsdumps og midlertidige filer
   // ligger altid under D:\GoogleDrev\Grok\ – aldrig på C:. Findes Grok-mappen ikke, starter testbygningen ikke.
   // En testoverstyring (BJPDF_TEST_USER_DATA) må kun flytte userData og aldrig til C:.
@@ -46,7 +48,7 @@ if (isCompiledTestBuild() && app.isPackaged && process.platform === "win32") {
     dialog.showErrorBox("Bjorstrup-PDF TEST", msg);
     process.exit(1);
   };
-  if (!existsSync(GROK_ROOT)) stop("The test build only runs when D:\\GoogleDrev\\Grok exists (test data must never be stored on C:).");
+  if (!existsSync(GROK_ROOT)) stop("The test build only runs when " + GROK_ROOT + " exists (test data must never be stored on C:).");
   if (userDataOverride && isOnC(path.resolve(userDataOverride))) stop("BJPDF_TEST_USER_DATA must not point to drive C:.");
   try {
     const paths = testDataPaths(testDataRoot(process.env));
@@ -61,7 +63,7 @@ if (isCompiledTestBuild() && app.isPackaged && process.platform === "win32") {
     process.env.TEMP = paths.temp;
     process.env.TMP = paths.temp;
   } catch (e) {
-    stop("Could not create the test data folders under D:\\GoogleDrev\\Grok: " + (e instanceof Error ? e.message : String(e)));
+    stop("Could not create the test data folders under " + GROK_ROOT + ": " + (e instanceof Error ? e.message : String(e)));
   }
 } else if (userDataOverride) {
   // Testoverstyringen (udvikling og e2e på Linux).

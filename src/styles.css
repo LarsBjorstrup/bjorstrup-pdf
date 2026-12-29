@@ -149,7 +149,13 @@ kbd { font-family: inherit; font-size: calc(11 / 13 * 1rem); padding: 1px 6px; b
 .viewer-container.space-pan, .viewer-container.space-pan * { cursor: move !important; user-select: none; }
 /* Dokumentvisningen følger ikke brugerfladens skriftvalg (samme arvede skrift som før v1.05). */
 .pdfViewer { font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif; }
-.pdfViewer .page { border-image: none; }
+/* v1.26 (D14): pdf.js regner med content-box på .page. Med border-box æder den 9 px kant af sidebilledet,
+   mens tekst-, link- og annoteringslagene beholder fuld størrelse, så de vises forskudt. */
+.pdfViewer .page { border-image: none; box-sizing: content-box; }
+/* v1.26 (D18): pdf.js' ikonknapper i den lille værktøjslinje tegner ikonet som ::before (inline-block).
+   Arvet skrift fra editoren skubber ikonet ud af knappen. */
+:is(.annotationEditorLayer, .textLayer) .editToolbar .buttons button.basic { font-size: 0; line-height: 0; }
+:is(.annotationEditorLayer, .textLayer) .editToolbar .buttons button.basic::before { display: block; }
 .pdfViewer .page .canvasWrapper { box-shadow: 0 0 0 1px var(--page-edge), 0 2px 8px rgba(0, 0, 0, 0.06); }
 .folio-night .pdfViewer .page .canvasWrapper { filter: invert(0.92) hue-rotate(180deg); }
 
@@ -284,6 +290,8 @@ kbd { font-family: inherit; font-size: calc(11 / 13 * 1rem); padding: 1px 6px; b
 .about-section { margin-top: 18px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .about-section h3 { font-size: calc(13 / 13 * 1rem); }
 .about-section .field { align-self: stretch; }
+.about-licenses { margin: 0; padding-left: 1.2em; }
+.about-notices { align-self: stretch; max-height: 16rem; margin: 0; padding: 8px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: 0.75rem/1.4 Consolas, "Courier New", monospace; border: 1px solid var(--border); border-radius: var(--radius); }
 .toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .toggle input { accent-color: var(--accent); width: 16px; height: 16px; }
 .update-actions { display: flex; gap: 8px; flex-wrap: wrap; }

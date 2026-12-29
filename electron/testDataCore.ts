@@ -2,8 +2,10 @@
 // under D:\GoogleDrev\Grok\ og aldrig på C:. Ren logik uden electron-import (enhedstestet).
 import path from "node:path";
 
-export const GROK_ROOT = "D:\\GoogleDrev\\Grok";
-export const TEST_DATA_ROOT_DEFAULT = "D:\\GoogleDrev\\Grok\\DATA projekt GROK\\PROJEKT - Bjorstrup-PDF\\testbygning\\TEST-data";
+// v1.26: i produktbygningen (flaget false) er stierne tomme og kommer ikke med i pakken.
+declare const __BJPDF_TEST_BUILD__: boolean | undefined;
+export const GROK_ROOT = typeof __BJPDF_TEST_BUILD__ !== "undefined" && __BJPDF_TEST_BUILD__ === false ? "" : "D:\\GoogleDrev\\Grok";
+export const TEST_DATA_ROOT_DEFAULT = typeof __BJPDF_TEST_BUILD__ !== "undefined" && __BJPDF_TEST_BUILD__ === false ? "" : "D:\\GoogleDrev\\Grok\\DATA projekt GROK\\PROJEKT - Bjorstrup-PDF\\testbygning\\TEST-data";
 
 /** Electron-stier, der flyttes. sessionData rummer Chromiums cache, IndexedDB og lokal lagring. */
 export const MOVED_PATHS = ["userData", "sessionData", "temp", "logs", "crashDumps"] as const;

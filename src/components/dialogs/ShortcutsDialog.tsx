@@ -5,8 +5,12 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
   ["Navigate", [["PageDown / PageUp", "Next / previous page"], ["Home / End", "First / last page"], ["Ctrl+F", "Search"],
     ["F3 / Shift+F3", "Next / previous match"], ["Enter / Shift+Enter", "Next / previous match (in search)"], ["Ctrl+B", "Thumbnails"], ["Hold Space + drag", "Move the document (pan)"]]],
   ["View", [["Ctrl+= / Ctrl+-", "Zoom in / out"], ["Ctrl+Wheel", "Zoom"], ["Ctrl+0", "Fit width"], ["R", "Rotate"], ["N", "Night reading"], ["F11", "Fullscreen"]]],
-  ["Annotate", [["V", "Select"], ["H", "Highlight"], ["D", "Draw"], ["T", "Text"], ["G", "Sign"], ["Ctrl+Z", "Undo"],
-    ["Ctrl+Y / Ctrl+Shift+Z", "Redo"], ["Delete", "Delete selected annotation"]]],
+  // v1.26 (D21): E og I er med, og det fremgår, at værktøjstasterne kun virker i «Rediger».
+  ["Edit", [["E", "Switch between Læs and Rediger"], ["Ctrl+Z", "Undo"], ["Ctrl+Y / Ctrl+Shift+Z", "Redo"]]],
+  ["Tools (only in Rediger)", [["V", "Select"], ["H", "Highlight"], ["D", "Draw"], ["T", "Text"], ["I", "Insert image"], ["G", "Sign"],
+    ["Delete", "Delete selected item"]]],
+  ["Selected content (only in Rediger)", [["Enter", "Edit selected text"], ["Arrow keys", "Move selected item"],
+    ["Shift+Arrow keys", "Move in larger steps"], ["Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste"]]],
   ["General", [["?", "Keyboard shortcuts"], ["Esc", "Close dialog, search or fullscreen"]]],
 ];
 

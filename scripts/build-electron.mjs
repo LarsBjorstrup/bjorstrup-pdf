@@ -1,5 +1,6 @@
 // Compiles the Electron main and preload scripts to CommonJS with esbuild.
 import * as esbuild from "esbuild";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -11,7 +12,8 @@ export function electronBuildOptions({ testBuild = false } = {}) {
     absWorkingDir: root,
     entryPoints: { main: "electron/main.ts", preload: "electron/preload.ts" },
     outdir: testBuild ? "dist-electron-test" : "dist-electron",
-    ...(testBuild ? { define: { __BJPDF_TEST_BUILD__: "true" } } : {}),
+    // v1.26: produktbygningen får flaget false, så esbuild fjerner testbygningens kode og dens stier.
+    define: { __BJPDF_TEST_BUILD__: testBuild ? "true" : "false" },
     outExtension: { ".js": ".cjs" },
     bundle: true,
     platform: "node",
@@ -21,7 +23,8 @@ export function electronBuildOptions({ testBuild = false } = {}) {
     // electron is provided by the runtime; electron-updater ships in node_modules.
     // The sandboxed preload only requires "electron".
     external: ["electron", "electron-updater"],
-    sourcemap: true,
+    // v1.26: ingen kildekort i produktet (de rummer kildekode og kommentarer).
+    sourcemap: testBuild,
     legalComments: "none",
     logLevel: "info",
   };
@@ -29,5 +32,7 @@ export function electronBuildOptions({ testBuild = false } = {}) {
 
 const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (invokedDirectly) {
+  // Gamle .map-filer fra tidligere bygninger må ikke blive liggende.
+  rmSync(path.join(root, "dist-electron"), { recursive: true, force: true });
   await esbuild.build(electronBuildOptions());
 }

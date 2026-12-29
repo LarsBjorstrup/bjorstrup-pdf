@@ -20,6 +20,45 @@ const EDITIONS: Record<Edition, { label: string; note: string }> = {
   browser: { label: "Browser", note: "The browser edition is updated when the page is reloaded." },
 };
 
+// v1.26 (D22, RED-107/108): kort oversigt. De fulde tekster står i THIRD-PARTY-NOTICES og hentes først ved behov.
+const THIRD_PARTY: Array<[string, string]> = [
+  ["PDFium", "BSD-3-Clause, Apache-2.0"],
+  ["@embedpdf/pdfium", "MIT"],
+  ["Components inside PDFium (FreeType, zlib, libjpeg-turbo, libpng, ICU and others)", "various"],
+  ["PDF.js with its decoders, CMaps and fonts", "Apache-2.0 and others"],
+  ["React", "MIT"],
+  ["electron-updater and its dependencies", "MIT and others"],
+  ["Electron and Chromium", "MIT and others"],
+];
+
+function ThirdPartySection({ desktop }: { desktop: boolean }) {
+  const [notices, setNotices] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const toggle = (): void => {
+    setOpen(!open);
+    if (notices === null) {
+      import("../../../THIRD-PARTY-NOTICES.md?raw").then((m) => setNotices(m.default), () => setNotices("The license texts could not be loaded."));
+    }
+  };
+  return (
+    <section className="about-section" aria-labelledby="third-party-heading" data-testid="about-third-party">
+      <h3 id="third-party-heading">Third-party software</h3>
+      <ul className="muted small about-licenses">
+        {THIRD_PARTY.map(([name, license]) => <li key={name}>{name} – {license}</li>)}
+      </ul>
+      <p className="muted small">
+        {desktop
+          ? "Full license texts and copyright notices are in THIRD-PARTY-NOTICES.txt in the application folder. "
+          : "Full license texts and copyright notices are in THIRD-PARTY-NOTICES, shown below. "}
+        Portions of this software are copyright © The FreeType Project (www.freetype.org). All rights reserved.
+        This software is based in part on the work of the Independent JPEG Group.
+      </p>
+      <button type="button" className="btn small" aria-expanded={open} onClick={toggle}>{open ? "Hide license texts" : "Show license texts"}</button>
+      {open && <pre className="about-notices" tabIndex={0} aria-label="THIRD-PARTY-NOTICES" data-testid="about-notices">{notices ?? "Loading…"}</pre>}
+    </section>
+  );
+}
+
 function statusText(s: UpdateStatus | null): string {
   if (!s) return "";
   switch (s.state) {
@@ -222,6 +261,8 @@ export function AboutDialog({ platform, dirty = false, onClose, notify }: AboutD
         </p>
         <button type="button" className="btn" onClick={() => void forget()}>Forget saved signature</button>
       </section>
+
+      <ThirdPartySection desktop={platform.isDesktop} />
 
       {platform.isDesktop && (
         <section className="about-section" aria-labelledby="program-heading">

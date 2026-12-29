@@ -176,6 +176,7 @@
 }
 
 .sig-camera {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -183,7 +184,10 @@
 
 .sig-video {
   width: 100%;
-  max-height: 260px;
+  /* v1.26 (D20): fanepanelet er 290 px. Videoen giver plads til knaprækken (8 px luft + knappens højde,
+     som følger skriftstørrelsen) og fokusrammen, så «Capture» er helt synlig uden at rulle. */
+  flex: none;
+  max-height: min(260px, calc(290px - 8px - 6px - calc(28 / 13 * 1rem)));
   border-radius: 6px;
   background: #000;
   object-fit: contain;
