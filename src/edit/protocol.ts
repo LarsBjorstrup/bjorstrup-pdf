@@ -41,9 +41,8 @@ export interface BlockInfo {
 export interface ProbeResult {
   pages: number;
   /**
-   * D16: antal signaturfelter der faktisk bærer en signatur (Contents, ByteRange, SubFilter,
-   * Time, Reason eller DocMDP). Tomme felter tæller ikke. Ved tvivl tælles feltet (fejler lukket).
-   * Negativ værdi = fejl fra PDFium.
+   * D16, D24, D25: antal faktiske signaturer i hele felthierarkiet og i /Perms. Tomme felter tæller ikke.
+   * Ved tvivl tælles feltet (fejler lukket). Negativ værdi = fejl fra PDFium (kun krypterede filer).
    */
   signatures: number;
   encrypted: boolean;

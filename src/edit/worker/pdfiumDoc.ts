@@ -1,5 +1,6 @@
 import { blockInfo, blockOfKey, build, extractModel, type PageAccess } from "./paragraph";
 import { fixTrailerSize } from "./xrefSize";
+import { hasRawByteRange, scanSignatures } from "./signatureScan";
 import type { BlockInfo, BlockResult } from "../protocol";
 import {
   EditWorkerError,
@@ -180,28 +181,6 @@ type Rgba = [number, number, number, number];
 const FPDF_INCREMENTAL = 1;
 /** RED-071 (Bossman 14.12.2026): Gem og Gem som skriver hele filen igen, så fjernet indhold er fysisk væk. */
 const FPDF_NO_INCREMENTAL = 2;
-
-/**
- * D16: sikkerhedsnet for signaturer, som PDFiums gettere ikke ser, fx når /V ligger på et underfelt
- * (/Kids) under et /FT /Sig-felt. En rigtig signatur har /ByteRange og /SubFilter uden for objektstreams.
- * Navne med #xx-kodning genkendes også.
- */
-function hasRawSignatureMarker(bytes: Uint8Array): boolean {
-  const dec = new TextDecoder("latin1");
-  const CHUNK = 1 << 20;
-  for (let at = 0; at < bytes.length; at += CHUNK) {
-    const s = dec.decode(bytes.subarray(at, at + CHUNK + 64));
-    if (s.includes("/ByteRange") || s.includes("/SubFilter")) return true;
-    if (s.includes("#")) {
-      for (const m of s.matchAll(/\/[A-Za-z0-9#]{9,30}/g)) {
-        if (!m[0].includes("#")) continue;
-        const name = m[0].replace(/#([0-9A-Fa-f]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
-        if (name.startsWith("/ByteRange") || name.startsWith("/SubFilter")) return true;
-      }
-    }
-  }
-  return false;
-}
 /** #12: unedited pages beyond this many are closed again (wasm memory otherwise grows with every page listed). */
 const MAX_LOADED_PAGES = 32;
 /** FPDF_TEXTRENDERMODE_INVISIBLE (RED-022). */
@@ -1096,12 +1075,35 @@ export class PdfiumEngine {
   }
 
   /**
-   * D16: FPDF_GetSignatureCount tæller alle /FT /Sig-felter, også tomme. Her tælles kun felter
-   * med Contents, ByteRange, SubFilter, Time, Reason eller DocMDP. Ved tvivl (håndtag 0, manglende
-   * API eller undtagelse) tælles feltet som signeret. Negativt antal returneres uændret.
-   * Ser alle felter tomme ud, men står der spor af en signatur i filen, tælles den som signeret.
+   * D16, D24, D25: FPDF_GetSignatureCount ser kun felter på øverste niveau og tæller også tomme felter.
+   * Derfor gennemgås hele felthierarkiet i filen (signatureScan). Kan strukturen ikke læses, prøves
+   * PDFiums omskrevne udgave. Lykkes heller ikke det, bruges PDFiums tal og et rå /ByteRange-tjek.
    */
   private signatureCount(doc: number, bytes: Uint8Array): number {
+    const m = this.m;
+    // Krypterede filer afvises alligevel; her bevares den hidtidige opførsel.
+    if (m.EPDF_IsEncrypted(doc)) return this.pdfiumSignatures(doc);
+    let n = scanSignatures(bytes);
+    let alt: Uint8Array | null = null;
+    if (n === null) {
+      try {
+        alt = new Uint8Array(this.saveDoc(doc, FPDF_NO_INCREMENTAL));
+        n = scanSignatures(alt);
+      } catch {
+        n = null;
+      }
+    }
+    if (n !== null && n > 0) return n;
+    // PDFiums egen læsning af felterne på øverste niveau er et ekstra værn.
+    const own = this.pdfiumSignatures(doc);
+    if (own > 0) return own;
+    // Den omskrevne fil har pakket objektstrømme ud, så /ByteRange kan ses dér.
+    if (n === null) return hasRawByteRange(bytes) || (alt !== null && hasRawByteRange(alt)) ? 1 : 0;
+    return 0;
+  }
+
+  /** Signaturer på øverste niveau ifølge PDFium. Ved tvivl tælles feltet som signeret. */
+  private pdfiumSignatures(doc: number): number {
     const m = this.m;
     const total = m.FPDF_GetSignatureCount(doc);
     if (!(total > 0)) return total;
@@ -1127,7 +1129,7 @@ export class PdfiumEngine {
         // Alt andet end et sikkert 0 tæller som "til stede".
         if (!sig || getMdp.call(m, sig) !== 0 || probes.some((f) => f.call(m, sig, 0, 0) !== 0)) signed++;
       }
-      return signed === 0 && hasRawSignatureMarker(bytes) ? 1 : signed;
+      return signed;
     } catch {
       return total;
     }

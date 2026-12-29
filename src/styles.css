@@ -152,6 +152,9 @@ kbd { font-family: inherit; font-size: calc(11 / 13 * 1rem); padding: 1px 6px; b
 /* v1.26 (D14): pdf.js regner med content-box på .page. Med border-box æder den 9 px kant af sidebilledet,
    mens tekst-, link- og annoteringslagene beholder fuld størrelse, så de vises forskudt. */
 .pdfViewer .page { border-image: none; box-sizing: content-box; }
+/* v1.26 (D26): pdf.js regner også med content-box på stempel- og friteksteditorer. Ellers æder den 2 px kant
+   af indholdet. .inkEditor og .signatureEditor har klassen .draw og skal blive border-box; .highlightEditor har ingen kant. */
+.annotationEditorLayer :is(.stampEditor, .freeTextEditor):not(.draw) { box-sizing: content-box; }
 /* v1.26 (D18): pdf.js' ikonknapper i den lille værktøjslinje tegner ikonet som ::before (inline-block).
    Arvet skrift fra editoren skubber ikonet ud af knappen. */
 :is(.annotationEditorLayer, .textLayer) .editToolbar .buttons button.basic { font-size: 0; line-height: 0; }
