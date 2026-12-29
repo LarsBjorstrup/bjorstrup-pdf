@@ -416,6 +416,8 @@ export default function App({
     dropPasswordPrompt(seq);
     if (seq !== openSeq.current) return false;
     const meta: FileMeta = { path: loaded.path, name: loaded.name, size: loaded.size, readOnly: loaded.readOnly, mtimeMs: loaded.mtimeMs };
+    // O21: originalen er den fil, der blev åbnet.
+    copyOrigin.current = { seq, path: meta.path, name: meta.name, saved: false };
     setFileMeta(meta);
     const v = c.getViewState();
     setSpread(v.spread);
@@ -695,7 +697,7 @@ export default function App({
     const c = ctrlRef.current;
     const meta = fileRef.current;
     const ec = editRef.current;
-    if (!c?.pdfDocument || !meta || !ec?.needsCopyCheck(c.hasPendingAnnotations() || c.hasUnsavedChanges())) return null;
+    if (!c?.pdfDocument || !meta || !ec?.needsCopyCheck()) return null;
     const seq = openSeq.current;
     let policy: DocPolicy | null;
     try {
@@ -748,7 +750,8 @@ export default function App({
       if (stale()) return true;
       c.markSaved(out.seq);
       if (platform.isDesktop) {
-        rule.origin.saved = true;
+        // En uændret kopi er gemt uden oplysning om følgerne, så den første ændring skal stadig igennem dialogen.
+        rule.origin.saved = out.facts.changed;
         adoptSavedAs(result.path, result.mtimeMs);
       }
       notify(platform.isDesktop ? `Saved as ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
@@ -807,7 +810,8 @@ export default function App({
     const rule = await copyRule();
     if (seq !== openSeq.current || fileRef.current !== meta) return false;
     // Originalen overskrives aldrig. En kopi, der er gemt i denne omgang, kan opdateres efter det sædvanlige spørgsmål.
-    if (rule && !c.hasPendingAnnotations() && !c.hasUnsavedChanges()) {
+    // O22: hasPendingAnnotations() er også sand for gemte noter, så kun ikke-gemte ændringer tæller.
+    if (rule && !c.hasUnsavedChanges()) {
       notify("There are no changes to save.", "info");
       return true;
     }

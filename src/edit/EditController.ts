@@ -415,10 +415,10 @@ export class EditController {
    * v1.27 (D17): skal ændringer i dokumentet gemmes som en ny fil? Undersøger kun dokumenter med tegn på
    * beskyttelse eller formularfelter, så almindelige PDF'er gemmes som før.
    */
-  /** true, når copyPolicy() kan give et svar uden at undersøge noget. */
-  needsCopyCheck(changed: boolean): boolean {
+  /** false, når det allerede er afgjort, at dokumentet gemmes som hidtil. O22: gælder også uden ændringer. */
+  needsCopyCheck(): boolean {
     if (this.contentEdited || this.policy === null) return false;
-    return this.policy ? isCopyOnly(this.policy) : changed;
+    return this.policy ? isCopyOnly(this.policy) : true;
   }
 
   copyPolicy(): Promise<DocPolicy | null> {

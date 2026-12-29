@@ -131,12 +131,13 @@ describe("D17: EditController", () => {
     await ctl.enter();
     expect(calls).toEqual(["annot:true"]);
     await ctl.closeDocument();
-    expect(ctl.needsCopyCheck(false)).toBe(false);
+    expect(ctl.needsCopyCheck()).toBe(true);
   });
   it("almindelige dokumenter undersøges ikke ved gemning", async () => {
     const { ctl, calls } = setup(base);
-    expect(ctl.needsCopyCheck(false)).toBe(false);
+    expect(ctl.needsCopyCheck()).toBe(true);
     expect(await ctl.copyPolicy()).toBeNull();
+    expect(ctl.needsCopyCheck()).toBe(false);
     expect(calls).toEqual([]);
   });
   it("formular med tomt signaturfelt gemmes som før", async () => {
@@ -151,7 +152,7 @@ describe("D17: EditController", () => {
     const { ctl } = setup(new Error("x"), { ...none, form: true });
     await ctl.enter();
     await ctl.exit();
-    expect(ctl.needsCopyCheck(true)).toBe(true);
+    expect(ctl.needsCopyCheck()).toBe(true);
   });
   it("fejler undersøgelsen, beskyttes en mulig signatur", async () => {
     const { ctl } = setup(new Error("x"), { ...none, byteRange: true });

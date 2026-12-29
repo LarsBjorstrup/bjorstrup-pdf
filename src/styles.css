@@ -143,7 +143,10 @@ kbd { font-family: inherit; font-size: calc(11 / 13 * 1rem); padding: 1px 6px; b
 /* ---- workspace ---- */
 .workspace { flex: 1; min-height: 0; display: flex; position: relative; }
 .reading { position: relative; flex: 1; min-width: 0; background: var(--reading); }
-.viewer-container { position: absolute; inset: 0; overflow: auto; outline: none; }
+/* v1.27 (D27): pdf.js giver en markeret annotering z-index 100000. isolation holder alle lag i dokumentet inde i
+   visningen, så annoteringer, håndtag og deres værktøjer aldrig ligger over menuer, popovers, værktøjslinjer,
+   sidepaneler eller dialoger. Rækkefølgen inde i dokumentet er uændret. */
+.viewer-container { position: absolute; inset: 0; overflow: auto; outline: none; isolation: isolate; }
 .viewer-container.folio-night { background: #1a1a1a; }
 /* Ø7 (v1.08): mellemrum holdt nede = flyt; flyttesymbolet over hele visningen, også over sider og værktøjslag. */
 .viewer-container.space-pan, .viewer-container.space-pan * { cursor: move !important; user-select: none; }
