@@ -42,6 +42,12 @@ export default function SignatureFlow({ host, open, onClose }: SignatureFlowProp
   });
 
   const setPhase = useCallback((next: Phase) => {
+    // v1.27: en tidligere markeret annotering slippes, når en ny underskrift påbegyndes.
+    // Andet kald, fordi pdf.js' første kun afslutter en fritekst, der er ved at blive skrevet.
+    if (next !== "closed") {
+      hostRef.current.viewer.unselectEditors();
+      hostRef.current.viewer.unselectEditors();
+    }
     phaseRef.current = next;
     setPhaseState(next);
   }, []);

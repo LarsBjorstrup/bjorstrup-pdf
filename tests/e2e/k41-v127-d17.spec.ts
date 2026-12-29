@@ -130,9 +130,7 @@ test("D17: adgangskodebeskyttet PDF kan annoteres og underskrives, og kopien er 
 
   // Kopien kan opdateres bagefter; originalen er stadig urørt.
   const first = sha256File(d.out);
-  await pick(d.page, "Tegn");
-  const pg = (await d.page.locator(".page canvas").first().boundingBox())!;
-  await drag(d.page, pg.x + pg.width * 0.2, pg.y + pg.height * 0.3, pg.x + pg.width * 0.5, pg.y + pg.height * 0.3);
+  await sign(d.page);
   await expect(d.page.locator(".stampEditor")).toHaveCount(3);
   await d.page.keyboard.press("Control+s");
   await d.page.getByTestId("overwrite-confirm").click();
