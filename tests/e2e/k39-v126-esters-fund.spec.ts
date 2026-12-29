@@ -303,11 +303,13 @@ test("D16: en formular med tomt signaturfelt kan underskrives", async () => {
   expect((await inspectPdf(file)).annots.filter((a) => a.subtype === "Stamp")).toHaveLength(1);
 });
 
-test("D16: en ægte digital signatur afvises stadig", async () => {
+test("D16: en ægte digital signatur spærrer stadig for indholdsredigering", async () => {
   const page = await open(FIX("korpus/04-signeret.pdf"));
   await page.getByRole("button", { name: "Rediger", exact: true }).click();
   await expect(page.getByText("This PDF is digitally signed.", { exact: false })).toBeVisible();
-  await expect(page.locator(".tool-pill")).toHaveCount(0);
+  // v1.27 (D17): kun annoteringer og underskrift.
+  await expect(page.locator(".tool-pill").getByRole("button", { name: "Underskrift", exact: true })).toBeVisible();
+  await expect(page.locator(".tool-pill").getByRole("button", { name: "Nyt billede", exact: true })).toHaveCount(0);
 });
 
 // ---- D18 ----

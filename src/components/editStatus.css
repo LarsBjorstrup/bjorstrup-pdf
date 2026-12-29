@@ -14,3 +14,7 @@
   box-shadow: var(--shadow);
   pointer-events: none;
 }
+
+/* v1.27 (D17): følgerne af at gemme en beskyttet eller signeret PDF som ny fil. */
+.save-copy-list { margin: 0.5rem 0 0; padding-left: 1.2rem; }
+.save-copy-list li + li { margin-top: 0.4rem; }

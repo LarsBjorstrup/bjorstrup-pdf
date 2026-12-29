@@ -66,6 +66,8 @@ export interface Platform {
    */
   chooseSaveAsPath?(defaultName: string, currentPath: string | null): Promise<string | null>;
   exportCopy(bytes: Uint8Array, defaultName: string, currentPath: string | null): Promise<SaveResult | null>;
+  /** v1.27 (D17): skriver en ny fil og afviser at erstatte `protectPath`. null = annulleret. */
+  writeCopy?(kind: "saveAs" | "export", bytes: Uint8Array, defaultName: string, currentPath: string | null, protectPath: string | null): Promise<SaveResult | null>;
   /** Write without a dialog (tests). */
   writeTo(path: string, bytes: Uint8Array, mode: SaveMode): Promise<SaveResult>;
   getSettings(): Promise<Settings>;
@@ -144,6 +146,11 @@ function createElectronPlatform(api: FolioApi): Platform {
       return target ? target.path : null;
     },
     exportCopy: (bytes, name, current) => withDialog("export", bytes, name, current),
+    writeCopy: async (kind, bytes, defaultName, currentPath, protectPath) => {
+      const target = await api.saveDialog({ defaultName, kind, defaultDirectory: dirname(currentPath) });
+      if (!target) return null;
+      return api.saveFile(protectPath ? { path: target.path, bytes, mode: kind, protectPath } : { path: target.path, bytes, mode: kind });
+    },
     writeTo,
     getSettings: () => api.getSettings(),
     setSettings: (patch) => api.setSettings(patch),

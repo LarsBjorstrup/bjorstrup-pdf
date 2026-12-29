@@ -1,6 +1,6 @@
 // PDF file IO for the main process: validated reads and crash-safe saves.
 import { constants as fsConstants } from "node:fs";
-import { access, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { access, open, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
@@ -85,6 +85,30 @@ export async function readPdf(filePath: string): Promise<ReadFileResult> {
     mtimeMs,
     readOnly: !(await isWritable(filePath)),
   };
+}
+
+/** v1.27 (D17): peger to stier på samme fil? Dækker store/små bogstaver på Windows samt hårde og symbolske links. */
+export async function isSameFile(a: string, b: string, platform: string = process.platform): Promise<boolean> {
+  const key = (p: string): string => (platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  if (key(a) === key(b)) return true;
+  const real = async (p: string): Promise<string> => {
+    try {
+      return await realpath(p);
+    } catch {
+      try {
+        return path.join(await realpath(path.dirname(p)), path.basename(p));
+      } catch {
+        return p;
+      }
+    }
+  };
+  if (key(await real(a)) === key(await real(b))) return true;
+  try {
+    const [x, y] = await Promise.all([stat(a, { bigint: true }), stat(b, { bigint: true })]);
+    return x.ino !== 0n && x.ino === y.ino && x.dev === y.dev;
+  } catch {
+    return false; // målet findes ikke endnu
+  }
 }
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

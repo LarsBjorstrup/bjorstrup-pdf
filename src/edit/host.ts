@@ -19,6 +19,8 @@ export function createEditHost(viewer: ViewerController, opts: EditHostOptions):
     // Review N1: workeren overtager bufferen, så viewerens egne bytes må aldrig sendes direkte.
     getBaselineBytes: async () => (viewer.hasPendingAnnotations() ? viewer.saveBytes() : (await viewer.currentBytes()).slice()),
     password: () => opts.password(),
+    docSignals: () => viewer.docSignals(),
+    loadedBytes: () => viewer.currentBytes(),
     pageCount: () => viewer.pagesCount,
     // #15: geometri er tilgængelig, også mens siden tegnes; viewport læses levende.
     getPageView: (pageIndex: number): PageViewLike | null => {

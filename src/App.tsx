@@ -4,6 +4,8 @@ import { DocInfoDialog } from "./components/dialogs/DocInfoDialog";
 import { FontDialog } from "./components/dialogs/FontDialog";
 import { MissingFileDialog } from "./components/dialogs/MissingFileDialog";
 import { OverwriteDialog } from "./components/dialogs/OverwriteDialog";
+import { SaveCopyDialog } from "./components/dialogs/SaveCopyDialog";
+import { afterCopyText, copyConsequences, copyName, type DocPolicy, type OutputFacts } from "./edit/docPolicy";
 import { PasswordDialog } from "./components/dialogs/PasswordDialog";
 import { ShortcutsDialog } from "./components/dialogs/ShortcutsDialog";
 import { UnsavedDialog } from "./components/dialogs/UnsavedDialog";
@@ -161,7 +163,12 @@ export default function App({
   const editActive = edit?.active ?? false;
   const editPaused = edit?.paused ?? false;
   const editInsertMode = edit?.insertMode ?? "select";
-  const pdfiumActive = editActive && !editPaused;
+  const annotOnly = editActive && !!edit?.annotOnly;
+  const pdfiumActive = editActive && !editPaused && !annotOnly;
+  // v1.27 (D17): originalen bag et beskyttet eller signeret dokument, husket for dette åbne dokument.
+  const copyOrigin = useRef<{ seq: number; path: string | null; name: string; saved: boolean } | null>(null);
+  const [copyPrompt, setCopyPrompt] = useState<{ name: string; lines: string[] } | null>(null);
+  const copyResolver = useRef<((ok: boolean) => void) | null>(null);
   const replaceImgInputRef = useRef<HTMLInputElement | null>(null);
   const addImgInputRef = useRef<HTMLInputElement | null>(null);
   const editUndo = useStableCallback(() => { void editRef.current?.undo(); });
@@ -198,6 +205,7 @@ export default function App({
     const ec = editRef.current;
     if (!imgFile || !ec) return;
     try {
+      ctrlRef.current?.cancelAutoSwitch(true);
       await ec.resumeFromAnnotations();
       if (!ec.state().active || ec.state().paused) return;
       ec.setInsertMode("select");
@@ -291,7 +299,8 @@ export default function App({
     };
   }, [scheduleSession, penError]);
 
-  const editToast = useStableCallback((m: string, kind?: "info" | "error") => notify(m, kind ?? "info"));
+  // v1.27 (D17): forklaringen ved begrænset redigering står længere end en almindelig besked.
+  const editToast = useStableCallback((m: string, kind?: "info" | "error") => notify(m, kind ?? "info", editRef.current?.state().annotOnly ? 9000 : undefined));
   useEffect(() => {
     if (!controller) return undefined;
     const ec = new EditController(createEditHost(controller, {
@@ -419,6 +428,8 @@ export default function App({
     dropPasswordPrompt(seq);
     if (seq !== openSeq.current) return false;
     const meta: FileMeta = { path: loaded.path, name: loaded.name, size: loaded.size, readOnly: loaded.readOnly, mtimeMs: loaded.mtimeMs, converted: loaded.converted };
+    // O21: originalen er den fil, der blev åbnet (for en konverteret fil den oprindelige fil).
+    copyOrigin.current = { seq, path: meta.path, name: meta.converted?.sourceName ?? meta.name, saved: false };
     setFileMeta(meta);
     const v = c.getViewState();
     setSpread(v.spread);
@@ -704,10 +715,97 @@ export default function App({
     resolve?.(choice);
   };
 
+  // ---- v1.27 (D17): beskyttede og signerede PDF'er gemmes som en ny fil ----
+  const askCopy = (name: string, lines: string[]): Promise<boolean> =>
+    new Promise((resolve) => {
+      copyResolver.current?.(false);
+      copyResolver.current = resolve;
+      setCopyPrompt({ name, lines });
+    });
+  const answerCopy = (ok: boolean): void => {
+    const resolve = copyResolver.current;
+    copyResolver.current = null;
+    setCopyPrompt(null);
+    resolve?.(ok);
+  };
+  /** null = gem som hidtil. */
+  const copyRule = async (): Promise<{ policy: DocPolicy; origin: { seq: number; path: string | null; name: string; saved: boolean } } | null> => {
+    const c = ctrlRef.current;
+    const meta = fileRef.current;
+    const ec = editRef.current;
+    if (!c?.pdfDocument || !meta || !ec?.needsCopyCheck()) return null;
+    const seq = openSeq.current;
+    let policy: DocPolicy | null;
+    try {
+      policy = await ec.copyPolicy();
+    } catch {
+      if (seq !== openSeq.current) return null;
+      throw new Error("The document could not be checked for protection or digital signatures. Nothing was saved.");
+    }
+    if (!policy || seq !== openSeq.current) return null;
+    if (copyOrigin.current?.seq !== seq) copyOrigin.current = { seq, path: meta.path, name: meta.converted?.sourceName ?? meta.name, saved: false };
+    return { policy, origin: copyOrigin.current };
+  };
+  const prepareCopy = async (c: ViewerController): Promise<{ bytes: Uint8Array; seq: number; facts: OutputFacts } | null> => {
+    const snap = await getSnapshot();
+    if (!snap) return null;
+    try {
+      const m = await c.measureOutput(snap.bytes, c.hasPendingAnnotations());
+      return { ...m, seq: snap.seq };
+    } catch (err) {
+      notify(`The document could not be prepared for saving${err instanceof Error ? `: ${err.message}` : "."}`, "error");
+      return null;
+    }
+  };
+  const reportCopy = (policy: DocPolicy, facts: OutputFacts): void => {
+    const text = afterCopyText(policy, facts);
+    if (text) notify(text, "info", 7000);
+  };
+  const writeCopy = async (kind: "saveAs" | "export", rule: NonNullable<Awaited<ReturnType<typeof copyRule>>>): Promise<boolean> => {
+    const c = ctrlRef.current;
+    const meta = fileRef.current;
+    if (!c?.pdfDocument || !meta) return false;
+    const seq = openSeq.current;
+    const stale = (): boolean => seq !== openSeq.current || fileRef.current !== meta;
+    const out = await prepareCopy(c);
+    if (!out || stale()) return false;
+    const lines = out.facts.changed ? copyConsequences(rule.policy, out.facts) : [];
+    if (lines.length > 0 && (!(await askCopy(rule.origin.name, lines)) || stale())) return false;
+    const name = !out.facts.changed ? `${stem(meta.name)} (copy).pdf` : copyName(rule.origin.name);
+    const result = platform.writeCopy
+      ? await platform.writeCopy(kind, out.bytes, name, originOf(meta), rule.origin.path)
+      : await (kind === "export" ? platform.exportCopy(out.bytes, name, meta.path) : platform.saveAs(out.bytes, name, meta.path));
+    if (!result) return false;
+    if (failed(result)) {
+      notify(saveErrorText(result), "error");
+      return false;
+    }
+    if (kind === "export") {
+      notify(platform.isDesktop ? `Exported a copy to ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
+    } else {
+      if (stale()) return true;
+      c.markSaved(out.seq);
+      if (platform.isDesktop) {
+        // En uændret kopi er gemt uden oplysning om følgerne, så den første ændring skal stadig igennem dialogen.
+        rule.origin.saved = out.facts.changed;
+        adoptSavedAs(result.path, result.mtimeMs);
+      }
+      notify(platform.isDesktop ? `Saved as ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
+    }
+    reportCopy(rule.policy, out.facts);
+    return true;
+  };
+
   const saveAsInner = useStableCallback(async (chosenPath?: string): Promise<boolean> => {
     const c = ctrlRef.current;
     const meta = fileRef.current;
     if (!c?.pdfDocument || !meta) return false;
+    if (chosenPath === undefined) {
+      const before = openSeq.current;
+      const rule = await copyRule();
+      if (before !== openSeq.current) return false;
+      if (rule) return writeCopy("saveAs", rule);
+    }
     // v1.22 (runde 2, P3-9): samme tegn på «andet dokument» som i saveInner (genindlæsning udskifter pdf.js-dokumentet).
     const seq = openSeq.current;
     const snap = await getSnapshot();
@@ -745,6 +843,15 @@ export default function App({
     const meta = fileRef.current;
     if (!c?.pdfDocument || !meta) return false;
     const seq = openSeq.current;
+    const rule = await copyRule();
+    if (seq !== openSeq.current || fileRef.current !== meta) return false;
+    // Originalen overskrives aldrig. En kopi, der er gemt i denne omgang, kan opdateres efter det sædvanlige spørgsmål.
+    // O22: hasPendingAnnotations() er også sand for gemte noter, så kun ikke-gemte ændringer tæller.
+    if (rule && !c.hasUnsavedChanges()) {
+      notify("There are no changes to save.", "info");
+      return true;
+    }
+    if (rule && (!rule.origin.saved || !meta.path || meta.readOnly)) return writeCopy("saveAs", rule);
     if (!meta.path || meta.readOnly) {
       if (meta.path) notify("This file is read-only. Choose where to save a copy.", "info");
       // v1.22 (Opus v1.22 P2-1): vælg stien først, så en annulleret filvælger ikke lægger teksten i feltet ind.
@@ -777,6 +884,22 @@ export default function App({
         return true;
       }
     }
+    if (rule) {
+      if (choice === "saveAs") return writeCopy("saveAs", rule);
+      const out = await prepareCopy(c);
+      if (!out || seq !== openSeq.current || fileRef.current !== meta) return false;
+      const res = await platform.save(meta.path, out.bytes, meta.name, meta.mtimeMs);
+      if (failed(res)) {
+        notify(saveErrorText(res), "error");
+        return false;
+      }
+      if (seq !== openSeq.current || fileRef.current !== meta) return true;
+      c.markSaved(out.seq);
+      setFileMeta({ ...meta, mtimeMs: res.mtimeMs });
+      notify(`Saved ${meta.name}`, "success");
+      reportCopy(rule.policy, out.facts);
+      return true;
+    }
     if (choice === "saveAs") return saveAsInner(chosen);
     const snap = await getSnapshot();
     if (!snap) return false;
@@ -797,6 +920,13 @@ export default function App({
   const exportCopyInner = useStableCallback(async () => {
     const meta = fileRef.current;
     if (!ctrlRef.current?.pdfDocument || !meta) return;
+    const before = openSeq.current;
+    const rule = await copyRule();
+    if (before !== openSeq.current) return;
+    if (rule) {
+      await writeCopy("export", rule);
+      return;
+    }
     const bytes = (await getSnapshot())?.bytes;
     if (!bytes) return;
     const result = await platform.exportCopy(bytes, `${stem(meta.name)} (copy).pdf`, originOf(meta));
@@ -956,7 +1086,15 @@ export default function App({
     if (!c?.pdfDocument) return;
     const ec = editRef.current;
     const seq = ++toolSeq.current;
+    // v1.27 (D30): brugerens valg går forud for et ventende automatisk skift.
+    c.cancelAutoSwitch(name === "select" || (name === "text" && !ec?.state().annotOnly));
     if (ec?.state().active) {
+      if (ec.state().annotOnly && (name === "select" || name === "text")) {
+        // v1.27 (D17): «Vælg» er almindelig markering, og «Ny tekst» er en tekstannotering.
+        setSignatureOpen(false);
+        c.setTool(name).catch(() => notify("That tool is not available right now.", "error"));
+        return;
+      }
       if (name === "select") {
         setSignatureOpen(false);
         void (async () => {
@@ -1001,7 +1139,7 @@ export default function App({
   });
   const triggerAddImage = useStableCallback(() => {
     const ec = editRef.current;
-    if (!ec?.state().active) return;
+    if (!ec?.state().active || ec.state().annotOnly) return;
     setSignatureOpen(false);
     // Klik synkront på filvælgeren, så Chromium aldrig blokerer brugeraktiveringen; resume kører i onChange.
     addImgInputRef.current?.click();
@@ -1021,10 +1159,11 @@ export default function App({
     setSignatureOpen(false); // review M5: altid lukket, også når et tryk vender en lukning til en åbning
     const hadUndo = ctrlRef.current?.editorState.canUndo ?? false;
     toolSeq.current++;
+    ctrlRef.current.cancelAutoSwitch();
     const r = await ec.toggle();
     if (!ec.state().active) void ctrlRef.current?.setTool("select").catch(() => undefined);
     if (r && !r.ok && r.refused && lastToast.current !== r.refused) notify(r.refused, "error");
-    if (r?.ok && hadUndo && ec.state().active) notify("Annotation undo history is cleared when you edit page content.", "info");
+    if (r?.ok && hadUndo && ec.state().active && !ec.state().annotOnly) notify("Annotation undo history is cleared when you edit page content.", "info");
   });
   const setToolParam = useStableCallback(<K extends keyof ToolParams>(key: K, value: ToolParams[K]) => {
     const c = ctrlRef.current;
@@ -1246,9 +1385,11 @@ export default function App({
       signaturesOn: (pageIndex: number) => controller.signatureCount(pageIndex),
       onPlaced: (pageIndex: number, before: number) => {
         const c = controller;
-        void c.setTool("move").then(async () => {
+        const switched = c.setTool("move");
+        const current = c.toolChoice();
+        void switched.then(async () => {
           // Editoren oprettes asynkront; prøv igen, til den kan markeres (højst ca. 1,5 s).
-          for (let n = 0; n < 30; n++) {
+          for (let n = 0; n < 30 && current(); n++) {
             if (c.selectLastSignature(pageIndex, before)) return;
             await new Promise((r) => window.setTimeout(r, 50));
           }
@@ -1259,9 +1400,10 @@ export default function App({
   );
 
   // v1.25: i «Vælg» skifter et tryk på en underskrift eller markering til «Vælg og flyt» og markerer den.
+  const annotSelect = annotOnly && editor.tool === "select";
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || !pdfiumActive || signatureOpen) return undefined;
+    if (!el || !(pdfiumActive || annotSelect) || signatureOpen) return undefined;
     // D12: et træk er tekstmarkering, ikke et klik. Først et tryk uden bevægelse (slip) skifter til «Vælg og flyt»,
     // så et træk hen over tekst inde i en tegnet ramme markerer teksten og bliver i «Vælg».
     let press: { id: number; x: number; y: number; moved: boolean } | null = null;
@@ -1285,7 +1427,7 @@ export default function App({
       if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > (e.pointerType === "mouse" ? 4 : 8)) return;
       const c = ctrlRef.current;
       if (!c?.pdfDocument) return;
-      void c.activateAnnotationAt(p.x, p.y).then((hit) => {
+      void c.activateAnnotationAt(p.x, p.y, annotSelect).then((hit) => {
         if (hit) void editRef.current?.pauseForAnnotations();
       }).catch(() => undefined);
     };
@@ -1299,7 +1441,7 @@ export default function App({
       window.removeEventListener("pointerup", onUp, true);
       window.removeEventListener("pointercancel", onUp, true);
     };
-  }, [controller, pdfiumActive, signatureOpen]);
+  }, [controller, pdfiumActive, annotSelect, signatureOpen]);
 
   const activeTool: ToolName = signatureOpen ? "signature" : editor.tool;
   const toolbarProps = (toolParams: ToolParams) => ({
@@ -1307,7 +1449,7 @@ export default function App({
     canUndo: pdfiumActive ? (edit?.canUndo ?? false) : editor.canUndo,
     canRedo: pdfiumActive ? (edit?.canRedo ?? false) : editor.canRedo,
     dirty: editor.dirty, night, theme: themePref, fullscreen,
-    printing: printing !== null, actions, editActive, editPaused, editInsertMode,
+    printing: printing !== null, actions, editActive, editPaused, annotOnly, editInsertMode,
     imageSelected: pdfiumActive && Boolean(edit?.selectedId) && edit?.selectedType === "image",
     canDelete: pdfiumActive ? Boolean(edit?.selectedId) : editor.hasSelection,
     onToggleEdit: () => void toggleEdit(),
@@ -1431,12 +1573,15 @@ export default function App({
             void removeFromRecent(entry);
           }} />
       )}
-      {pending && overwriteName === null && (
+      {pending && overwriteName === null && copyPrompt === null && (
         <UnsavedDialog name={file?.name ?? "this document"} reason={pending.kind} busy={pendingBusy}
           onSave={() => void resolvePending("save")} onDiscard={() => void resolvePending("discard")}
           onCancel={() => void resolvePending("cancel")} />
       )}
       {recoveredText !== null && <RecoveredTextDialog text={recoveredText} onClose={() => setRecoveredText(null)} />}
+      {copyPrompt !== null && (
+        <SaveCopyDialog name={copyPrompt.name} lines={copyPrompt.lines} onContinue={() => answerCopy(true)} onCancel={() => answerCopy(false)} />
+      )}
       {overwriteName !== null && (
         <OverwriteDialog name={overwriteName} onOverwrite={() => answerOverwrite("overwrite")}
           onSaveAs={() => answerOverwrite("saveAs")} onCancel={() => answerOverwrite("cancel")} />
