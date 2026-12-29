@@ -1,0 +1,16 @@
+{
+  "id": "libreoffice",
+  "name": "LibreOffice",
+  "version": "26.8.3.1",
+  "file": "LibreOffice_26.8.3.1_Win_x86-64.msi",
+  "altFile": "LibreOffice_26.8.3_Win_x86-64.msi",
+  "sha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+  "urls": [
+    "https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi",
+    "https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/win/x86_64/LibreOffice_26.8.3.1_Win_x86-64.msi"
+  ],
+  "downloadMB": 359,
+  "installedKB": 1600000,
+  "requiredFreeMB": 2600,
+  "source": "https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/src/"
+}

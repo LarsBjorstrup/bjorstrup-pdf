@@ -19,8 +19,8 @@ import { initStartLog, startLog, startLogError } from "./startLog";
 import { GROK_ROOT, MOVED_PATHS, isOnC, testDataPaths, testDataRoot } from "./testDataCore";
 import { allowTestHooks, debugEnvNames, debugSwitchNames, hasDebugSwitch, isCompiledTestBuild, testSavePath } from "./testModeCore";
 import { UpdaterService } from "./updater";
+import { Modules } from "./modules";
 import {
-  findPdfInArgv,
   isAllowedRequestUrl,
   isTrustedUrl,
   isVideoOnlyMediaRequest,
@@ -149,7 +149,14 @@ const settings = new SettingsStore(path.join(app.getPath("userData"), "folio-set
 
 let mainWindow: BrowserWindow | null = null;
 let updater: UpdaterService | null = null;
-let pendingLaunchPath: string | null = findPdfInArgv(process.argv.slice(1), process.cwd(), existsSync);
+// Optional format modules (Word, text, ...). Loaded only when needed.
+const modulesDir = installDirFor(edition, { execPath: process.execPath, appPath: app.getAppPath(), env: process.env, platform: process.platform });
+const formatModules = new Modules({
+  edition, appDir: modulesDir, userData: app.getPath("userData"), locale: () => app.getSystemLocale(),
+  hasUninstaller: () => edition === "installed" && !!modulesDir && existsSync(path.join(modulesDir, `Uninstall ${APP_DISPLAY_NAME}.exe`)),
+  testEnv: isTest ? process.env : undefined,
+});
+let pendingLaunchPath: string | null = formatModules.findInArgv(process.argv.slice(1), process.cwd());
 let rendererReady = false;
 let forceClose = false;
 /** v1.09 (E9): siden lytter på lukkeanmodninger. Før det (og efter genindlæsning/nedbrud) kan intet være ugemt. */
@@ -403,6 +410,7 @@ function createWindow(): void {
     settings.flushSync();
   });
   win.on("closed", () => {
+    formatModules.cancel();
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -411,6 +419,7 @@ function createWindow(): void {
   // ikke underrammer, ikke navigation i samme dokument), nulstilles vagten. En blokeret eller mislykket
   // navigation lader det gamle dokument og vagten være.
   win.webContents.on("did-navigate", () => {
+    formatModules.cancel();
     closeGuardReady = false;
     closeGuard.reset();
   });
@@ -447,24 +456,25 @@ function registerIpc(up: UpdaterService): void {
   });
 
   handle(IPC.openFileDialog, async (): Promise<PathResult | null> => {
-    const options: OpenDialogOptions = {
-      title: "Open PDF",
-      properties: ["openFile"],
-      filters: [{ name: "PDF documents", extensions: ["pdf"] }],
-    };
+    const options: OpenDialogOptions = { ...(await formatModules.dialogOptions()), properties: ["openFile"] };
     const win = liveWindow();
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
-    const valid = result.canceled ? null : validatePdfPath(result.filePaths[0]);
+    const valid = result.canceled ? null : formatModules.validate(result.filePaths[0]);
     return valid ? { path: valid } : null;
   });
 
-  handle(IPC.readFile, async (raw): Promise<ReadFileResult> => {
+  handle(IPC.readFile, async (raw, options): Promise<ReadFileResult> => {
+    // Converted files never enter docPaths, so the original cannot be overwritten.
+    const conversion = formatModules.open(raw, options);
+    if (conversion) return conversion;
     const filePath = validatePdfPath(raw);
     if (!filePath) return { ok: false, error: "invalid", message: "Only PDF files can be opened." };
     const result = await readPdf(filePath);
     if (result.ok) docPaths.add(grantKey(result.path));
     return result;
   });
+
+  listen(IPC.cancelConversion, () => formatModules.cancel());
 
   handle(IPC.saveFile, async (raw): Promise<SaveResult> => {
     const request = validateSaveRequest(raw);
@@ -745,13 +755,13 @@ if (!app.requestSingleInstanceLock()) {
     } else if (!win.isVisible()) {
       focusWhenShown = true;
     }
-    const filePath = findPdfInArgv(argv.slice(1), workingDirectory, existsSync);
+    const filePath = formatModules.findInArgv(argv.slice(1), workingDirectory);
     if (filePath) deliverPath(filePath);
     else if (!focusWhenShown) focusWindow();
   });
   app.on("open-file", (event, filePath) => {
     event.preventDefault();
-    const valid = validatePdfPath(filePath);
+    const valid = formatModules.validate(filePath);
     if (valid && existsSync(valid)) deliverPath(valid);
   });
   app.on("web-contents-created", (_event, contents) => hardenContents(contents));
@@ -762,6 +772,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("will-quit", () => {
     if (boundsTimer) clearTimeout(boundsTimer);
     boundsTimer = null;
+    formatModules.dispose();
     updater?.dispose();
     settings.flushSync();
   });

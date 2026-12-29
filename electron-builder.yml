@@ -47,7 +47,8 @@ nsis:
   include: build/installer.nsh
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico
-  oneClick: true
+  # Assisted so the user can choose optional format modules (build/modules.nsh); still per user.
+  oneClick: false
   perMachine: false
   allowElevation: true
   createDesktopShortcut: true

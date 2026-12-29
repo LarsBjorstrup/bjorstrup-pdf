@@ -1,0 +1,6 @@
+{
+  "group": "Office documents",
+  "label": "Microsoft Word (.docx, .doc)",
+  "description": "Opens Word documents close to the original layout. Uses LibreOffice.",
+  "sizeKB": 300
+}

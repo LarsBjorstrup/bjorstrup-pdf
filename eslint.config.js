@@ -5,6 +5,7 @@ export default [
   {
     ignores: [
       "dist/**",
+      "dist-modules/**",
       "dist-electron/**",
       "dist-test/**",
       "dist-electron-test/**",

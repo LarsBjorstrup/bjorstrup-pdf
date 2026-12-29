@@ -87,3 +87,7 @@ Se BYGGEVEJLEDNING.md.
 | tests/unit, tests/e2e | Tests |
 | tests/packaged | Kontrol af de pakkede udgaver (N7: fjernfejlfinding; STYRBAR-eksport uden dialog) |
 | scripts/ | Byg, udvikling og test-PDF'er |
+
+## Formatmoduler
+
+Se [docs/FORMATMODULER.md](docs/FORMATMODULER.md) for Word- og tekstmodulerne, standardvalg og installation til den portable udgave.

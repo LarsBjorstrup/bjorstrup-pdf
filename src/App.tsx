@@ -30,6 +30,7 @@ import type { SplitState } from "./lib/splitter";
 import { applyTheme, resolveTheme, useSystemDark } from "./lib/theme";
 import { applyUiFont, sanitizeUiFontSize } from "./lib/uiFont";
 import { getPlatform } from "./platform";
+import { isPdfPath, type ConvertedInfo } from "./shared/formats";
 import type { LoadedFile } from "./platform";
 import { printDocument } from "./print/printDocument";
 import { PRODUCT_NAME, type CloseReason, type SaveResult, type ThemePreference, type ToolName, type UiFont, type UiFontSize } from "./shared/api";
@@ -44,10 +45,13 @@ import { PasswordCancelledError, ViewerController, isAbortError, requiresPasswor
 import type { EditorState, PasswordReason, ToolParams, ViewState } from "./viewer/ViewerController";
 
 const SignatureFlow = lazy(() => import("./signature/SignatureFlow"));
+const ConversionOptionsDialog = lazy(() => import("./conversion/ConversionOptionsDialog"));
 
 type View = "library" | "loading" | "document" | "error";
 type InitialView = Partial<ViewState>;
-interface FileMeta { path: string | null; name: string; size: number; readOnly: boolean; mtimeMs?: number }
+interface FileMeta { path: string | null; name: string; size: number; readOnly: boolean; mtimeMs?: number; converted?: ConvertedInfo }
+/** Where the document came from: the PDF itself, or the original of a converted file. */
+const originOf = (m: FileMeta): string | null => m.path ?? m.converted?.sourcePath ?? null;
 type Pending = { kind: CloseReason; id: number } | { kind: "action"; run: () => void };
 interface PasswordPrompt { reason: PasswordReason; name: string; checking: boolean; attempt: number }
 type OverwriteChoice = "overwrite" | "saveAs" | "cancel";
@@ -91,6 +95,7 @@ export default function App({
   const [file, setFile] = useState<FileMeta | null>(null);
   const fileRef = useRef<FileMeta | null>(null);
   const [loadingName, setLoadingName] = useState<string | null>(null);
+  const [converting, setConverting] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [pageCount, setPageCount] = useState(0);
@@ -117,7 +122,7 @@ export default function App({
   const [uiFont, setUiFont] = useState(initialUiFont);
   const [uiFontSize, setUiFontSize] = useState(initialUiFontSize);
   const [fullscreen, setFullscreen] = useState(false);
-  const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | "font" | null>(null);
+  const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | "font" | "conversion" | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   // v1.22 (Opus v1.22 P3-5): tekst, der ikke kunne lægges ind og ikke kunne kopieres, vises i sin helhed.
   const [recoveredText, setRecoveredText] = useState<string | null>(null);
@@ -230,6 +235,10 @@ export default function App({
     sessionTimer.current = 0;
     const c = ctrlRef.current;
     const meta = fileRef.current;
+    if (c?.pdfDocument && meta?.converted) {
+      const v = c.getViewState();
+      await updateRecent(meta.converted.sourcePath, { page: v.page, scale: v.scale, rotation: v.rotation, spread: v.spread });
+    }
     if (!c?.pdfDocument || !meta?.path) {
       await patchSession(documentOpen ? { sidebarOpen: sidebarRef.current } : { sidebarOpen: sidebarRef.current, documentOpen: false });
       return;
@@ -312,7 +321,7 @@ export default function App({
     platform.setTitleBarTheme(theme);
   }, [platform, theme]);
   useEffect(() => {
-    document.title = file ? `${editor.dirty ? "● " : ""}${file.name} – ${PRODUCT_NAME}` : PRODUCT_NAME;
+    document.title = file ? `${editor.dirty ? "● " : ""}${file.converted?.sourceName ?? file.name} – ${PRODUCT_NAME}` : PRODUCT_NAME;
   }, [file, editor.dirty]);
   useEffect(() => {
     void platform.isFullscreen().then(setFullscreen);
@@ -353,14 +362,16 @@ export default function App({
   // ---- opening documents ----
   const recordRecent = useStableCallback(async (meta: FileMeta, signal: AbortSignal) => {
     const c = ctrlRef.current;
-    if (!meta.path || !c?.pdfDocument) return;
+    const key = originOf(meta);
+    if (!key || !c?.pdfDocument) return;
     const doc = c.pdfDocument;
-    const prev = await getRecentEntry(meta.path);
+    const prev = await getRecentEntry(key);
     if (signal.aborted || c.pdfDocument !== doc) return; // review-fund 10
     const v = c.getViewState();
     await putRecent({
-      path: meta.path, name: meta.name, lastOpened: Date.now(), page: v.page, scale: v.scale, rotation: v.rotation,
-      spread: v.spread, thumbnail: c.encrypted ? null : prev?.thumbnail ?? null, size: meta.size,
+      path: key, name: meta.converted?.sourceName ?? meta.name, lastOpened: Date.now(), page: v.page, scale: v.scale, rotation: v.rotation,
+      spread: v.spread, thumbnail: c.encrypted ? null : prev?.thumbnail ?? null, size: meta.converted?.sourceSize ?? meta.size,
+      ...(meta.converted?.options.length ? { conversion: Object.fromEntries(meta.converted.options.map((o) => [o.id, o.value])) } : {}),
     });
     void refreshRecent();
     await delay(800); // let the visible pages render first
@@ -370,7 +381,7 @@ export default function App({
       const canvas = await c.renderThumbnail(1, 180, signal);
       const thumbnail = canvasToThumbnail(canvas);
       canvas.width = canvas.height = 0;
-      if (thumbnail && !signal.aborted && c.pdfDocument === doc) await updateRecent(meta.path, { thumbnail });
+      if (thumbnail && !signal.aborted && c.pdfDocument === doc) await updateRecent(key, { thumbnail });
       void refreshRecent();
     } catch (err) {
       if (!isAbortError(err)) console.warn("Bjorstrup-PDF: recent thumbnail failed", err);
@@ -407,7 +418,7 @@ export default function App({
     }
     dropPasswordPrompt(seq);
     if (seq !== openSeq.current) return false;
-    const meta: FileMeta = { path: loaded.path, name: loaded.name, size: loaded.size, readOnly: loaded.readOnly, mtimeMs: loaded.mtimeMs };
+    const meta: FileMeta = { path: loaded.path, name: loaded.name, size: loaded.size, readOnly: loaded.readOnly, mtimeMs: loaded.mtimeMs, converted: loaded.converted };
     setFileMeta(meta);
     const v = c.getViewState();
     setSpread(v.spread);
@@ -421,6 +432,10 @@ export default function App({
       void recordRecent(meta, ac.signal);
       void flushSession(true);
     } else {
+      if (meta.converted) {
+        void recordRecent(meta, ac.signal);
+        if (meta.converted.notice) notify(meta.converted.notice, "info");
+      }
       void flushSession(false);
     }
     return true;
@@ -439,12 +454,19 @@ export default function App({
       openAbort.current?.abort();
       const previous: View = ctrlRef.current?.pdfDocument ? "document" : "library";
       setLoadingName(displayName);
+      setConverting(platform.isDesktop && !isPdfPath(displayName));
       setView("loading");
       let loaded: LoadedFile;
       try {
         loaded = await load();
+        if (seq === openSeq.current) setConverting(false);
       } catch (err) {
         if (seq !== openSeq.current) return false;
+        setConverting(false);
+        if ((err as { code?: string }).code === "cancelled") {
+          setView(previous);
+          return false;
+        }
         // L-341: kalderen kan selv håndtere fejlen (fx "File not found"-dialogen); ellers toast som hidtil.
         if (!onLoadError?.(err)) notify(openErrorText(err, displayName), "error");
         if (!ctrlRef.current?.pdfDocument) void flushSession(false);
@@ -453,8 +475,9 @@ export default function App({
       }
       if (seq !== openSeq.current) return false;
       let view = initial;
-      if (view === undefined && loaded.path) {
-        const entry = await getRecentEntry(loaded.path);
+      const origin = loaded.path ?? loaded.converted?.sourcePath;
+      if (view === undefined && origin) {
+        const entry = await getRecentEntry(origin);
         view = entry ? viewFromEntry(entry) : null;
       }
       if (seq !== openSeq.current) return false;
@@ -468,6 +491,8 @@ export default function App({
 
   const goToLibrary = useStableCallback(async () => {
     openSeq.current++;
+    platform.cancelConversion?.();
+    setConverting(false);
     openAbort.current?.abort();
     dropPasswordPrompt();
     setSignatureOpen(false);
@@ -491,7 +516,7 @@ export default function App({
   const openRecent = useStableCallback((entry: RecentEntry) =>
     guard(() => {
       setMissing(null);
-      void openFrom(() => platform.readPath(entry.path), entry.name, viewFromEntry(entry), true, (err) => {
+      void openFrom(() => platform.readPath(entry.path, entry.conversion), entry.name, viewFromEntry(entry), true, (err) => {
         if (!isNotFoundError(err)) return false;
         setMissing(entry);
         return true;
@@ -509,7 +534,15 @@ export default function App({
       void (async () => {
         let picked: LoadedFile | null;
         try {
-          picked = await platform.openDialog();
+          if (platform.pickPath) {
+            const chosen = await platform.pickPath();
+            if (!chosen) return;
+            if (!isPdfPath(chosen)) {
+              await openPath(chosen);
+              return;
+            }
+            picked = await platform.readPath(chosen);
+          } else picked = await platform.openDialog();
         } catch (err) {
           notify(openErrorText(err, "The file"), "error");
           return;
@@ -597,7 +630,9 @@ export default function App({
       depth = 0;
       setDragging(false);
       if (document.querySelector('[aria-modal="true"]')) return;
-      const dropped = Array.from(e.dataTransfer?.files ?? []).find(isPdfFile);
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      // On desktop a non-PDF goes to the format modules, which also explain when one is missing.
+      const dropped = files.find(isPdfFile) ?? (platform.isDesktop ? files[0] : undefined);
       if (!dropped) {
         notify("Only PDF files can be opened.", "error");
         return;
@@ -649,7 +684,7 @@ export default function App({
   const adoptSavedAs = useStableCallback((path: string, mtimeMs?: number) => {
     const meta = fileRef.current;
     if (!meta) return;
-    const next: FileMeta = { ...meta, path, name: basename(path), readOnly: false, mtimeMs };
+    const next: FileMeta = { ...meta, path, name: basename(path), readOnly: false, mtimeMs, converted: undefined };
     setFileMeta(next);
     void recordRecent(next, openAbort.current?.signal ?? new AbortController().signal);
     void flushSession(true);
@@ -678,7 +713,7 @@ export default function App({
     const snap = await getSnapshot();
     if (!snap) return false;
     const bytes = snap.bytes;
-    const result = chosenPath !== undefined ? await platform.writeTo(chosenPath, bytes, "saveAs") : await platform.saveAs(bytes, meta.name, meta.path);
+    const result = chosenPath !== undefined ? await platform.writeTo(chosenPath, bytes, "saveAs") : await platform.saveAs(bytes, meta.name, originOf(meta));
     if (!result) return false;
     if (failed(result)) {
       notify(saveErrorText(result), "error");
@@ -715,7 +750,7 @@ export default function App({
       // v1.22 (Opus v1.22 P2-1): vælg stien først, så en annulleret filvælger ikke lægger teksten i feltet ind.
       let chosen: string | undefined;
       if (commitOpenText && platform.chooseSaveAsPath) {
-        const picked = await platform.chooseSaveAsPath(meta.name, meta.path);
+        const picked = await platform.chooseSaveAsPath(meta.name, originOf(meta));
         if (picked === null || seq !== openSeq.current || fileRef.current !== meta) return false;
         chosen = picked;
       }
@@ -764,7 +799,7 @@ export default function App({
     if (!ctrlRef.current?.pdfDocument || !meta) return;
     const bytes = (await getSnapshot())?.bytes;
     if (!bytes) return;
-    const result = await platform.exportCopy(bytes, `${stem(meta.name)} (copy).pdf`, meta.path);
+    const result = await platform.exportCopy(bytes, `${stem(meta.name)} (copy).pdf`, originOf(meta));
     if (!result) return;
     if (failed(result)) {
       notify(saveErrorText(result), "error");
@@ -1077,6 +1112,7 @@ export default function App({
     shortcuts: () => setDialog("shortcuts"),
     about: () => setDialog("about"),
     font: () => setDialog("font"),
+    conversionOptions: () => setDialog("conversion"),
   };
 
   useShortcuts(
@@ -1275,11 +1311,12 @@ export default function App({
     imageSelected: pdfiumActive && Boolean(edit?.selectedId) && edit?.selectedType === "image",
     canDelete: pdfiumActive ? Boolean(edit?.selectedId) : editor.hasSelection,
     onToggleEdit: () => void toggleEdit(),
+    conversionLabel: file?.converted?.options.length ? file.converted.optionsLabel : undefined,
   });
 
   return (
     <div className={`app${night ? " night" : ""}${fullscreen ? " is-fullscreen" : ""}`}>
-      {!fullscreen && <TitleBar title={file?.name ?? (view === "loading" ? loadingName : null)} dirty={editor.dirty} />}
+      {!fullscreen && <TitleBar title={file?.converted?.sourceName ?? file?.name ?? (view === "loading" ? loadingName : null)} dirty={editor.dirty} />}
       {chrome && params && <Toolbar {...toolbarProps(params)} />}
       {docOpen && editActive && (
         <>
@@ -1331,7 +1368,12 @@ export default function App({
               {!booting && (
                 <>
                   <span className="spinner" aria-hidden="true" />
-                  <span>{loadingName ? `Opening ${loadingName}…` : "Opening…"}</span>
+                  {converting ? (
+                    <>
+                      <span>Converting {loadingName} to PDF…</span>
+                      <button type="button" className="btn small" onClick={() => platform.cancelConversion?.()}>Cancel</button>
+                    </>
+                  ) : <span>{loadingName ? `Opening ${loadingName}…` : "Opening…"}</span>}
                 </>
               )}
             </div>
@@ -1369,6 +1411,15 @@ export default function App({
           checking={passwordPrompt.checking} onSubmit={(pw) => answerPassword(pw)} onCancel={() => answerPassword(null)} />
       )}
       {dialog === "info" && controller && file && docOpen && <DocInfoDialog controller={controller} file={file} onClose={() => setDialog(null)} />}
+      {dialog === "conversion" && file?.converted && docOpen && (
+        <Suspense fallback={null}>
+          <ConversionOptionsDialog info={file.converted} onClose={() => setDialog(null)} onApply={(options) => {
+            const source = file.converted!;
+            setDialog(null);
+            guard(() => void openFrom(() => platform.readPath(source.sourcePath, options), source.sourceName));
+          }} />
+        </Suspense>
+      )}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
       {dialog === "about" && <AboutDialog platform={platform} dirty={controller?.isDirty() ?? false} notify={notify} onClose={() => setDialog(null)} />}
       {dialog === "font" && <FontDialog value={uiFont} size={uiFontSize} onChange={(f) => void changeUiFont(f)} onChangeSize={(sz) => void changeUiFontSize(sz)} onClose={() => setDialog(null)} />}

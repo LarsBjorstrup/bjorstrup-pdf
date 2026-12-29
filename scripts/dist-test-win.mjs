@@ -39,6 +39,8 @@ run("npx", ["vite", "build", "--outDir", "dist-test", "--emptyOutDir"], {
   VITE_BJPDF_PRODUCT_NAME: "Bjorstrup-PDF TEST",
 });
 await esbuild.build(electronBuildOptions({ testBuild: true }));
+// Format modules for the test build: a standalone setup placed next to the test exe.
+run(process.execPath, ["scripts/build-module-setup.mjs", path.join(TEST_DIR, "release")]);
 
 const outDir = path.join(TEST_DIR, "release");
 fs.mkdirSync(outDir, { recursive: true });

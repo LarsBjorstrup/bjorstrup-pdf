@@ -1,0 +1,5 @@
+Bjorstrup-PDF plain text module
+
+Copyright (c) 2026 Lars Bjørstrup.
+This module contains no third-party code. It uses the Chromium engine that is part of
+Bjorstrup-PDF; see THIRD-PARTY-NOTICES.txt and LICENSES.chromium.html in the program folder.

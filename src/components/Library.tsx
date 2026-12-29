@@ -51,7 +51,7 @@ export function Library({ recent, isDesktop, onOpen, onOpenRecent, onRemove, onF
                       <span className="recent-meta muted">{folderOf(entry.path)}</span>
                       {/* v1.11: metadata i monospace med et lille filtype-mærke. */}
                       <span className="recent-meta recent-mono muted">
-                        <span className="type-badge" aria-hidden="true">PDF</span>
+                        <span className="type-badge" aria-hidden="true">{/\.pdf$/i.test(entry.path) ? "PDF" : (entry.path.split(".").pop() ?? "").toUpperCase()}</span>
                         {formatDate(entry.lastOpened)} · p. {entry.page}{entry.size ? ` · ${formatBytes(entry.size)}` : ""}
                       </span>
                     </span>

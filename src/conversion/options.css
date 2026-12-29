@@ -1,0 +1,4 @@
+.conv-options { display: flex; flex-direction: column; gap: 1rem; margin-top: 1rem; }
+.conv-option { display: flex; flex-direction: column; gap: 0.35rem; }
+.conv-option select { width: 100%; min-height: var(--control, 2.2rem); padding: 0.3rem 0.5rem; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); }
+.conv-note { font-size: 0.9rem; }

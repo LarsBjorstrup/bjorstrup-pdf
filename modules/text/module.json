@@ -1,0 +1,129 @@
+{
+  "apiVersion": 1,
+  "id": "text",
+  "name": "Plain text",
+  "version": "1.0.0",
+  "entry": "module.cjs",
+  "formats": [
+    {
+      "id": "text",
+      "label": "Text files",
+      "extensions": [
+        "txt"
+      ]
+    }
+  ],
+  "optionsLabel": "Text encoding and layout",
+  "options": [
+    {
+      "id": "encoding",
+      "label": "Text encoding",
+      "default": "auto",
+      "choices": [
+        {
+          "value": "auto",
+          "label": "Automatic"
+        },
+        {
+          "value": "utf-8",
+          "label": "UTF-8"
+        },
+        {
+          "value": "windows-1252",
+          "label": "Western European (Windows-1252)"
+        },
+        {
+          "value": "iso-8859-15",
+          "label": "Western European (ISO-8859-15)"
+        },
+        {
+          "value": "utf-16le",
+          "label": "UTF-16 LE (Windows “Unicode”)"
+        },
+        {
+          "value": "utf-16be",
+          "label": "UTF-16 BE"
+        },
+        {
+          "value": "ibm850",
+          "label": "DOS Western European (CP850)"
+        },
+        {
+          "value": "ibm865",
+          "label": "DOS Nordic (CP865)"
+        },
+        {
+          "value": "macintosh",
+          "label": "Mac Roman"
+        },
+        {
+          "value": "windows-1250",
+          "label": "Central European (Windows-1250)"
+        },
+        {
+          "value": "windows-1257",
+          "label": "Baltic (Windows-1257)"
+        },
+        {
+          "value": "windows-1251",
+          "label": "Cyrillic (Windows-1251)"
+        },
+        {
+          "value": "windows-1253",
+          "label": "Greek (Windows-1253)"
+        },
+        {
+          "value": "windows-1254",
+          "label": "Turkish (Windows-1254)"
+        },
+        {
+          "value": "shift_jis",
+          "label": "Japanese (Shift JIS)"
+        },
+        {
+          "value": "gbk",
+          "label": "Chinese Simplified (GBK)"
+        },
+        {
+          "value": "big5",
+          "label": "Chinese Traditional (Big5)"
+        },
+        {
+          "value": "euc-kr",
+          "label": "Korean (EUC-KR)"
+        }
+      ]
+    },
+    {
+      "id": "font",
+      "label": "Font",
+      "default": "mono",
+      "choices": [
+        {
+          "value": "mono",
+          "label": "Fixed width"
+        },
+        {
+          "value": "sans",
+          "label": "Proportional"
+        }
+      ]
+    },
+    {
+      "id": "orientation",
+      "label": "Page orientation",
+      "default": "portrait",
+      "choices": [
+        {
+          "value": "portrait",
+          "label": "Portrait"
+        },
+        {
+          "value": "landscape",
+          "label": "Landscape"
+        }
+      ]
+    }
+  ],
+  "timeoutMs": 90000
+}

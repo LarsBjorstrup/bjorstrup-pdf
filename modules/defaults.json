@@ -1,0 +1,5 @@
+{
+  "_comment": "Which modules are ticked by default in the installer. Edit here, then run: npm run modules:generate",
+  "text": true,
+  "word": false
+}

@@ -1,0 +1,17 @@
+[
+  {
+    "id": "word",
+    "name": "Microsoft Word",
+    "extensions": [
+      "docx",
+      "doc"
+    ]
+  },
+  {
+    "id": "text",
+    "name": "Plain text",
+    "extensions": [
+      "txt"
+    ]
+  }
+]

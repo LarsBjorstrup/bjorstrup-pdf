@@ -39,6 +39,8 @@ export interface ToolbarActions {
   about(): void;
   /** v1.05: dialogen "Interface font" (aktiv også uden åbent dokument). */
   font(): void;
+  /** Options of the format module that opened this document, e.g. text encoding. */
+  conversionOptions?(): void;
 }
 
 export interface ToolbarProps {
@@ -68,6 +70,7 @@ export interface ToolbarProps {
   editInsertMode: "select" | "addText";
   /** v1.17: et PDFium-billede er markeret (viser kontekstknappen Udskift billede). */
   imageSelected: boolean;
+  conversionLabel?: string;
   /** v1.17: noget er markeret (objekt eller annotering) og kan slettes. */
   canDelete: boolean;
   onToggleEdit(): void;
@@ -215,6 +218,7 @@ export function Toolbar(p: ToolbarProps) {
                 {item(`Theme: ${theme.label}`, theme.icon, a.cycleTheme, { narrow: true })}
                 {item(p.fullscreen ? "Exit fullscreen" : "Fullscreen", "expand", a.toggleFullscreen, { shortcut: "F11", narrow: true })}
                 <div className="menu-sep" role="separator" />
+                {p.conversionLabel && a.conversionOptions && item(`${p.conversionLabel}…`, "file", a.conversionOptions, { disabled: !on })}
                 {item("Font…", "text", a.font)}
                 {item("Document information", "info", a.info, { disabled: !on })}
                 {item("Keyboard shortcuts", "keyboard", a.shortcuts, { shortcut: "?" })}

@@ -1,0 +1,6 @@
+{
+  "group": "Text and data",
+  "label": "Plain text (.txt)",
+  "description": "Opens plain text files with automatic encoding detection.",
+  "sizeKB": 20
+}

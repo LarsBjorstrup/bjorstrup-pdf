@@ -17,6 +17,7 @@
   },
   "include": [
     "electron/**/*.ts",
+    "modules/**/*.ts",
     "tests/**/*.ts",
     "src/shared/**/*.ts",
     "src/lib/**/*.ts",

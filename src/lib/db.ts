@@ -14,6 +14,8 @@ export interface RecentEntry {
   /** Small JPEG data URL (≤ 30 KB) or null. */
   thumbnail: string | null;
   size: number;
+  /** Choices made for a file opened through a format module. */
+  conversion?: Record<string, string>;
 }
 
 export interface SessionState {

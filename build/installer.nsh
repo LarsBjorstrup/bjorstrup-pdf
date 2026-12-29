@@ -33,6 +33,22 @@
   ${SKIP}:
 !macroend
 
+!include "${BUILD_RESOURCES_DIR}\modules.nsh"
+
+; Assisted installer, but always for the current user as before.
+!macro customInstallMode
+  StrCpy $isForceCurrentInstall "1"
+!macroend
+
+!ifndef BUILD_UNINSTALLER
+!macro customPageAfterChangeDir
+  !insertmacro BJM_PAGE
+!macroend
+!macro customInit
+  !insertmacro BJM_INIT
+!macroend
+!endif
+
 !macro customInstall
   WriteRegStr SHELL_CONTEXT "Software\Classes\${BJPDF_PROGID}" "" "PDF document"
   WriteRegStr SHELL_CONTEXT "Software\Classes\${BJPDF_PROGID}\DefaultIcon" "" "$appExe,0"
@@ -43,9 +59,11 @@
   !insertmacro BJPDF_ClearOrphanOpenWith "${BJPDF_LEGACY_PROGID}" bjpdf_inst_legacy_ow
   !insertmacro BJPDF_ClearOrphanDefault "${BJPDF_LEGACY_PROGID}" bjpdf_inst_legacy
   !insertmacro BJPDF_NotifyAssoc
+  !insertmacro BJM_INSTALL
 !macroend
 
 !macro customUnInstall
+  !insertmacro BJM_UNINSTALL
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.pdf\OpenWithProgids" "${BJPDF_PROGID}"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\${BJPDF_PROGID}"
   ReadRegStr $R9 SHELL_CONTEXT "Software\Classes\.pdf" ""

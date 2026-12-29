@@ -14,6 +14,7 @@ import type {
   UpdateStatus,
 } from "../shared/api";
 import type { UninstallInfo, UninstallOutcome } from "../shared/api";
+import { isPdfPath, type ConvertedInfo } from "../shared/formats";
 import { DEFAULT_UI_FONT_SIZE, migrateUiFontSize, sanitizeUiFont, sanitizeUiFontSize } from "../lib/uiFont";
 
 /** A PDF loaded into memory. `path` is null for browser files. */
@@ -26,6 +27,8 @@ export interface LoadedFile {
   readOnly: boolean;
   /** Filens ændringstid ved indlæsning (bruges til at opdage ændringer fra andre programmer). */
   mtimeMs?: number;
+  /** Set when another format was converted to PDF; path is then null. */
+  converted?: ConvertedInfo;
 }
 
 export class FileOpenError extends Error {
@@ -46,8 +49,11 @@ export interface Platform {
   getLaunchFile(): Promise<string | null>;
   /** File picker. null when cancelled. */
   openDialog(): Promise<LoadedFile | null>;
+  /** Desktop: the chosen path without reading it, so a conversion can show progress. */
+  pickPath?(): Promise<string | null>;
+  cancelConversion?(): void;
   /** Throws FileOpenError. */
-  readPath(path: string): Promise<LoadedFile>;
+  readPath(path: string, options?: Record<string, string>): Promise<LoadedFile>;
   /** Dropped File: read via its local path on desktop, in memory in the browser. */
   readDroppedFile(file: File): Promise<LoadedFile>;
   /** Explicit Save over `path` (temp file + rename on desktop; download in browser). */
@@ -97,9 +103,10 @@ export function dirname(path: string | null): string | undefined {
 }
 
 function createElectronPlatform(api: FolioApi): Platform {
-  const readPath = async (path: string): Promise<LoadedFile> => {
-    const r = await api.readFile(path);
+  const readPath = async (path: string, options?: Record<string, string>): Promise<LoadedFile> => {
+    const r = await api.readFile(path, options);
     if (!r.ok) throw new FileOpenError(r.error, r.message);
+    if (r.converted) return { path: null, name: r.name, bytes: r.bytes, size: r.size, readOnly: true, converted: r.converted };
     return { path: r.path, name: r.name, bytes: r.bytes, size: r.size, readOnly: r.readOnly, mtimeMs: r.mtimeMs };
   };
   const writeTo = (path: string, bytes: Uint8Array, mode: SaveMode): Promise<SaveResult> => api.saveFile({ path, bytes, mode });
@@ -117,10 +124,13 @@ function createElectronPlatform(api: FolioApi): Platform {
       const picked = await api.openFileDialog();
       return picked ? readPath(picked.path) : null;
     },
+    pickPath: async () => (await api.openFileDialog())?.path ?? null,
+    cancelConversion: () => api.cancelConversion(),
     readPath,
     readDroppedFile: async (file) => {
       const path = api.getPathForFile(file);
       if (path) return readPath(path);
+      if (!isPdfPath(file.name) && file.type !== "application/pdf") throw new FileOpenError("invalid", "Save the file to this computer first, then open it from there.");
       const bytes = new Uint8Array(await file.arrayBuffer());
       return { path: null, name: file.name, bytes, size: bytes.byteLength, readOnly: true };
     },

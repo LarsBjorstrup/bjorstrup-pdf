@@ -5,7 +5,7 @@ import { Modal } from "../Modal";
 
 interface DocInfoDialogProps {
   controller: ViewerController;
-  file: { name: string; path: string | null; size: number };
+  file: { name: string; path: string | null; size: number; converted?: { sourcePath: string; moduleName: string } };
   onClose(): void;
 }
 
@@ -31,9 +31,10 @@ export function DocInfoDialog({ controller, file, onClose }: DocInfoDialogProps)
   };
   const rows: Array<[string, string]> = [
     ["File name", file.name],
-    ["Location", file.path ?? "Opened in the browser"],
+    ["Location", file.path ?? (file.converted ? "Not saved yet" : "Opened in the browser")],
     ["File size", formatBytes(file.size)],
   ];
+  if (file.converted) rows.splice(2, 0, ["Converted from", `${file.converted.sourcePath} (${file.converted.moduleName})`]);
   if (info) {
     rows.push(
       ["Pages", String(info.pageCount)],

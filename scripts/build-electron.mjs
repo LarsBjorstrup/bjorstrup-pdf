@@ -10,10 +10,17 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export function electronBuildOptions({ testBuild = false } = {}) {
   return {
     absWorkingDir: root,
-    entryPoints: { main: "electron/main.ts", preload: "electron/preload.ts" },
+    entryPoints: { main: "electron/main.ts", preload: "electron/preload.ts", },
     outdir: testBuild ? "dist-electron-test" : "dist-electron",
     // v1.26: produktbygningen får flaget false, så esbuild fjerner testbygningens kode og dens stier.
-    define: { __BJPDF_TEST_BUILD__: testBuild ? "true" : "false" },
+    define: {
+      __BJPDF_TEST_BUILD__: testBuild ? "true" : "false",
+      // The module worker is embedded as source, so it never has to be loaded from inside app.asar.
+      __BJPDF_MODULE_WORKER__: JSON.stringify(esbuild.buildSync({
+        absWorkingDir: root, entryPoints: ["electron/modules/worker.ts"], bundle: true, write: false,
+        platform: "node", format: "cjs", target: "node22", minify: !testBuild, legalComments: "none",
+      }).outputFiles[0].text),
+    },
     outExtension: { ".js": ".cjs" },
     bundle: true,
     platform: "node",

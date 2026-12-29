@@ -92,7 +92,7 @@ describe("uninstallCore (v1.18)", () => {
     expect(yml).toContain("guid: 775c17e1-9347-568d-a93f-95e4b5067c90");
     expect(yml).toContain("uninstallDisplayName: Bjorstrup-PDF");
     expect(yml).toContain("deleteAppDataOnUninstall: false");
-    expect(yml).toContain("oneClick: true");
+    expect(yml).toContain("oneClick: false"); // assisted installer with a page for format modules
     expect(yml).toContain("perMachine: false");
   });
 });

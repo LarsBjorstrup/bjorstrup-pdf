@@ -1,3 +1,4 @@
+import type { ConvertedInfo } from "./formats";
 /**
  * Folio shared contract between the Electron main process, the preload bridge and the
  * renderer. The renderer should import it type-only; main/preload also use the constants.
@@ -14,6 +15,7 @@ export const IPC = {
   getLaunchFile: "folio:get-launch-file",
   openFileDialog: "folio:open-file-dialog",
   readFile: "folio:read-file",
+  cancelConversion: "folio:cancel-conversion",
   saveFile: "folio:save-file",
   saveDialog: "folio:save-dialog",
   getSettings: "folio:get-settings",
@@ -90,9 +92,11 @@ export interface OpenedFile {
   mtimeMs: number;
   /** True when the file cannot be written; Save then falls back to Save As. */
   readOnly: boolean;
+  /** Present when the bytes are a PDF made from another format. */
+  converted?: ConvertedInfo;
 }
 
-export type ReadErrorCode = "notfound" | "invalid" | "toolarge" | "permission" | "locked" | "io";
+export type ReadErrorCode = "notfound" | "invalid" | "toolarge" | "permission" | "locked" | "io" | "cancelled";
 export type ReadFileResult = ({ ok: true } & OpenedFile) | { ok: false; error: ReadErrorCode; message: string };
 
 export type SaveMode = "save" | "saveAs" | "export";
@@ -180,7 +184,8 @@ export interface FolioApi {
   /** Returns the file the app was launched with (once), then null. Marks the renderer ready. */
   getLaunchFile(): Promise<PathResult | null>;
   openFileDialog(): Promise<PathResult | null>;
-  readFile(path: string): Promise<ReadFileResult>;
+  readFile(path: string, options?: Record<string, string>): Promise<ReadFileResult>;
+  cancelConversion(): void;
   /** Temp file + rename; the target stays intact if anything fails. */
   saveFile(request: SaveRequest): Promise<SaveResult>;
   saveDialog(request: SaveDialogRequest): Promise<PathResult | null>;
