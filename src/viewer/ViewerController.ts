@@ -14,6 +14,7 @@ import { EarlyTextClick, installScaleGuard, type UiLike } from "./r10Fix";
 import { MAX_RENDER_PIXELS, rawAspect } from "../lib/thumbLayout";
 import { installFieldGuard } from "./fieldGuard";
 import { watchEditorToolbar } from "./toolbarAvoid";
+import { fixAnnotationIcons, PDF_IMAGES_PATH } from "./annotationIcons";
 import { hasByteRangeName, startsWith, type DocSignals, type OutputFacts } from "../edit/docPolicy";
 
 // v1.10 (Ø7 R10, årsag B): «scalechanging» uden skalaskift må ikke fjerne et tomt tekstfelt.
@@ -431,6 +432,7 @@ export class ViewerController {
       annotationEditorHighlightColors: HIGHLIGHT_OPTION,
       enablePermissions: false,
       removePageBorders: false,
+      imageResourcesPath: PDF_IMAGES_PATH, // v1.27 (D29)
     });
     this.link.setViewer(this.viewer);
 
@@ -443,6 +445,7 @@ export class ViewerController {
     this.listen<unknown>("updateviewarea", () => {
       if (this.doc) this.events.emit("viewarea", this.getViewState());
     });
+    this.listen<{ source?: { div?: HTMLElement } }>("annotationlayerrendered", (e) => fixAnnotationIcons(e.source?.div ?? container));
     this.listen("annotationeditorlayerrendered", () => this.earlyTextClick?.tryCreate());
     this.listen<{ mode: number }>("annotationeditormodechanged", (e) => { this.earlyTextClick?.onModeChanged(e.mode); this.earlyTextClick?.tryCreate(); });
     this.listen<{ uiManager: EditorUIManagerLike }>("annotationeditoruimanager", (e) => {
@@ -804,6 +807,7 @@ export class ViewerController {
     this.clearFreeze();
     this.setPenMode(false);
     this.generation++;
+    this.autoSwitch = this.autoSwitching = null;
     this.inkMasks.clear();
     this.inkPending.clear();
     this.earlyTextClick?.clear();
@@ -928,6 +932,7 @@ export class ViewerController {
   }
   /** false = pdf.js' redigeringstilstand NONE, og noteværktøjer kan ikke vælges. */
   async setAnnotationEditing(enabled: boolean): Promise<void> {
+    if (!enabled) this.toolEpoch++;
     this.annotationEditingOff = !enabled;
     if (enabled || !this.doc) return;
     this.unselectEditors();
@@ -1031,10 +1036,10 @@ export class ViewerController {
    * D12: rammer punktet (PDF-brugerrum) en note? Inde i en pennestregs ramme tæller kun selve blækket,
    * så tekst inde i en tegnet ramme kan markeres i «Vælg». Andre noter rammes som hidtil i hele rammen.
    */
-  async annotationHitPdf(pageIndex: number, x: number, y: number, slackPt = 2): Promise<boolean> {
+  async annotationHitPdf(pageIndex: number, x: number, y: number, slackPt = 2, editableOnly = false): Promise<boolean> {
     let rects: Array<[number, number, number, number]> = [];
     try {
-      rects = await this.getAnnotationRects(pageIndex);
+      rects = await this.getAnnotationRects(pageIndex, editableOnly);
     } catch {
       return false;
     }
@@ -1102,11 +1107,13 @@ export class ViewerController {
   }
 
   /** Noternes rektangler (PDF-brugerrum, normaliseret til venstre, bund, højre, top). */
-  async getAnnotationRects(pageIndex: number): Promise<Array<[number, number, number, number]>> {
+  async getAnnotationRects(pageIndex: number, editableOnly = false): Promise<Array<[number, number, number, number]>> {
     const page = await this.requireDoc().getPage(pageIndex + 1);
-    const annots = (await page.getAnnotations()) as Array<{ rect?: number[]; annotationType?: number }>;
+    const annots = (await page.getAnnotations()) as Array<{ rect?: number[]; annotationType?: number; isEditable?: boolean }>;
     const out: Array<[number, number, number, number]> = [];
     for (const a of annots) {
+      // v1.27 (D30): kun annoteringer, pdf.js kan gøre til en editor. Noter, figurer og låste annoteringer tæller ikke.
+      if (editableOnly && a.isEditable !== true) continue;
       // v1.14: kun egentlige noter. Links, pop-ups og formularfelter ligger ofte oven på tekst og er ikke noter.
       if (a.annotationType !== undefined && !NOTE_ANNOTATION_TYPES.has(a.annotationType)) continue;
       const r = a.rect;
@@ -1389,8 +1396,55 @@ export class ViewerController {
     }
     await changed;
   }
+  /** v1.27 (D30): stiger ved hvert valg af værktøj, så et ventende automatisk skift opgives. */
+  private toolEpoch = 0;
+  private autoSwitch: { keepEditing: boolean } | null = null;
+  private autoSwitching: Promise<void> | null = null;
+  private wantedTool: EditorTool | null = null;
+
+  /**
+   * v1.27 (D30): brugeren har valgt et værktøj. Et ventende automatisk skift opgives. restore bruges, når valget
+   * fører tilbage til «Vælg» eller indholdsredigering; så fortrydes det skift, der allerede var begyndt.
+   */
+  cancelAutoSwitch(restore = false): void {
+    const pending = this.autoSwitch;
+    this.autoSwitch = null;
+    const epoch = ++this.toolEpoch;
+    this.wantedTool = restore ? "select" : null;
+    if (!pending || !restore) return;
+    const gen = this.generation;
+    const forSelect = (): boolean => gen === this.generation && (epoch === this.toolEpoch || this.wantedTool === "select");
+    const back = async (): Promise<void> => {
+      if (!forSelect()) return;
+      await this.applyTool("select").catch(() => undefined);
+      if (!pending.keepEditing && forSelect()) await this.setAnnotationEditing(false).catch(() => undefined);
+    };
+    if (this.autoSwitching) void this.autoSwitching.then(back);
+    else void back();
+  }
+
+  /** Sand, så længe intet nyere værktøjsvalg er truffet. */
+  toolChoice(): () => boolean {
+    const epoch = this.toolEpoch;
+    const gen = this.generation;
+    return () => epoch === this.toolEpoch && gen === this.generation;
+  }
+
   async setTool(tool: EditorTool): Promise<void> {
     if (this.annotationEditingOff && tool !== "select") return;
+    const epoch = ++this.toolEpoch;
+    this.wantedTool = tool;
+    this.autoSwitch = null;
+    if (this.autoSwitching) {
+      // pdf.js kan udskyde skiftet. Brugerens valg lægges oven på det, så det ikke overhales.
+      const gen = this.generation;
+      await this.autoSwitching;
+      if (gen !== this.generation || epoch !== this.toolEpoch) return;
+    }
+    await this.applyTool(tool);
+  }
+
+  private async applyTool(tool: EditorTool): Promise<void> {
     this.setPenMode(tool === "draw" && Boolean(this.doc));
     const wantMove = tool === "move" && Boolean(this.doc);
     // v1.25 (Opus runde 2, P3-2): en eksisterende tekstmarkering må ikke blive til en overstregning.
@@ -1461,21 +1515,42 @@ export class ViewerController {
    * v1.25: i «Vælg» (PDFium-indholdsredigering) er notelaget slået fra. Et tryk på en underskrift eller
    * markering skifter til «Vælg og flyt» og markerer den, så den kan flyttes med det samme.
    */
+  private autoApply(tool: EditorTool): Promise<void> {
+    const switching = this.applyTool(tool);
+    const settled = switching.catch(() => undefined);
+    this.autoSwitching = settled;
+    void settled.then(() => { if (this.autoSwitching === settled) this.autoSwitching = null; });
+    return switching;
+  }
+
   async activateAnnotationAt(clientX: number, clientY: number, keepEditing = false): Promise<boolean> {
-    if (!this.doc) return false;
+    if (!this.doc || this.autoSwitch) return false;
+    const before = this.toolChoice();
     const target = await this.annotationPageAt(clientX, clientY);
-    if (target < 0) return false;
+    // Ét skift ad gangen, og intet skift oven på et valg, brugeren traf imens.
+    if (target < 0 || !before() || this.autoSwitch || this.autoSwitching) return false;
+    this.toolEpoch++;
+    this.wantedTool = null;
+    const current = this.toolChoice();
     await this.setAnnotationEditing(true);
-    await this.setTool("move");
-    await this.waitUntil(() => [...(this.ui?.getEditors?.(target) ?? [])].some((e) => e.div?.isConnected), 3000).catch(() => undefined);
-    // Editorerne genopbygges asynkront efter tilstandsskiftet.
-    for (let n = 0; n < 20; n++) {
-      if (this.selectEditorAt(clientX, clientY)) return true;
-      await new Promise((r) => window.setTimeout(r, 50));
+    const pending = { keepEditing };
+    this.autoSwitch = pending;
+    try {
+      await this.autoApply("move");
+      await this.waitUntil(() => !current() || [...(this.ui?.getEditors?.(target) ?? [])].some((e) => e.div?.isConnected), 3000).catch(() => undefined);
+      // Editorerne genopbygges asynkront efter tilstandsskiftet.
+      for (let n = 0; n < 20; n++) {
+        if (!current()) return false; // v1.27 (D30): brugeren har valgt noget andet imens.
+        if (this.selectEditorAt(clientX, clientY)) return true;
+        await new Promise((r) => window.setTimeout(r, 50));
+      }
+      if (!current()) return false;
+    } finally {
+      if (this.autoSwitch === pending) this.autoSwitch = null;
     }
-    // Intet kunne markeres (fx en note, pdf.js ikke gør til editor): tilbage til «Vælg».
-    await this.setTool("select").catch(() => undefined);
-    if (!keepEditing) await this.setAnnotationEditing(false).catch(() => undefined);
+    // Intet kunne markeres: tilbage til «Vælg».
+    await this.autoApply("select").catch(() => undefined);
+    if (!keepEditing && current()) await this.setAnnotationEditing(false).catch(() => undefined);
     return false;
   }
 
@@ -1491,7 +1566,7 @@ export class ViewerController {
       if (!vp) return -1;
       let rects: Array<[number, number, number, number]> = [];
       try {
-        rects = await this.getAnnotationRects(i);
+        rects = await this.getAnnotationRects(i, true);
       } catch {
         return -1;
       }
@@ -1505,7 +1580,7 @@ export class ViewerController {
       if (!inRect) return -1;
       // D12: inde i en pennestregs ramme tæller kun blækket.
       const [px, py] = invertPoint(vp.transform, x, y);
-      return (await this.annotationHitPdf(i, px, py, 2 / (vp.scale || 1))) ? i : -1;
+      return (await this.annotationHitPdf(i, px, py, 2 / (vp.scale || 1), true)) ? i : -1;
     }
     return -1;
   }

@@ -200,6 +200,7 @@ export default function App({
     const ec = editRef.current;
     if (!imgFile || !ec) return;
     try {
+      ctrlRef.current?.cancelAutoSwitch(true);
       await ec.resumeFromAnnotations();
       if (!ec.state().active || ec.state().paused) return;
       ec.setInsertMode("select");
@@ -1050,6 +1051,8 @@ export default function App({
     if (!c?.pdfDocument) return;
     const ec = editRef.current;
     const seq = ++toolSeq.current;
+    // v1.27 (D30): brugerens valg går forud for et ventende automatisk skift.
+    c.cancelAutoSwitch(name === "select" || (name === "text" && !ec?.state().annotOnly));
     if (ec?.state().active) {
       if (ec.state().annotOnly && (name === "select" || name === "text")) {
         // v1.27 (D17): «Vælg» er almindelig markering, og «Ny tekst» er en tekstannotering.
@@ -1121,6 +1124,7 @@ export default function App({
     setSignatureOpen(false); // review M5: altid lukket, også når et tryk vender en lukning til en åbning
     const hadUndo = ctrlRef.current?.editorState.canUndo ?? false;
     toolSeq.current++;
+    ctrlRef.current.cancelAutoSwitch();
     const r = await ec.toggle();
     if (!ec.state().active) void ctrlRef.current?.setTool("select").catch(() => undefined);
     if (r && !r.ok && r.refused && lastToast.current !== r.refused) notify(r.refused, "error");
@@ -1345,9 +1349,11 @@ export default function App({
       signaturesOn: (pageIndex: number) => controller.signatureCount(pageIndex),
       onPlaced: (pageIndex: number, before: number) => {
         const c = controller;
-        void c.setTool("move").then(async () => {
+        const switched = c.setTool("move");
+        const current = c.toolChoice();
+        void switched.then(async () => {
           // Editoren oprettes asynkront; prøv igen, til den kan markeres (højst ca. 1,5 s).
-          for (let n = 0; n < 30; n++) {
+          for (let n = 0; n < 30 && current(); n++) {
             if (c.selectLastSignature(pageIndex, before)) return;
             await new Promise((r) => window.setTimeout(r, 50));
           }
