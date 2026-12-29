@@ -10,7 +10,7 @@ import { constrainBounds } from "./boundsCore";
 import { CLOSE_ANSWER_TIMEOUT_MS, CloseGuard } from "./closeGuardCore";
 import { detectEdition, installDirFor, userDataDirFor } from "./editionCore";
 import { NSIS_UNINSTALL_GUID, portableUninstallMessage, resolveUninstallInfo } from "./uninstallCore";
-import { readPdf, savePdf } from "./files";
+import { isSameFile, readPdf, savePdf } from "./files";
 import { handleAppProtocol, registerAppScheme } from "./protocol";
 import { SettingsStore } from "./settings";
 import { sanitizeSettingsPatch } from "./settingsCore";
@@ -475,6 +475,9 @@ function registerIpc(up: UpdaterService): void {
     const testBypass = isTest && (!app.isPackaged || isCompiledTestBuild());
     const allowed = testBypass || (request.mode === "save" ? docPaths.has(key) : dialogGrants.delete(key));
     if (!allowed) return { ok: false, error: "invalid", message: "Choose the destination in the save dialog." };
+    if (request.protectPath !== undefined && (await isSameFile(request.path, request.protectPath))) {
+      return { ok: false, error: "invalid", message: "The original of a protected or signed PDF can't be replaced. Choose a new file name." };
+    }
     const result = await savePdf(request.path, request.bytes, request.expectedMtimeMs);
     if (result.ok && request.mode !== "export") docPaths.add(key);
     return result;

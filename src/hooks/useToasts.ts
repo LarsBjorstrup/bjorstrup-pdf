@@ -22,11 +22,11 @@ export function useToasts() {
   }, []);
 
   const notify = useCallback(
-    (text: string, kind: ToastKind = "info") => {
+    (text: string, kind: ToastKind = "info", durationMs?: number) => {
       const id = ++seq.current;
       lastToast.current = text;
       setToasts((list) => [...list.slice(-(MAX_VISIBLE - 1)), { id, text, kind }]);
-      timers.current.set(id, window.setTimeout(() => dismiss(id), kind === "error" ? 7000 : 3500));
+      timers.current.set(id, window.setTimeout(() => dismiss(id), durationMs ?? (kind === "error" ? 7000 : 3500)));
     },
     [dismiss],
   );

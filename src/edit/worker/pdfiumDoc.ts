@@ -1081,8 +1081,12 @@ export class PdfiumEngine {
    */
   private signatureCount(doc: number, bytes: Uint8Array): number {
     const m = this.m;
-    // Krypterede filer afvises alligevel; her bevares den hidtidige opførsel.
-    if (m.EPDF_IsEncrypted(doc)) return this.pdfiumSignatures(doc);
+    // v1.27 (D17): i krypterede filer skal signaturer stadig findes, så brugeren får besked. Navne er ikke
+    // krypteret, og en signaturordbog ligger uden for objektstrømme, så /ByteRange finder også underfelter.
+    if (m.EPDF_IsEncrypted(doc)) {
+      const own = this.pdfiumSignatures(doc);
+      return own > 0 ? own : hasRawByteRange(bytes) ? 1 : own;
+    }
     let n = scanSignatures(bytes);
     let alt: Uint8Array | null = null;
     if (n === null) {

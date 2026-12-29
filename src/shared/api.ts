@@ -104,6 +104,8 @@ export interface SaveRequest {
   mode: SaveMode;
   /** Kun ved "save": filens ændringstid ved åbning. Er filen ændret af et andet program siden, afvises gemningen ("conflict"). */
   expectedMtimeMs?: number;
+  /** v1.27 (D17): kun ved "saveAs"/"export". Denne originalfil må ikke overskrives. */
+  protectPath?: string;
 }
 export type SaveErrorCode = "readonly" | "locked" | "io" | "invalid" | "conflict";
 export type SaveResult = { ok: true; path: string; mtimeMs?: number } | { ok: false; error: SaveErrorCode; message: string };
@@ -274,6 +276,7 @@ export interface FolioEditTestHooks {
     selectedType: string | null;
     selectedText: string | null;
     editingText: boolean; paused: boolean; insertMode: "select" | "addText";
+    annotOnly?: { signed: boolean; xfa: boolean; encrypted: boolean; restricted: boolean; unknown: boolean } | null;
     canUndo: boolean;
     canRedo: boolean;
     reloadMs: number[];

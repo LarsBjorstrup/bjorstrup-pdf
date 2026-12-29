@@ -109,11 +109,13 @@ function write(name: string, b: Uint8Array): string {
   return file;
 }
 
-test("D24: en digital signatur på et underfelt afvises", async () => {
+test("D24: en digital signatur på et underfelt spærrer for indholdsredigering", async () => {
   const page = await open(write("underfelt.pdf", childSigned()));
   await page.getByRole("button", { name: "Rediger", exact: true }).click();
   await expect(page.getByText("This PDF is digitally signed.", { exact: false })).toBeVisible();
-  await expect(page.locator(".tool-pill")).toHaveCount(0);
+  // v1.27 (D17): kun annoteringer og underskrift.
+  await expect(page.locator(".tool-pill").getByRole("button", { name: "Underskrift", exact: true })).toBeVisible();
+  await expect(page.locator(".tool-pill").getByRole("button", { name: "Nyt billede", exact: true })).toHaveCount(0);
 });
 
 test("D25: et tomt signaturfelt med seed value kan underskrives", async () => {

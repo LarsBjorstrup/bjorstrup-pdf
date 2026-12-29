@@ -105,25 +105,26 @@ function setup(annotations: Bounds[] = [], extra: Partial<EditHost> = {}) {
 }
 
 describe("EditController", () => {
-  it("refuses entry for a signed document without opening a session and re-enables annotations", async () => {
+  it("opens annotation-only mode for a signed document without opening a session and re-enables annotations", async () => {
     const { ctl, client, log } = setup();
     client.probeResult = { ...client.probeResult, signatures: 1 };
     const r = await ctl.enter();
-    expect(r.ok).toBe(false);
-    expect(r.refused).toBe("This PDF is digitally signed. Editing signed PDFs is not available in this version.");
+    expect(r.ok).toBe(true);
+    expect(log.some((x) => x.startsWith("toast:info:This PDF is digitally signed."))).toBe(true);
     expect(client.calls).not.toContain("open");
     expect(log.indexOf("annot:false")).toBeLessThan(log.indexOf("annot:true"));
-    expect(ctl.state().active).toBe(false);
+    expect(ctl.state()).toMatchObject({ active: true, paused: true, annotOnly: { signed: true } });
   });
 
-  it("stays in read mode when the engine fails to initialise", async () => {
+  it("falls back to annotation-only mode when the engine fails to initialise", async () => {
     const { ctl, client, log } = setup();
     client.initError = new Error("wasm missing");
     const r = await ctl.enter();
-    expect(r).toEqual({ ok: false, refused: INIT_FAILED });
-    expect(log).toContain(`toast:error:${INIT_FAILED}`);
+    expect(r).toEqual({ ok: true });
+    expect(log).not.toContain(`toast:error:${INIT_FAILED}`);
     expect(ctl.state().lastError).toContain("wasm missing");
-    expect(ctl.state().active).toBe(false);
+    expect(ctl.state().annotOnly?.unknown).toBe(true);
+    expect(await ctl.copyPolicy()).toBeNull();
   });
 
   it("disables annotation tools and settles annotations before taking the baseline", async () => {
@@ -338,12 +339,12 @@ describe("EditController", () => {
     expect(ctl.state().active).toBe(true);
   });
 
-  it("a refused entry cancels the pending toggle and leaves the tools enabled", async () => {
+  it("three quick toggles end in annotation-only mode with the tools enabled", async () => {
     const { ctl, client, log } = setup();
     client.probeResult = { ...client.probeResult, signatures: 1 };
     const r = await Promise.all([ctl.toggle(), ctl.toggle(), ctl.toggle()]);
-    expect(ctl.state().active).toBe(false);
-    expect(r[0]?.ok).toBe(false);
+    expect(ctl.state().active).toBe(true);
+    expect(r[0]?.ok).toBe(true);
     const annots = log.filter((l) => l.startsWith("annot:"));
     expect(annots[annots.length - 1]).toBe("annot:true");
   });

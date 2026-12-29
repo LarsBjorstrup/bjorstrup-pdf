@@ -59,6 +59,9 @@ test("eksport gennem appen (Ctrl+E) oplyser, om filen er beskyttet", async () =>
 
   await l.page.locator(".pdfViewer").click({ position: { x: 5, y: 5 } }).catch(() => undefined);
   await l.page.keyboard.press("Control+e");
+  // v1.27 (D17): beskyttelsen oplyses også, før den nye fil skrives.
+  await expect(l.page.getByTestId("save-copy-dialog")).toContainText(/password-protected/);
+  await l.page.getByTestId("save-copy-confirm").click();
   await expect.poll(async () => (await state(l!.page)).lastToast ?? "", { timeout: 20_000 }).toMatch(/password-protected/);
   const toast = (await state(l.page)).lastToast ?? "";
   console.log(`ADGANGSKODE-BESKED: ${toast}`);

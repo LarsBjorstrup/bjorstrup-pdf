@@ -133,6 +133,11 @@ export function validateSaveRequest(value: unknown, platform: string = process.p
   if (!bytes || bytes.byteLength < 8 || bytes.byteLength > MAX_PDF_BYTES || !looksLikePdf(bytes)) return null;
   const m = value.expectedMtimeMs;
   if (m !== undefined && (typeof m !== "number" || !Number.isFinite(m) || mode !== "save")) return null;
+  if (value.protectPath !== undefined) {
+    const protectPath = validatePdfPath(value.protectPath, platform);
+    if (!protectPath || mode === "save") return null;
+    return { path: filePath, bytes, mode, protectPath };
+  }
   return m === undefined ? { path: filePath, bytes, mode } : { path: filePath, bytes, mode, expectedMtimeMs: m };
 }
 

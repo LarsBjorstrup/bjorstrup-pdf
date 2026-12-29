@@ -68,15 +68,19 @@ test("(b) moving an image is saved as a full rewrite (RED-071)", async () => {
   expect(moved, `no image at ${expected.join(", ")}`).toBeTruthy();
 });
 
-test("(c) refusals explain why editing is not available", async () => {
+// v1.27 (D17): indholdsredigering er stadig utilgængelig, men Rediger åbner med annoteringer og underskrift.
+test("(c) documents whose content can't be edited explain why and allow annotations only", async () => {
   const dir = tmpDir();
   l = await launch(tmpDir("folio-profile-"));
   const app = l;
   const expectRefused = async (pattern: RegExp): Promise<void> => {
     const r = await enter(app);
-    expect(r.ok).toBe(false);
-    expect(r.refused ?? "").toMatch(pattern);
-    expect((await app.page.evaluate(() => window.__folioTest!.edit.state())).active).toBe(false);
+    expect(r.ok).toBe(true);
+    expect((await state(app.page)).lastToast ?? "").toMatch(pattern);
+    const s = await app.page.evaluate(() => window.__folioTest!.edit.state());
+    expect(s.active).toBe(true);
+    expect(s.annotOnly).toBeTruthy();
+    expect(await listObjects(app, 1)).toEqual([]);
   };
 
   await openDoc(app, copyFixture("korpus/04-signeret.pdf", dir));
@@ -92,7 +96,7 @@ test("(c) refusals explain why editing is not available", async () => {
   await input.press("Enter");
   expect(await opening).toBe(true);
   await waitForDocument(app.page, "password.pdf");
-  await expectRefused(/not available in this version/i);
+  await expectRefused(/password-protected/i);
 
   const xfa = path.join(dir, "xfa.pdf");
   const doc = await PDFDocument.create();

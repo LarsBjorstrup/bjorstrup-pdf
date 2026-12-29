@@ -64,6 +64,8 @@ export interface ToolbarProps {
   editActive: boolean;
   /** v1.17: PDFium-overlay er midlertidigt sat på pause for Overstreg/Tegn/Underskrift. */
   editPaused: boolean;
+  /** v1.27 (D17): kun annoteringer og underskrift; værktøjer til indholdet vises ikke. */
+  annotOnly?: boolean;
   /** v1.17: "select" eller "addText" i PDFium-redigering. */
   editInsertMode: "select" | "addText";
   /** v1.17: et PDFium-billede er markeret (viser kontekstknappen Udskift billede). */
@@ -259,10 +261,10 @@ export function ToolPill(p: ToolbarProps) {
     };
   }, []);
 
-  const isSelect = !p.editPaused && p.editInsertMode === "select";
+  const isSelect = p.annotOnly ? p.tool === "select" : !p.editPaused && p.editInsertMode === "select";
   // v1.25: «Vælg og flyt» – underskrifter og markeringer kan markeres og flyttes.
   const isMove = p.editPaused && p.tool === "move";
-  const isAddText = !p.editPaused && p.editInsertMode === "addText";
+  const isAddText = p.annotOnly ? p.tool === "text" : !p.editPaused && p.editInsertMode === "addText";
   const isHighlight = p.editPaused && p.tool === "highlight";
   const isDraw = p.editPaused && p.tool === "draw";
   const isSign = p.tool === "signature";
@@ -274,7 +276,7 @@ export function ToolPill(p: ToolbarProps) {
           <PenOptions kind="draw" value={p.params.pen} onChange={(v) => a.param("pen", v)} />
         </div>
       )}
-      <div className="tb-group tools" aria-label="Indholdsværktøjer" role="group">
+      <div className="tb-group tools" aria-label={p.annotOnly ? "Valg og tekst" : "Indholdsværktøjer"} role="group">
         <IconButton icon="cursor" label="Vælg" shortcut="V" active={isSelect} disabled={!on}
           onClick={() => a.tool("select")} />
         <div className="tool-split">
@@ -293,7 +295,7 @@ export function ToolPill(p: ToolbarProps) {
             )}
           </Popover>
         </div>
-        <IconButton icon="image" label="Nyt billede" shortcut="I" disabled={!on} onClick={a.addImage} />
+        {!p.annotOnly && <IconButton icon="image" label="Nyt billede" shortcut="I" disabled={!on} onClick={a.addImage} />}
       </div>
       <span className="pill-divider" aria-hidden="true" />
       <div className="tb-group tools" aria-label="Markeringer og underskrift" role="group">

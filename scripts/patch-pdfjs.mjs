@@ -89,6 +89,11 @@ class StampAnnotation extends MarkupAnnotation {`,
       "    for (const {\n      bitmapId,\n      bitmap\n    } of annotations) {\n      if (!bitmap) {",
       "    for (const {\n      bitmapId,\n      bitmap,\n      bjInk\n    } of annotations) {\n      if (!bitmap || bjInk?.aa) { " + MARK,
     ],
+    // v1.27 (D17): XFA uden datasets fik gemning til at fejle. Rør kun XFA-data, når der er formulardata at skrive.
+    [
+      "      const xfa = acroForm instanceof Dict && acroForm.get(\"XFA\") || null;",
+      "      const bjXfa = isPureXfa || changes.values().some(c => c.xfa); " + MARK + "\n      const xfa = bjXfa && acroForm instanceof Dict && acroForm.get(\"XFA\") || null;",
+    ],
     // Udskrift via pdf.js.
     [
       "            const imageRef = imageRenderStream || new JpegStream(imageStream, imageStream.length);",

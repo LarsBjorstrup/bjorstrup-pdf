@@ -2,6 +2,7 @@
 import { EditClient } from "./rpc";
 import { EditWorkerError, invertMatrix, type Bounds, type Matrix6, type ObjInfo, type ObjType } from "./protocol";
 import { evaluateEntry } from "./entryRules";
+import { classifyProbe, classifySignals, entryNotice, isCopyOnly, mayBeProtected, unknownPolicy, type DocPolicy, type DocSignals } from "./docPolicy";
 import { boundsContain, hitTest } from "./hitTest";
 import { EditOverlay, TYPE_LABEL, type OverlayDelegate } from "./EditOverlay";
 
@@ -43,6 +44,10 @@ export interface EditHost {
   markContentDirty(): void | (() => void);
   toast(message: string, kind?: "info" | "error"): void;
   setStatus(message: string | null): void;
+  /** v1.27 (D17): billige tegn på beskyttelse fra pdf.js. */
+  docSignals?(): Promise<DocSignals>;
+  /** v1.27 (D17): de indlæste bytes uden ventende noter. */
+  loadedBytes?(): Promise<Uint8Array>;
 }
 
 export interface EditState {
@@ -63,6 +68,8 @@ export interface EditState {
   reloadMs: number[];
   reloadCount: number;
   lastError: string | null;
+  /** v1.27 (D17): sat, mens Rediger kun giver annoteringer og underskrift. */
+  annotOnly?: DocPolicy | null;
 }
 
 export const EDIT_STATUS = "Editing page content – click an object to select it, drag to move. Esc deselects.";
@@ -180,7 +187,12 @@ export class EditController {
     reloadMs: [],
     reloadCount: 0,
     lastError: null,
+    annotOnly: null,
   };
+  /** v1.27 (D17): klassifikation af det åbne dokument. undefined = ikke undersøgt, null = almindelig PDF. */
+  private policy: DocPolicy | null | undefined = undefined;
+  private policyRun: Promise<DocPolicy | null> | null = null;
+  private docGen = 0;
   private selPage = -1;
   private newTextFontSize = 16;
   private newTextColorHex = "#1F1D1A";
@@ -274,11 +286,14 @@ export class EditController {
   }
 
   private async doEnter(): Promise<EnterResult> {
+    // v1.27 (D17): et allerede klassificeret dokument går direkte til annotering uden at røre noterne.
+    if (this.policy && isCopyOnly(this.policy) && !this.policy.unknown) return this.enterAnnotOnly(this.policy);
     let client: EditClient;
     try {
       client = await this.ensureClient();
     } catch (e) {
       this.st.lastError = errText(e);
+      if (this.canFallBack()) return this.enterAnnotOnly(await this.fallbackPolicy());
       this.host.toast(INIT_FAILED, "error");
       this.emit();
       return { ok: false, refused: INIT_FAILED };
@@ -288,6 +303,8 @@ export class EditController {
     let refused: string | null = null;
     let viewCopy: Uint8Array | null = null;
     let baselineVersion = 0;
+    let limited: DocPolicy | null = null;
+    let failed = false;
     try {
       // #3: tools off and pending stamps/free text settled BEFORE the baseline is taken, so nothing exists
       // only in pdf.js' annotation storage when the first reload replaces it.
@@ -299,10 +316,13 @@ export class EditController {
       const baseline = await this.host.getBaselineBytes();
       if (needsViewReload) viewCopy = baseline.slice();
       const pw = this.host.password();
-      const verdict = evaluateEntry(await client.probe(baseline, pw));
+      const probe = await client.probe(baseline, pw);
+      const verdict = evaluateEntry(probe);
+      limited = classifyProbe(probe, pw !== undefined);
       if (!verdict.allow) {
         refused = verdict.message ?? "Editing is not available for this document.";
       } else {
+        this.policy = null;
         notice = verdict.notice;
         // #17: probe copied the baseline; open takes over its buffer instead of copying again.
         sid = await client.open(baseline, pw, true);
@@ -310,8 +330,11 @@ export class EditController {
     } catch (e) {
       refused = `The document could not be opened for editing: ${errText(e)}`;
       this.st.lastError = refused;
-      this.host.toast(refused, "error");
+      failed = this.canFallBack();
+      if (!failed) this.host.toast(refused, "error");
     }
+    if (limited) return this.enterAnnotOnly(limited);
+    if (failed) return this.enterAnnotOnly(await this.fallbackPolicy());
     if (refused !== null || sid === null) {
       await this.host.setAnnotationEditing(true).catch(() => undefined);
       this.emit();
@@ -348,6 +371,84 @@ export class EditController {
     if (notice) this.host.toast(notice, "info");
     this.emit();
     return { ok: true };
+  }
+
+  /** v1.27 (D17): er indholdet allerede redigeret, bevares den hidtidige afvisning, så et nyt forsøg kan genoptage det. */
+  private canFallBack(): boolean {
+    return !this.contentEdited && !this.closing;
+  }
+
+  private async fallbackPolicy(): Promise<DocPolicy> {
+    if (this.policy) return this.policy;
+    const pw = this.host.password() !== undefined;
+    try {
+      return this.host.docSignals ? classifySignals(await this.host.docSignals()) : unknownPolicy(pw);
+    } catch {
+      return unknownPolicy(pw);
+    }
+  }
+
+  /** v1.27 (D17): Rediger uden PDFium-session. Notelaget er slået til hele tiden, og visningen genindlæses aldrig. */
+  private async enterAnnotOnly(policy: DocPolicy): Promise<EnterResult> {
+    await this.host.setAnnotationEditing(true).catch(() => undefined);
+    if (this.closing) return { ok: false };
+    // Et midlertidigt motorudfald låses ikke fast for almindelige dokumenter.
+    if (!policy.unknown || isCopyOnly(policy)) this.policy = policy;
+    this.sid = null;
+    this.cache.clear();
+    this.loading.clear();
+    this.annots.clear();
+    this.resetHistory();
+    this.st.active = true;
+    this.st.paused = true;
+    this.wantPaused = true;
+    this.st.annotOnly = policy;
+    this.st.insertMode = "select";
+    this.st.selectedId = null;
+    this.selPage = -1;
+    this.host.toast(entryNotice(policy), "info");
+    this.emit();
+    return { ok: true };
+  }
+
+  /**
+   * v1.27 (D17): skal ændringer i dokumentet gemmes som en ny fil? Undersøger kun dokumenter med tegn på
+   * beskyttelse eller formularfelter, så almindelige PDF'er gemmes som før.
+   */
+  /** true, når copyPolicy() kan give et svar uden at undersøge noget. */
+  needsCopyCheck(changed: boolean): boolean {
+    if (this.contentEdited || this.policy === null) return false;
+    return this.policy ? isCopyOnly(this.policy) : changed;
+  }
+
+  copyPolicy(): Promise<DocPolicy | null> {
+    if (this.contentEdited || this.policy === null) return Promise.resolve(null);
+    if (this.policy) return Promise.resolve(isCopyOnly(this.policy) ? this.policy : null);
+    if (!this.host.docSignals || !this.host.loadedBytes) return Promise.resolve(null);
+    if (this.policyRun) return this.policyRun;
+    // Review P2: kan dokumentet ikke undersøges, kastes en fejl, så intet overskrives.
+    const run = (async () => {
+      const gen = this.docGen;
+      let found: DocPolicy | null;
+      const s = await this.host.docSignals!();
+      if (!mayBeProtected(s)) found = null;
+      else {
+        try {
+          const c = await this.ensureClient();
+          found = classifyProbe(await c.probe(await this.host.loadedBytes!(), this.host.password()), s.passwordRequired);
+        } catch {
+          found = classifySignals(s);
+        }
+      }
+      if (gen !== this.docGen) throw new Error("The document was closed.");
+      // Et midlertidigt motorudfald låses ikke fast for almindelige dokumenter.
+      if (!(found?.unknown && !isCopyOnly(found))) this.policy ??= found;
+      return isCopyOnly(this.policy) ? this.policy : null;
+    })();
+    this.policyRun = run;
+    const clear = (): void => { if (this.policyRun === run) this.policyRun = null; };
+    run.then(clear, clear);
+    return run;
   }
 
   private ensureClient(): Promise<EditClient> {
@@ -448,7 +549,7 @@ export class EditController {
   async prepareSave(bytes: Uint8Array): Promise<Uint8Array> {
     // Review N2: inde i hold() er der allerede flushet; et nyt flush her kan vente på en udskudt genindlæsning.
     if (this.holds === 0) await this.flush();
-    if (!this.contentEdited) return bytes;
+    if (!this.contentEdited || (this.policy && isCopyOnly(this.policy))) return bytes;
     const c = await this.ensureClient();
     return c.rewrite(bytes, this.host.password());
   }
@@ -464,6 +565,9 @@ export class EditController {
     } finally {
       this.closing = false;
       this.contentEdited = false;
+      this.docGen++;
+      this.policy = undefined;
+      this.policyRun = null;
       this.resetHistory();
       this.applied = this.done = this.wanted;
       this.syncBusy();
@@ -493,7 +597,7 @@ export class EditController {
   }
 
   async selectAt(page1: number, x: number, y: number): Promise<string | null> {
-    if (!this.st.active) return null;
+    if (!this.st.active || this.st.annotOnly) return null;
     // #13: only the newest click may set the selection, and never after exit.
     const t = ++this.selToken;
     const stale = (): boolean => t !== this.selToken || !this.st.active;
@@ -652,7 +756,7 @@ export class EditController {
 
   /** v1.17: skifter mellem Vælg ("select") og Ny tekst ("addText") i Rediger-tilstand. */
   setInsertMode(mode: "select" | "addText", opts: { showDraft?: boolean } = {}): void {
-    if (!this.st.active) return;
+    if (!this.st.active || this.st.annotOnly) return;
     const wasAdd = this.st.insertMode === "addText";
     if (mode === "addText") {
       // v1.22 (runde 2, P3-8): ændret tekst huskes som udkast i stedet for at blive kasseret uden besked.
@@ -1044,14 +1148,14 @@ export class EditController {
 
   /** v1.17: sætter PDFium-overlay på pause, så Overstreg/Tegn/Underskrift virker sømløst i Rediger-tilstand. */
   pauseForAnnotations(): Promise<void> {
-    if (!this.st.active) return Promise.resolve();
+    if (!this.st.active || this.st.annotOnly) return Promise.resolve();
     this.wantPaused = true;
     return this.reconcilePause();
   }
 
   /** v1.17: genoptager PDFium-redigering efter Overstreg/Tegn/Underskrift uden at miste nye annoteringer. */
   resumeFromAnnotations(): Promise<void> {
-    if (!this.st.active) return Promise.resolve();
+    if (!this.st.active || this.st.annotOnly) return Promise.resolve();
     this.wantPaused = false;
     return this.reconcilePause();
   }
@@ -1350,6 +1454,7 @@ export class EditController {
    * Returnerer true, når redigeringen blev udført.
    */
   private async edit(run: (c: EditClient, sid: string) => Promise<UndoEntry | null>, outcome?: { rejected: boolean }): Promise<boolean> {
+    if (this.st.annotOnly) return false;
     const t0 = performance.now();
     // #16: optimistic, so closing the window while the worker applies the edit still asks to save.
     const revert = this.host.markContentDirty();
@@ -1660,6 +1765,8 @@ export class EditController {
   private teardownUi(): void {
     this.st.active = false;
     this.st.paused = false;
+    if (this.st.annotOnly) this.wantPaused = false;
+    this.st.annotOnly = null;
     this.st.insertMode = "select";
     this.st.selectedId = null;
     this.selPage = -1;
