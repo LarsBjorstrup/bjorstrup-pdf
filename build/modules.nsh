@@ -8,6 +8,17 @@
 !define BJM_KEY "Software\Bjorstrup-PDF\Modules"
 !define BJM_KEEP "$INSTDIR.modules-keep"
 
+!macro BJM_STOP_ENGINES
+  ; A converter left running from this folder (crash or conversion in progress) locks the engine files.
+  ; Only processes started from this installation are stopped, never the user's own LibreOffice.
+  ${if} ${FileExists} "$INSTDIR\${BJM_DIR}\_engines\*.*"
+    System::Call 'kernel32::SetEnvironmentVariableW(w "BJM_ENGINES", w "$INSTDIR\${BJM_DIR}\_engines\")'
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "Get-CimInstance Win32_Process | ? { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$env:BJM_ENGINES, 'OrdinalIgnoreCase') } | % { Stop-Process -Id $$_.ProcessId -Force }"`
+    Pop $0
+    Sleep 500
+  ${endif}
+!macroend
+
 !ifndef BUILD_UNINSTALLER
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
@@ -61,6 +72,7 @@ Var bjmChoice
     StrCpy ${ON} 0
   ${endif}
 !macroend
+
 
 !macro BJM_INIT
   !ifndef BJM_STANDALONE
@@ -530,6 +542,8 @@ Function .onGUIEnd
 FunctionEnd
 !endif
 !macro BJM_UNINSTALL
+  ; The app is closed by now: stop converters left running from this folder, so the files are not locked.
+  !insertmacro BJM_STOP_ENGINES
   ${if} ${isUpdated}
     ; Keep large engines while the old installation is replaced.
     ${if} ${FileExists} "$INSTDIR\${BJM_DIR}\_engines\keep"

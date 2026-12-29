@@ -38,7 +38,7 @@ Ret `true`/`false` i `modules/defaults.json` og kør `npm run modules:generate`.
 
 ## Portabel exe, zip og testbygning
 
-Den portable exe og zip-filen indeholder ingen moduler og er uændret små. `npm run modules:setup` bygger `Format-modules-setup-<version>.exe`, som lægges i samme mappe som programmet og køres. Den opretter mappen `format-modules` ved siden af programmet og skriver intet i registreringsdatabasen. Slet mappen for at fjerne modulerne. `npm run dist:test-win` bygger den samme fil til testbygningen.
+Den portable exe og zip-filen indeholder ingen moduler og er uændret små. `npm run modules:setup` bygger `Bjorstrup-PDF-Format-modules-<version>.exe`, som lægges i samme mappe som programmet og køres. Den opretter mappen `format-modules` ved siden af programmet og skriver intet i registreringsdatabasen. Slet mappen for at fjerne modulerne. `npm run dist:test-win` bygger den samme fil til testbygningen.
 
 ## Sikkerhed
 

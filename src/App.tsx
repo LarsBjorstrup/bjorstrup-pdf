@@ -428,8 +428,8 @@ export default function App({
     dropPasswordPrompt(seq);
     if (seq !== openSeq.current) return false;
     const meta: FileMeta = { path: loaded.path, name: loaded.name, size: loaded.size, readOnly: loaded.readOnly, mtimeMs: loaded.mtimeMs, converted: loaded.converted };
-    // O21: originalen er den fil, der blev åbnet (for en konverteret fil den oprindelige fil).
-    copyOrigin.current = { seq, path: meta.path, name: meta.converted?.sourceName ?? meta.name, saved: false };
+    // O21: originalen er den fil, der blev åbnet. En konverteret fil har ingen sti, så den huskes kun ved navn.
+    copyOrigin.current = { seq, path: meta.path, name: meta.name, saved: false };
     setFileMeta(meta);
     const v = c.getViewState();
     setSpread(v.spread);
@@ -743,7 +743,7 @@ export default function App({
       throw new Error("The document could not be checked for protection or digital signatures. Nothing was saved.");
     }
     if (!policy || seq !== openSeq.current) return null;
-    if (copyOrigin.current?.seq !== seq) copyOrigin.current = { seq, path: meta.path, name: meta.converted?.sourceName ?? meta.name, saved: false };
+    if (copyOrigin.current?.seq !== seq) copyOrigin.current = { seq, path: meta.path, name: meta.name, saved: false };
     return { policy, origin: copyOrigin.current };
   };
   const prepareCopy = async (c: ViewerController): Promise<{ bytes: Uint8Array; seq: number; facts: OutputFacts } | null> => {

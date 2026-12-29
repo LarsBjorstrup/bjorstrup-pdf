@@ -24,7 +24,9 @@ OutFile "${OUT_FILE}"
 
 Function .onInit
   StrCpy $INSTDIR $EXEDIR
-  ${ifNot} ${FileExists} "$INSTDIR\*Bjorstrup-PDF*.exe"
+  ; The setup file itself may be named Bjorstrup-PDF-..., so look for the app or the portable exe only.
+  ${ifNot} ${FileExists} "$INSTDIR\Bjorstrup-PDF.exe"
+  ${andIfNot} ${FileExists} "$INSTDIR\Bjorstrup-PDF-*-portable.exe"
     MessageBox MB_OK|MB_ICONSTOP "Place this setup in the same folder as Bjorstrup-PDF and run it again." /SD IDOK
     SetErrorLevel 2
     Quit
@@ -33,11 +35,6 @@ Function .onInit
 FunctionEnd
 
 Section
-  ${if} ${FileExists} "$INSTDIR\${BJM_DIR}\_engines\*.*"
-    ; Stop converters left running from this folder only. The path travels in the environment to avoid quoting.
-    System::Call 'kernel32::SetEnvironmentVariableW(w "BJM_ENGINES", w "$INSTDIR\${BJM_DIR}\_engines\")'
-    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "Get-CimInstance Win32_Process | ? { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$env:BJM_ENGINES, 'OrdinalIgnoreCase') } | % { Stop-Process -Id $$_.ProcessId -Force }"`
-    Pop $0
-  ${endif}
+  !insertmacro BJM_STOP_ENGINES
   !insertmacro BJM_INSTALL
 SectionEnd

@@ -93,18 +93,41 @@ export function zipDirectory(b: Uint8Array): { names: string[]; unpacked: number
     if (v.getUint32(i, true) !== 0x06054b50) continue;
     const count = v.getUint16(i + 10, true);
     let o = v.getUint32(i + 16, true);
+    let entries = count;
     const names: string[] = [];
     let unpacked = 0;
-    if (count > MAX_ENTRIES) return { names, unpacked, count };
-    if (o === 0xffffffff) return { names, unpacked: Infinity, count };
-    for (let k = 0; k < count; k++) {
+    if (count === 0xffff || o === 0xffffffff) {
+      // ZIP64: the real values are in the ZIP64 end record, found through its locator just before.
+      const loc = i - 20;
+      if (loc < 0 || v.getUint32(loc, true) !== 0x07064b50) return null;
+      const z = Number(v.getBigUint64(loc + 8, true));
+      if (z < 0 || z + 56 > b.length || v.getUint32(z, true) !== 0x06064b50) return null;
+      entries = Number(v.getBigUint64(z + 32, true));
+      o = Number(v.getBigUint64(z + 48, true));
+    }
+    if (entries > MAX_ENTRIES) return { names, unpacked, count: entries };
+    for (let k = 0; k < entries; k++) {
       if (o + 46 > b.length || v.getUint32(o, true) !== 0x02014b50) return null;
-      unpacked += v.getUint32(o + 24, true);
       const len = v.getUint16(o + 28, true);
+      let size = v.getUint32(o + 24, true);
+      if (size === 0xffffffff) {
+        // ZIP64 extra field 0x0001: uncompressed size first, then compressed size if that was a marker.
+        let e = o + 46 + len;
+        const end = Math.min(b.length, e + v.getUint16(o + 30, true));
+        size = -1;
+        while (e + 4 <= end) {
+          const id = v.getUint16(e, true);
+          const n = v.getUint16(e + 2, true);
+          if (id === 0x0001 && e + 12 <= end) { size = Number(v.getBigUint64(e + 4, true)); break; }
+          e += 4 + n;
+        }
+        if (size < 0) return null;
+      }
+      unpacked += size;
       names.push(Buffer.from(b.buffer, b.byteOffset + o + 46, Math.min(len, b.length - o - 46)).toString("utf8"));
       o += 46 + len + v.getUint16(o + 30, true) + v.getUint16(o + 32, true);
     }
-    return { names, unpacked, count };
+    return { names, unpacked, count: entries };
   }
   return null;
 }

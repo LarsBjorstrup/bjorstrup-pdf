@@ -49,8 +49,18 @@ export function stripExternalLinks(b: Buffer): Buffer | null {
       if (b.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
     }
     if (eocd < 0) return null;
-    const count = b.readUInt16LE(eocd + 10);
-    const cdStart = b.readUInt32LE(eocd + 16);
+    let count = b.readUInt16LE(eocd + 10);
+    let cdStart = b.readUInt32LE(eocd + 16);
+    if (count === 0xffff || cdStart === 0xffffffff) {
+      // ZIP64: read the real values from the ZIP64 end record.
+      const loc = eocd - 20;
+      if (loc < 0 || b.readUInt32LE(loc) !== 0x07064b50) return null;
+      const z = Number(b.readBigUInt64LE(loc + 8));
+      if (z + 56 > b.length || b.readUInt32LE(z) !== 0x06064b50) return null;
+      count = Number(b.readBigUInt64LE(z + 32));
+      cdStart = Number(b.readBigUInt64LE(z + 48));
+      if (count > 0xffff || cdStart > 0xffffffff) return null;
+    }
     const locals: Buffer[] = [];
     const centrals: Buffer[] = [];
     let offset = 0;
@@ -62,16 +72,49 @@ export function stripExternalLinks(b: Buffer): Buffer | null {
       const nlen = b.readUInt16LE(o + 28);
       const elen = b.readUInt16LE(o + 30);
       const clen = b.readUInt16LE(o + 32);
-      const lho = b.readUInt32LE(o + 42);
+      let lho = b.readUInt32LE(o + 42);
+      let cs = csize;
+      if (csize === 0xffffffff || b.readUInt32LE(o + 24) === 0xffffffff || lho === 0xffffffff) {
+        // ZIP64 extra field 0x0001 holds the values that are stored as markers, in a fixed order.
+        let e = o + 46 + nlen;
+        const end = Math.min(b.length, e + elen);
+        let done = false;
+        while (e + 4 <= end) {
+          const id = b.readUInt16LE(e);
+          const n = b.readUInt16LE(e + 2);
+          if (id === 0x0001) {
+            let q = e + 4;
+            if (b.readUInt32LE(o + 24) === 0xffffffff) q += 8;
+            if (csize === 0xffffffff) { if (q + 8 > e + 4 + n) return null; cs = Number(b.readBigUInt64LE(q)); q += 8; }
+            if (lho === 0xffffffff) { if (q + 8 > e + 4 + n) return null; lho = Number(b.readBigUInt64LE(q)); }
+            done = true;
+            break;
+          }
+          e += 4 + n;
+        }
+        if (!done || cs > 0xffffffff || lho > 0xffffffff) return null;
+      }
       const name = b.subarray(o + 46, o + 46 + nlen);
       const central = Buffer.from(b.subarray(o, o + 46 + nlen + elen + clen));
       o += central.length;
       if (b.readUInt32LE(lho) !== 0x04034b50) return null;
       const start = lho + 30 + b.readUInt16LE(lho + 26) + b.readUInt16LE(lho + 28);
-      let data: Buffer = b.subarray(start, start + csize);
-      if (data.length !== csize) return null;
+      let data: Buffer = b.subarray(start, start + cs);
+      if (data.length !== cs) return null;
       let crc = central.readUInt32LE(16);
       let usize = central.readUInt32LE(24);
+      if (usize === 0xffffffff) {
+        // ZIP64 extra field 0x0001 starts with the uncompressed size. The rewritten copy stores it directly.
+        let e = o - central.length + 46 + nlen;
+        const end = Math.min(b.length, e + elen);
+        usize = -1;
+        while (e + 4 <= end) {
+          const id = b.readUInt16LE(e);
+          if (id === 0x0001 && e + 12 <= end) { usize = Number(b.readBigUInt64LE(e + 4)); break; }
+          e += 4 + b.readUInt16LE(e + 2);
+        }
+        if (usize < 0 || usize > 0xffffffff) return null;
+      }
       let meth = method;
       if (/\.rels$/i.test(name.toString("utf8"))) {
         if (method !== 0 && method !== 8) return null;

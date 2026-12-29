@@ -20,8 +20,7 @@ const include = path.join(path.dirname(require.resolve("app-builder-lib/package.
 const makensis = await getMakeNsisPath();
 const plugins = path.join(await getNsisPluginsPath(), "x86-unicode");
 mkdirSync(outDir, { recursive: true });
-// The name must not contain "Bjorstrup-PDF", which the setup looks for beside itself.
-const out = path.join(outDir, `Format-modules-setup-${version}.exe`);
+const out = path.join(outDir, `Bjorstrup-PDF-Format-modules-${version}.exe`);
 
 const r = spawnSync(makensis.path, [
   "-WX", "-V2", "-INPUTCHARSET", "UTF8",

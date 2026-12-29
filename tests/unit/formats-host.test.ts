@@ -158,6 +158,9 @@ describe("word module", () => {
     expect(inspectWord(readFileSync(FORMAT_FIX("rapport.doc")).subarray(0, 700))).toBe("corrupt");
     expect(inspectWord(Buffer.from("<html>hi</html>"))).toBe("other");
     expect(inspectWord(Buffer.from("{\\rtf1 hi}"))).toBe("rtf");
+    // ZIP64 end record: not mistaken for a damaged or too large file.
+    expect(kind("zip64.docx")).toBe("ooxml");
+    expect(stripExternalLinks(readFileSync(FORMAT_FIX("zip64.docx")))).not.toBeNull();
   });
   it("removes external links but keeps hyperlinks", () => {
     const T = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
