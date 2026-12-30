@@ -22,7 +22,7 @@ export interface FlowObject {
   glyphs?: Glyph[];
 }
 export interface FlowPage { width: number; height: number; objects: FlowObject[] }
-export interface Line {
+interface Line {
   keys: number[];
   baseline: number;
   left: number;
@@ -57,7 +57,7 @@ export interface Block {
   /** hard[i]: linje i slutter med et fast linjeskift. */
   hard: boolean[];
 }
-export type Measure = (text: string, style: number) => number;
+type Measure = (text: string, style: number) => number;
 export interface Placement { text: string; style: number; x: number; baseline: number }
 export interface Plan {
   ok: boolean;

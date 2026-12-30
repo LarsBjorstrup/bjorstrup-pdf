@@ -21,7 +21,7 @@ export interface PenPoint {
   p?: number;
 }
 
-export interface Circle {
+interface Circle {
   x: number;
   y: number;
   r: number;

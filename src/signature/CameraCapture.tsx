@@ -26,7 +26,7 @@ export function stopAllCameraTracks(): void {
   liveTracks.clear();
 }
 
-export function cameraErrorMessage(err: unknown): string {
+function cameraErrorMessage(err: unknown): string {
   const name = err instanceof DOMException || err instanceof Error ? err.name : "";
   switch (name) {
     case "NotFoundError":

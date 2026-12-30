@@ -1,6 +1,6 @@
 import type { ProbeResult } from "./protocol";
 
-export interface EntryVerdict {
+interface EntryVerdict {
   allow: boolean;
   message?: string;
   notice?: string;

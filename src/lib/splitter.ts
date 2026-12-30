@@ -1,6 +1,6 @@
 // v1.12: rene hjælpefunktioner til de trækbare skillelinjer (enhedstestet i tests/unit/splitter.test.ts).
 
-export interface SplitLimits {
+interface SplitLimits {
   /** Mindste åbne bredde (px). */
   readonly min: number;
   /** Største bredde uanset vinduet (px). */

@@ -3,7 +3,7 @@
  * i et dobbelttryk, eller gentagelse fra en holdt tast) må ikke kassere teksten i et tekstfelt, der netop har fået fokus.
  */
 let lastModalClosedAt = -Infinity;
-export const AFTER_MODAL_MS = 400;
+const AFTER_MODAL_MS = 400;
 
 export function noteModalClosed(): void {
   lastModalClosedAt = performance.now();

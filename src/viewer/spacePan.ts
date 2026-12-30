@@ -19,7 +19,7 @@ export interface SpaceKeyContext {
   inViewer: boolean;
 }
 
-export const SPACE_PAN_CLASS = "space-pan";
+const SPACE_PAN_CLASS = "space-pan";
 
 export function isSpaceKey(e: { key: string; code: string }): boolean {
   return e.code === "Space" || e.key === " " || e.key === "Spacebar";

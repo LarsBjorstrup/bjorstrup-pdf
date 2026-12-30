@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import type { ToolName } from "../shared/api";
 import { rightAfterModal } from "../lib/modalGuard";
 
-export interface ShortcutHandlers {
+interface ShortcutHandlers {
   open(): void;
   save(): void;
   saveAs(): void;

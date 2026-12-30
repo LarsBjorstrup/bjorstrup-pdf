@@ -13,7 +13,7 @@ export interface IpcRegistrar {
   listen(channel: string, fn: (...args: unknown[]) => void): void;
 }
 
-export interface FileIpcDeps {
+interface FileIpcDeps {
   ipc: IpcRegistrar;
   liveWindow: () => BrowserWindow | null;
   formatModules: Modules;

@@ -11,7 +11,7 @@ import { validateExternalUrl, validateTitleBarTheme } from "../validate";
 import type { IpcRegistrar } from "./fileIpc";
 import { createUninstallResolver } from "./uninstall";
 
-export interface AppIpcDeps {
+interface AppIpcDeps {
   ipc: IpcRegistrar;
   liveWindow: () => BrowserWindow | null;
   settings: SettingsStore;

@@ -8,7 +8,7 @@ import type { SaveResult } from "../shared/api";
 import { requiresPassword, type ViewerController } from "../viewer/ViewerController";
 import { originOf, type FileMeta, type OverwriteChoice } from "./appModel";
 
-export interface CopyOrigin {
+interface CopyOrigin {
   seq: number;
   path: string | null;
   name: string;

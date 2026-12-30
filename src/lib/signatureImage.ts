@@ -8,7 +8,7 @@ export interface ImageLike {
 
 export type Rgb = readonly [number, number, number];
 
-export interface RemoveBackgroundOptions {
+interface RemoveBackgroundOptions {
   /** 0..255: pixels at or above this luminance become transparent. */
   threshold: number;
   /** 0..64: width of the linear alpha ramp below the threshold. */
@@ -17,19 +17,19 @@ export interface RemoveBackgroundOptions {
   inkColor?: Rgb | "original";
 }
 
-export interface TrimBox {
+interface TrimBox {
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
-export interface TrimResult {
+interface TrimResult {
   image: ImageLike;
   box: TrimBox;
 }
 
-export const DEFAULT_INK: Rgb = [0x1a, 0x1a, 0x1a];
+const DEFAULT_INK: Rgb = [0x1a, 0x1a, 0x1a];
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);

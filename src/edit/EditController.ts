@@ -64,11 +64,11 @@ export const EDIT_STATUS = "Editing page content – click an object to select i
 export const ANNOTATION_STATUS = "This is an annotation – edit it with the annotation tools.";
 export const LOCKED_STATUS = "This element can't be edited.";
 export const INIT_FAILED = "The editing engine could not be loaded. Page content editing is unavailable.";
-export const NOT_APPLIED = "Your latest content edits could not be applied to the document.";
-export const ENGINE_STOPPED = "The editing engine stopped, so page content editing has ended. Moves that were not yet shown on the page are lost.";
-export const INVISIBLE_TEXT = "This text is an invisible layer (scanned page) and can't be edited.";
-export const TEXT_OVERLAP = "The edited line overlaps another element or extends beyond the page. Press Ctrl+Z to undo.";
-export const TEXT_EDIT_STATUS = "Ret tekst: Enter = ny linje · Ctrl+Enter eller klik udenfor = gem · Esc = annullér";
+const NOT_APPLIED = "Your latest content edits could not be applied to the document.";
+const ENGINE_STOPPED = "The editing engine stopped, so page content editing has ended. Moves that were not yet shown on the page are lost.";
+const INVISIBLE_TEXT = "This text is an invisible layer (scanned page) and can't be edited.";
+const TEXT_OVERLAP = "The edited line overlaps another element or extends beyond the page. Press Ctrl+Z to undo.";
+const TEXT_EDIT_STATUS = "Ret tekst: Enter = ny linje · Ctrl+Enter eller klik udenfor = gem · Esc = annullér";
 /** v1.15 (RED-057): mindst 50 trin. */
 const MAX_UNDO = 100;
 const RELOAD_DEBOUNCE_MS = 60;

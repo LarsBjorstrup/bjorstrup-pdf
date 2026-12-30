@@ -1,9 +1,9 @@
 // Pure viewport <-> PDF user-space geometry, mirroring pdf.js PageViewport (unit-tested).
 
 export type Matrix = readonly [number, number, number, number, number, number];
-export type Point = readonly [number, number];
+type Point = readonly [number, number];
 export type PdfRect = [number, number, number, number];
-export type ViewRotation = 0 | 90 | 180 | 270;
+type ViewRotation = 0 | 90 | 180 | 270;
 
 export interface Box {
   x: number;

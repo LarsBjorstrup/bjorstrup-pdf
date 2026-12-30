@@ -3,7 +3,7 @@ import { FUSE_ENABLE_NODE_CLI_INSPECT, fuseEnabled, readFuseWireFromFile } from 
 import { startLog } from "../startLog";
 import { debugEnvNames, debugSwitchNames, hasDebugSwitch } from "../testModeCore";
 
-export interface DebugPolicyInput {
+interface DebugPolicyInput {
   styrbar: boolean;
   isPackaged: boolean;
   compiledTestBuild: boolean;

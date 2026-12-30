@@ -3,7 +3,7 @@ import { EditWorkerError, type BlockInfo, type Bounds } from "../protocol";
 import { buildLines, findBlock, planEdit, restyle, type Block, type FlowObject, type FlowPage, type Glyph, type Plan } from "./reflow";
 import type { PdfiumModule } from "./pdfiumModule";
 
-export interface Style {
+interface Style {
   font: number;
   fontName: string;
   size: number;
@@ -34,7 +34,7 @@ export interface PageAccess {
   winAnsiMissing(text: string): string[];
 }
 
-export interface Model {
+interface Model {
   page: FlowPage;
   handles: number[]; // indeks = key = z
   styles: Style[];

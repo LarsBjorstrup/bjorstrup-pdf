@@ -3,7 +3,7 @@ import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { normalizeRect } from "../lib/signatureGeometry";
 import type { PdfRect } from "../lib/signatureGeometry";
 
-export type SuggestionSource = "field" | "label";
+type SuggestionSource = "field" | "label";
 
 export interface SignatureSuggestion {
   /** PDF user space. */
@@ -12,13 +12,13 @@ export interface SignatureSuggestion {
   label: string;
 }
 
-export interface DetectionResult {
+interface DetectionResult {
   suggestions: SignatureSuggestion[];
   /** A signed signature field was found on this page. */
   hasDigitalSignature: boolean;
 }
 
-export const LABEL_PATTERN = /signature|sign here|underskrift|signatur|unterschrift/i;
+const LABEL_PATTERN = /signature|sign here|underskrift|signatur|unterschrift/i;
 const MAX_SUGGESTIONS = 4;
 const LABEL_BOX = { width: 170, height: 46, gap: 8, minWidth: 48, minHeight: 16 };
 const MAX_SCAN_BYTES = 256 * 1024 * 1024;

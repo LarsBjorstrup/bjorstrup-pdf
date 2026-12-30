@@ -14,7 +14,7 @@ export interface PenInk {
 }
 
 /** Pixels pr. pt i det gemte billede. */
-export const INK_PIXELS_PER_PT = 4;
+const INK_PIXELS_PER_PT = 4;
 const MAX_INK_PIXELS = 4_000_000;
 const PAD_PT = 1;
 

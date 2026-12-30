@@ -84,7 +84,7 @@ export interface Settings {
 /** The subset of settings the renderer may change. */
 export type SettingsPatch = Partial<Pick<Settings, "autoUpdate" | "updateFeedUrl" | "theme" | "nightReading" | "uiFont" | "uiFontSize">>;
 
-export interface OpenedFile {
+interface OpenedFile {
   path: string;
   name: string;
   bytes: Uint8Array;
@@ -114,7 +114,7 @@ export interface SaveRequest {
 export type SaveErrorCode = "readonly" | "locked" | "io" | "invalid" | "conflict";
 export type SaveResult = { ok: true; path: string; mtimeMs?: number } | { ok: false; error: SaveErrorCode; message: string };
 
-export type SaveDialogKind = "saveAs" | "export";
+type SaveDialogKind = "saveAs" | "export";
 export interface SaveDialogRequest {
   defaultName: string;
   kind: SaveDialogKind;
@@ -126,7 +126,7 @@ export interface PathResult {
   path: string;
 }
 
-export type UpdateState =
+type UpdateState =
   | "idle"
   | "disabled"
   | "checking"
@@ -267,11 +267,8 @@ export interface TestWriteOutcome {
   outputProtected: boolean | null;
 }
 
-/** v1.13: objekt på en side (svarer til ObjInfo i src/edit/protocol.ts). */
-export interface FolioEditTestObj { id: string; page: number; z: number; type: string; bounds: [number, number, number, number]; editable: boolean }
-export interface FolioEditTestState { active: boolean; busy: boolean; selectedId: string | null; reloadMs: number[]; reloadCount: number; lastError: string | null }
 /** v1.13: indholdsredigering; delegerer til vinduets EditController. */
-export interface FolioEditTestHooks {
+interface FolioEditTestHooks {
   enter(): Promise<{ ok: boolean; refused?: string }>;
   exit(): Promise<void>;
   state(): {

@@ -9,7 +9,7 @@ import type { EditController } from "./edit/EditController";
 import * as pdfjsLib from "pdfjs-dist";
 
 /** UI state only App knows about. */
-export interface TestUiState {
+interface TestUiState {
   view: FolioTestState["view"];
   path: string | null;
   name: string | null;
@@ -28,7 +28,7 @@ export interface TestUiState {
 }
 
 /** Actions App supplies so hooks run through the same code paths as the UI. */
-export interface TestAppActions {
+interface TestAppActions {
   getUiState(): TestUiState;
   openPath(path: string): Promise<boolean>;
   goToLibrary(): Promise<void>;
@@ -45,7 +45,7 @@ export interface TestAppActions {
   openSignature(): void;
 }
 
-export interface TestHookDeps {
+interface TestHookDeps {
   isTest: boolean;
   platform: Platform;
   controller: ViewerController;

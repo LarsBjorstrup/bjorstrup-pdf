@@ -20,7 +20,7 @@ export interface PenPage {
   scale: number;
 }
 
-export interface PenLayerHost {
+interface PenLayerHost {
   settings(): PenSettings;
   page(pageDiv: HTMLElement): PenPage | null;
   /** Fjerner en eventuel markering, før der tegnes. */

@@ -9,7 +9,7 @@ import type { SignatureHost } from "./types";
 import type { PenInk } from "../pen/penInk";
 import { InkImage } from "./InkImage";
 
-export interface PlacementImage {
+interface PlacementImage {
   dataUrl: string;
   width: number;
   height: number;

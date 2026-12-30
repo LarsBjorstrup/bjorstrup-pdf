@@ -9,7 +9,7 @@ export const TEST_DATA_ROOT_DEFAULT = typeof __BJPDF_TEST_BUILD__ !== "undefined
 
 /** Electron-stier, der flyttes. sessionData rummer Chromiums cache, IndexedDB og lokal lagring. */
 export const MOVED_PATHS = ["userData", "sessionData", "temp", "logs", "crashDumps"] as const;
-export type MovedPath = (typeof MOVED_PATHS)[number];
+type MovedPath = (typeof MOVED_PATHS)[number];
 
 /** Rod for testdata. BJPDF_TEST_DATA_ROOT må pege et andet sted hen, men aldrig på C:. */
 export function testDataRoot(env: Readonly<Record<string, string | undefined>>): string {

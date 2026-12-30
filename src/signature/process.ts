@@ -27,7 +27,7 @@ export interface ProcessedSignature {
   ink?: PenInk;
 }
 
-export const MAX_SOURCE_SIDE = 1600;
+const MAX_SOURCE_SIDE = 1600;
 const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
 const ACCEPTED_TYPES: readonly string[] = ["image/png", "image/jpeg"];
 

@@ -32,7 +32,7 @@ export const PEN_LIMITS: Readonly<Record<PenKind, { min: number; max: number; st
   sign: { min: 2, max: 20, step: 0.5, presets: [2, 3.5, 6, 10] },
 };
 
-export const PEN_DEFAULTS: Readonly<Record<PenKind, PenSettings>> = {
+const PEN_DEFAULTS: Readonly<Record<PenKind, PenSettings>> = {
   draw: { color: "#1f1d1a", size: 2, style: "flat", antialias: true },
   sign: { color: "#1f1d1a", size: 3.5, style: "flat", antialias: true },
 };

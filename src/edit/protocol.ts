@@ -153,7 +153,6 @@ export type ExtractedObject =
       matrix: Matrix6;
     };
 
-export type StepStatus = "ok" | "failed" | "skipped";
 
 /** `m` followed by `t` (same convention as PDFium's CFX_Matrix::Concat). */
 export function concatMatrix(m: Matrix6, t: Matrix6): Matrix6 {

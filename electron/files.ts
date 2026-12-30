@@ -7,7 +7,7 @@ import path from "node:path";
 import type { ReadErrorCode, ReadFileResult, SaveErrorCode, SaveResult } from "../src/shared/api";
 import { looksLikePdf, MAX_PDF_BYTES } from "./validate";
 
-export function errorCode(err: unknown): string {
+function errorCode(err: unknown): string {
   return typeof err === "object" && err !== null && "code" in err && typeof err.code === "string" ? err.code : "";
 }
 
@@ -18,7 +18,7 @@ const READONLY_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
  * Maps a write failure to a user-facing category. When the target itself was verified
  * writable, EPERM/EACCES on Windows means another process holds the file open.
  */
-export function classifySaveError(err: unknown, targetWritable = false): { error: SaveErrorCode; message: string } {
+function classifySaveError(err: unknown, targetWritable = false): { error: SaveErrorCode; message: string } {
   const code = errorCode(err);
   if (LOCKED_CODES.has(code) || (targetWritable && (code === "EPERM" || code === "EACCES"))) {
     return { error: "locked", message: "The file is in use by another program. Close it there and try again, or use Save As." };

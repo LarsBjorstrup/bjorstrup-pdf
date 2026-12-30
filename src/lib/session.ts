@@ -19,22 +19,22 @@ export interface SessionState extends ViewState {
   documentOpen: boolean;
 }
 
-export interface RecentViewEntry {
+interface RecentViewEntry {
   path: string;
   page: number;
   scale: ScaleValue;
   rotation: number;
 }
 
-export interface StartupInput {
+interface StartupInput {
   launchFile: string | null;
   session: SessionState | null;
   recent?: readonly RecentViewEntry[];
 }
 
-export type ViewSource = "session" | "recent" | "none";
+type ViewSource = "session" | "recent" | "none";
 
-export type StartupDecision =
+type StartupDecision =
   | { kind: "library" }
   | { kind: "open"; path: string; source: "launch"; view: ViewState | null; viewSource: ViewSource };
 
@@ -96,12 +96,12 @@ export function sanitizeSession(raw: unknown): SessionState | null {
   };
 }
 
-export function viewOf(session: SessionState): ViewState {
+function viewOf(session: SessionState): ViewState {
   const { page, scale, rotation, scrollTop, scrollLeft } = session;
   return { page, scale, rotation, scrollTop, scrollLeft };
 }
 
-export function viewFromRecent(entry: RecentViewEntry): ViewState {
+function viewFromRecent(entry: RecentViewEntry): ViewState {
   return {
     page: positiveInt(entry.page),
     scale: sanitizeScale(entry.scale),

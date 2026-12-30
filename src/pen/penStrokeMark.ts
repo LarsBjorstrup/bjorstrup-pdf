@@ -3,11 +3,11 @@
 // og også efter gem og genåbning (alt-teksten gemmes i PDF'en som /Alt og kommer med igen).
 // Kendt begrænsning: kendetegnet er alt-teksten. Giver brugeren et indsat billede alt-teksten
 // «Drawing», eller har et stempel fra et andet program /Alt (Drawing), skjules knappen også der.
-export const PEN_STROKE_CLASS = "bj-pen-stroke";
+const PEN_STROKE_CLASS = "bj-pen-stroke";
 const PEN_ALT_TEXT = "Drawing";
 
 /** Sætter eller fjerner bj-pen-stroke på alle stempler under root efter deres alt-tekst. */
-export function markPenStrokes(root: ParentNode): void {
+function markPenStrokes(root: ParentNode): void {
   for (const editor of root.querySelectorAll<HTMLElement>(".stampEditor")) {
     const alt = editor.querySelector(".editToolbar .altText .tooltip")?.textContent?.trim() ?? "";
     editor.classList.toggle(PEN_STROKE_CLASS, alt === PEN_ALT_TEXT);

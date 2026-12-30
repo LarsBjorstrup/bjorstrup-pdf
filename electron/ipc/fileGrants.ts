@@ -1,4 +1,4 @@
-export type SaveGrantMode = "save" | "saveAs" | "export";
+type SaveGrantMode = "save" | "saveAs" | "export";
 
 /**
  * Styrer hvilke filstier renderer-processen må skrive til:

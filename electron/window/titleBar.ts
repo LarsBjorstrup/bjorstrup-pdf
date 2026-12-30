@@ -2,7 +2,7 @@ import { nativeTheme, type BrowserWindow } from "electron";
 import type { ThemePreference, TitleBarTheme } from "../../src/shared/api";
 
 // v1.11: titellinjen er 44 px (fast, også ved Extra large), så Windows' knapper flugter med den.
-export const TITLE_BAR_HEIGHT = 44;
+const TITLE_BAR_HEIGHT = 44;
 
 export const OVERLAY = {
   light: { color: "#F8F7F4", symbolColor: "#1A1A19" },

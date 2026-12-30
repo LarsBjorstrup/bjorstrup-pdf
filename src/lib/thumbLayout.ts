@@ -3,17 +3,17 @@
 /** Standardforhold højde/bredde (A4 stående), indtil sidens egne mål kendes. */
 export const DEFAULT_ASPECT = 842 / 595;
 /** Mindste bredde en miniature tegnes i (CSS-px). */
-export const MIN_RENDER_WIDTH = 32;
+const MIN_RENDER_WIDTH = 32;
 /** Største bredde en miniature tegnes i (CSS-px), så lærrederne ikke bliver urimeligt store. */
-export const MAX_RENDER_WIDTH = 640;
+const MAX_RENDER_WIDTH = 640;
 /** Gentegn skarpere, når den ønskede bredde er mere end 1,25 × den tegnede bredde. */
-export const UPSCALE_LIMIT = 1.25;
+const UPSCALE_LIMIT = 1.25;
 /** Gentegn mindre, når den ønskede bredde er under halvdelen af den tegnede (sparer hukommelse ved mange små sider). */
-export const DOWNSCALE_LIMIT = 0.5;
+const DOWNSCALE_LIMIT = 0.5;
 /** Ventetid (ms) efter sidste breddeændring, før synlige miniaturer gentegnes i ny opløsning. */
 export const RESIZE_DEBOUNCE_MS = 180;
 
-export interface ThumbMetrics {
+interface ThumbMetrics {
   /** Vandret luft på hver side af miniaturen (plads til den aktive markering). */
   padX: number;
   /** Lodret luft over miniaturen og under sidetallet. */
@@ -94,7 +94,7 @@ export function indexAtOffset(offsets: ArrayLike<number>, y: number): number {
   return lo;
 }
 
-export interface RowRange {
+interface RowRange {
   /** Første monterede række (0-baseret, inklusiv). */
   start: number;
   /** Sidste monterede række (eksklusiv). */
@@ -152,7 +152,7 @@ const CACHE_LIMIT = 240;
 /** Samlet loft for lærredernes pixelhukommelse (ca. 4 byte pr. pixel). */
 const CACHE_BYTES = 96 * 1024 * 1024;
 
-export interface CacheEntry {
+interface CacheEntry {
   canvas: HTMLCanvasElement;
   /** Den ønskede bredde (CSS-px) før loft, som lærredet blev tegnet til. */
   width: number;

@@ -6,7 +6,7 @@ const TEXT_INPUT_TYPES = new Set(["text", "search", "password", "url", "email", 
 const EDITOR_LAYER = ".annotationEditorLayer";
 
 /** Det, prædikatet læser af et element. Et DOM-element opfylder det. */
-export interface FieldLike {
+interface FieldLike {
   readonly tagName?: string;
   readonly type?: string;
   readonly isContentEditable?: boolean;

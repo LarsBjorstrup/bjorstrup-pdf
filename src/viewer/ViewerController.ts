@@ -66,7 +66,7 @@ export class PasswordCancelledError extends Error {
     this.name = "PasswordCancelledError";
   }
 }
-export class StaleOperationError extends Error {
+class StaleOperationError extends Error {
   constructor() {
     super("Superseded by a newer operation");
     this.name = "StaleOperationError";
@@ -81,7 +81,7 @@ export function isAbortError(e: unknown): boolean {
   return (e instanceof DOMException && e.name === "AbortError") || (e instanceof Error && e.name === "RenderingCancelledException") || e instanceof StaleOperationError;
 }
 
-export interface OpenOptions {
+interface OpenOptions {
   /** Return the password, or null to cancel (open() then rejects with PasswordCancelledError). */
   requestPassword(reason: PasswordReason): Promise<string | null>;
   signal?: AbortSignal;
@@ -89,7 +89,7 @@ export interface OpenOptions {
 }
 export interface FindStatus { query: string; phase: FindPhase; current: number; total: number }
 export interface ToolParams { highlightColor: string; pen: PenSettings; textColor: string; textSize: number }
-export interface ViewerEvents {
+interface ViewerEvents {
   documentchange: { doc: PDFDocumentProxy | null };
   pagechange: { page: number; total: number };
   scalechange: { scale: number; preset: string | null };
@@ -103,21 +103,21 @@ export interface ViewerEvents {
 }
 
 /** Subset of pdf.js internals used by Folio (not part of the public typings). */
-export interface EditorLike {
+interface EditorLike {
   remove(): void;
   isEmpty?(): boolean;
   rebuild?(): void;
   div?: HTMLElement | null;
   annotationElementId?: string | null;
 }
-export interface EditorLayerLike { div?: HTMLDivElement; deserialize(data: Record<string, unknown>): Promise<EditorLike | null>; add(editor: EditorLike): void }
+interface EditorLayerLike { div?: HTMLDivElement; deserialize(data: Record<string, unknown>): Promise<EditorLike | null>; add(editor: EditorLike): void }
 /** pdf.js ImageManager-post: getFromUrl giver én reference, som skal frigives med deleteId. */
-export interface ImageDataLike { id: string; bitmap: ImageBitmap | HTMLImageElement | null; isSvg?: boolean }
-export interface ImageManagerLike {
+interface ImageDataLike { id: string; bitmap: ImageBitmap | HTMLImageElement | null; isSvg?: boolean }
+interface ImageManagerLike {
   getFromUrl(url: string): Promise<ImageDataLike | null>;
   deleteId(id: string): void;
 }
-export interface EditorUIManagerLike {
+interface EditorUIManagerLike {
   getLayer(pageIndex: number): EditorLayerLike | null | undefined;
   addCommands(p: { cmd: () => void; undo: () => void; mustExec?: boolean }): void;
   highlightSelection?(methodOfCreation?: string): void;
@@ -130,7 +130,7 @@ export interface EditorUIManagerLike {
   setSelected?(editor: EditorLike): void;
 }
 export interface PageViewLike { div: HTMLDivElement; renderingState: number; pdfPage: PDFPageProxy | null; viewport: ReturnType<PDFPageProxy["getViewport"]> }
-export interface StampRequest { pageIndex: number; rect: [number, number, number, number]; dataUrl: string; altText?: string; ink?: PenInk }
+interface StampRequest { pageIndex: number; rect: [number, number, number, number]; dataUrl: string; altText?: string; ink?: PenInk }
 /** pdf.js 6.5 updateScale: `origin` (klientkoordinater) holder punktet under markøren på plads (Ø1). */
 interface ScaleOptions { drawingDelay?: number; scaleFactor?: number; steps?: number; origin?: [number, number] }
 interface ViewerExt {
@@ -181,7 +181,7 @@ function toolFromMode(mode: number, pen: boolean, move = false): EditorTool {
   if (mode === ET.HIGHLIGHT && move) return "move";
   return (Object.keys(TOOL_MODES) as EditorTool[]).find((t) => t !== "move" && TOOL_MODES[t] === mode) ?? "select";
 }
-export const MOVE_MODE_CLASS = "bj-move-on";
+const MOVE_MODE_CLASS = "bj-move-on";
 
 /**
  * v1.25: rammer punktet editoren? Hele editorens ramme tæller, så en underskrift også kan vælges

@@ -30,7 +30,7 @@ const DOS: Record<string, string> = {
   ibm865: "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø₧ƒáíóúñÑªº¿⌐¬½¼¡«¤░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0",
 };
 
-export function bomOf(b: Uint8Array): { encoding: string; length: number } | null {
+function bomOf(b: Uint8Array): { encoding: string; length: number } | null {
   if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return { encoding: "utf-8", length: 3 };
   if (b[0] === 0xff && b[1] === 0xfe) return { encoding: "utf-16le", length: 2 };
   if (b[0] === 0xfe && b[1] === 0xff) return { encoding: "utf-16be", length: 2 };
@@ -38,7 +38,7 @@ export function bomOf(b: Uint8Array): { encoding: string; length: number } | nul
 }
 
 /** UTF-16 without BOM: in Latin text nearly every second byte is zero. */
-export function sniffUtf16(b: Uint8Array): "utf-16le" | "utf-16be" | null {
+function sniffUtf16(b: Uint8Array): "utf-16le" | "utf-16be" | null {
   const n = Math.min(b.length, 65536) & ~1;
   if (n < 4) return null;
   let evenZero = 0;
@@ -57,7 +57,7 @@ export function sniffUtf16(b: Uint8Array): "utf-16le" | "utf-16be" | null {
 }
 
 /** Counts valid multi-byte UTF-8 sequences and invalid bytes. A sequence cut off at the end is tolerated when truncated. */
-export function utf8Stats(b: Uint8Array, truncated = false): { multi: number; invalid: number } {
+function utf8Stats(b: Uint8Array, truncated = false): { multi: number; invalid: number } {
   let multi = 0;
   let invalid = 0;
   for (let i = 0; i < b.length; i++) {

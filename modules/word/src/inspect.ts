@@ -11,7 +11,7 @@ const END = 0xfffffffa;
 interface CfbEntry { name: string; type: number; start: number; size: number }
 
 /** Minimal reader for the Compound File Binary container used by .doc and encrypted .docx. */
-export class Cfb {
+class Cfb {
   private readonly v: DataView;
   private readonly sector: number;
   private readonly fat: number[] = [];

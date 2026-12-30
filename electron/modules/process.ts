@@ -22,7 +22,7 @@ function killTreeNow(pid: number): void {
   else killGroup(pid);
 }
 
-export function killTree(pid: number): Promise<void> {
+function killTree(pid: number): Promise<void> {
   if (process.platform !== "win32") {
     killGroup(pid);
     return Promise.resolve();

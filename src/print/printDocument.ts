@@ -2,7 +2,7 @@ import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { PDF_ASSET_OPTIONS, abortError } from "../viewer/ViewerController";
 
-export interface PrintOptions {
+interface PrintOptions {
   /** Needed for encrypted documents (saved output stays encrypted). */
   password?: string | null;
   signal?: AbortSignal;
@@ -22,7 +22,7 @@ function toBlob(canvas: HTMLCanvasElement): Promise<Blob> {
  * @media print CSS), calls window.print() and cleans up afterwards. Rejects with AbortError.
  */
 /** Kilde til de bytes, der printes (fx ViewerController.saveBytes, som bevarer gem-status). */
-export interface PrintSource { saveDocument(): Promise<Uint8Array> }
+interface PrintSource { saveDocument(): Promise<Uint8Array> }
 
 export async function printDocument(source: PrintSource | PDFDocumentProxy, options: PrintOptions = {}): Promise<void> {
   const { signal, dpi = 150 } = options;

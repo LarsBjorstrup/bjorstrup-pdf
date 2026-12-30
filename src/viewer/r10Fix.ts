@@ -43,7 +43,7 @@ export function installScaleGuard(): void {
 }
 
 // ---- A: klik før redigeringslaget er klar ----
-export interface LayerLike {
+interface LayerLike {
   div: HTMLDivElement;
   createAndAddNewEditor(event: { offsetX: number; offsetY: number }, isCentered: boolean): unknown;
 }

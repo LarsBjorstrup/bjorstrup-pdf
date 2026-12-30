@@ -2,7 +2,7 @@ import type { ViewerController } from "../viewer/ViewerController";
 import type { EditHost, PageViewLike } from "./EditController";
 import type { Bounds } from "./protocol";
 
-export interface EditHostOptions {
+interface EditHostOptions {
   password(): string | undefined;
   toast(m: string, kind?: "info" | "error"): void;
   setStatus(m: string | null): void;

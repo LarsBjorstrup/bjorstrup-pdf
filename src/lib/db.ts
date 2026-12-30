@@ -1,7 +1,7 @@
 // IndexedDB persistence with a single cached connection. All helpers fail soft (log + fallback).
 import type { PenInk } from "../pen/penInk";
 
-export type ScaleSetting = number | string;
+type ScaleSetting = number | string;
 
 export interface RecentEntry {
   path: string;
@@ -44,7 +44,7 @@ type StoreName = "recent" | "session" | "prefs" | "signature";
 
 const DB_NAME = "folio";
 const DB_VERSION = 1;
-export const MAX_RECENT = 30;
+const MAX_RECENT = 30;
 
 const DEFAULT_SESSION: SessionState = {
   path: null, page: 1, scale: "page-width", rotation: 0, scrollTop: 0, scrollLeft: 0, sidebarOpen: true, spread: false, documentOpen: false,
@@ -150,12 +150,6 @@ export async function getRecentEntry(path: string): Promise<RecentEntry | null> 
   return isRecent(v) ? v : null;
 }
 
-export async function putRecent(entry: RecentEntry): Promise<void> {
-  await runTx("recent", "readwrite", (store) => {
-    store.put(entry);
-    trimRecentInTx(store);
-  });
-}
 
 /** Atomisk læsning, opdatering og trimning i én transaktion (bevarer bl.a. miniature og konverteringsvalg). */
 export async function upsertRecent(path: string, build: (prev: RecentEntry | null) => RecentEntry): Promise<void> {
