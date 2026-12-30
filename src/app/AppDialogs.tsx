@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { Component, lazy, Suspense, type ReactNode } from "react";
 import { MissingFileDialog } from "../components/dialogs/MissingFileDialog";
 import { OverwriteDialog } from "../components/dialogs/OverwriteDialog";
 import { PasswordDialog } from "../components/dialogs/PasswordDialog";
@@ -20,6 +20,32 @@ const FontDialog = lazy(() => import("../components/dialogs/FontDialog").then((m
 const ShortcutsDialog = lazy(() => import("../components/dialogs/ShortcutsDialog").then((m) => ({ default: m.ShortcutsDialog })));
 const SignatureFlow = lazy(() => import("../signature/SignatureFlow"));
 const ConversionOptionsDialog = lazy(() => import("../conversion/ConversionOptionsDialog"));
+
+interface LazyDialogProps {
+  onError: () => void;
+  children: ReactNode;
+}
+
+class LazyDialogBoundary extends Component<LazyDialogProps, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  override componentDidCatch() {
+    this.props.onError();
+  }
+  override render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+function LazyDialog({ onError, children }: LazyDialogProps) {
+  return (
+    <LazyDialogBoundary onError={onError}>
+      <Suspense fallback={null}>{children}</Suspense>
+    </LazyDialogBoundary>
+  );
+}
 
 interface AppDialogsProps {
   platform: Platform;
@@ -58,6 +84,15 @@ interface AppDialogsProps {
 }
 
 export function AppDialogs(p: AppDialogsProps) {
+  const onDialogLoadError = () => {
+    p.onCloseDialog();
+    p.notify("The dialog could not be loaded.", "error");
+  };
+  const onSignatureLoadError = () => {
+    p.onCloseSignature(false);
+    p.notify("The signature dialog could not be loaded.", "error");
+  };
+
   return (
     <>
       <Toasts toasts={p.toasts} onDismiss={p.onDismissToast} printing={p.printing} onCancelPrint={p.onCancelPrint} />
@@ -72,29 +107,29 @@ export function AppDialogs(p: AppDialogsProps) {
         />
       )}
       {p.dialog === "info" && p.controller && p.file && p.docOpen && (
-        <Suspense fallback={null}>
+        <LazyDialog onError={onDialogLoadError}>
           <DocInfoDialog controller={p.controller} file={p.file} onClose={p.onCloseDialog} />
-        </Suspense>
+        </LazyDialog>
       )}
       {p.dialog === "conversion" && p.file?.converted && p.docOpen && (
-        <Suspense fallback={null}>
+        <LazyDialog onError={onDialogLoadError}>
           <ConversionOptionsDialog info={p.file.converted} onClose={p.onCloseDialog} onApply={p.onApplyConversion} />
-        </Suspense>
+        </LazyDialog>
       )}
       {p.dialog === "shortcuts" && (
-        <Suspense fallback={null}>
+        <LazyDialog onError={onDialogLoadError}>
           <ShortcutsDialog onClose={p.onCloseDialog} />
-        </Suspense>
+        </LazyDialog>
       )}
       {p.dialog === "about" && (
-        <Suspense fallback={null}>
+        <LazyDialog onError={onDialogLoadError}>
           <AboutDialog platform={p.platform} dirty={p.controller?.isDirty() ?? false} notify={p.notify} onClose={p.onCloseDialog} />
-        </Suspense>
+        </LazyDialog>
       )}
       {p.dialog === "font" && (
-        <Suspense fallback={null}>
+        <LazyDialog onError={onDialogLoadError}>
           <FontDialog value={p.uiFont} size={p.uiFontSize} onChange={p.onChangeUiFont} onChangeSize={p.onChangeUiFontSize} onClose={p.onCloseDialog} />
-        </Suspense>
+        </LazyDialog>
       )}
       {p.missing && (
         <MissingFileDialog
@@ -126,9 +161,9 @@ export function AppDialogs(p: AppDialogsProps) {
         />
       )}
       {p.docOpen && p.signatureHost && (
-        <Suspense fallback={null}>
+        <LazyDialog onError={onSignatureLoadError}>
           <SignatureFlow host={p.signatureHost} open={p.signatureOpen} onClose={p.onCloseSignature} />
-        </Suspense>
+        </LazyDialog>
       )}
     </>
   );

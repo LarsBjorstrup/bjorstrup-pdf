@@ -81,8 +81,8 @@ Se BYGGEVEJLEDNING.md.
 
 | Mappe | Indhold |
 |---|---|
-| electron/ | Hovedproces: opstart (bootstrap/), vindue (window/), IPC og filtilladelser (ipc/), filer, indstillinger og opdateringer |
-| src/ | Brugerflade (React), apphooks og dialoger (src/app/), redigering (src/edit/) og PDF-visning (src/viewer/) |
+| electron/ | Hovedproces: opstart (bootstrap/), vindue (window/), IPC (`ipc/fileIpc.ts`, `ipc/appIpc.ts`, `ipc/fileGrants.ts`), filer, indstillinger og opdateringer |
+| src/ | Brugerflade (React), apphooks og lazy-dialoger (`src/app/`: `useDocumentSession`, `useSaveExport`, `usePreferences`, `useLayout`, `AppDialogs`), redigering (`src/edit/`: inkl. `undoStack.ts`) og PDF-visning (`src/viewer/`: inkl. `documentInfo.ts`, `textSearch.ts`) |
 | src/signature/ | Underskrift: tegn, importér, kamera, placering og feltgenkendelse |
 | tests/unit, tests/e2e | Tests |
 | tests/packaged | Kontrol af de pakkede udgaver (N7: fjernfejlfinding; STYRBAR-eksport uden dialog) |

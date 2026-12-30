@@ -172,6 +172,7 @@ export function useSaveExport({
     return seq === openSeq.current && ctrlRef.current?.pdfDocument != null && fileRef.current !== null;
   });
 
+  // D7/O22: originalen overskrives aldrig ved konverterede/beskyttede kopier; stale-tjek mod openSeq sikrer at nyt dokument ikke forurenes.
   const saveInner = useStableCallback(async (commitOpenText = false, info?: { skipped: boolean }): Promise<boolean> => {
     const c = ctrlRef.current;
     const meta = fileRef.current;
@@ -273,6 +274,7 @@ export function useSaveExport({
     writeQueue.current = run;
     return run;
   });
+  // v1.13 (#1/#2): synkroniser indholdsredigering før gem/eksport/print så aktive tekstfelter forpligtes.
   const withEdit = useStableCallback(<T,>(fn: () => Promise<T>): Promise<T> => (editRef.current ? editRef.current.hold(fn) : fn()));
   const editFailed = (err: unknown): false => {
     notify(`The document could not be prepared for saving${err instanceof Error ? `: ${err.message}` : "."}`, "error");

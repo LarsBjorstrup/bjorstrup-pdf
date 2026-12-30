@@ -8,7 +8,9 @@ import { isCompiledTestBuild, testSavePath } from "../testModeCore";
 import { validatePdfPath, validateSaveDialogRequest, validateSaveRequest } from "../validate";
 import type { FileGrants } from "./fileGrants";
 
+/** Kun wrapperen i main.ts (som validerer event.senderFrame) må implementere denne kontrakt. */
 export interface IpcRegistrar {
+  readonly __trustedSenderValidated: true;
   handle<T>(channel: string, fn: (...args: unknown[]) => T | Promise<T>): void;
   listen(channel: string, fn: (...args: unknown[]) => void): void;
 }

@@ -390,7 +390,7 @@ function createWindow(): void {
 }
 
 function registerIpc(up: UpdaterService): void {
-  const ipc = { handle, listen };
+  const ipc = { __trustedSenderValidated: true as const, handle, listen };
   registerFileIpc({
     ipc,
     liveWindow,
