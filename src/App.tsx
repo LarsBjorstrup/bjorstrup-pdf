@@ -1,62 +1,45 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { AboutDialog } from "./components/dialogs/AboutDialog";
-import { DocInfoDialog } from "./components/dialogs/DocInfoDialog";
-import { FontDialog } from "./components/dialogs/FontDialog";
-import { MissingFileDialog } from "./components/dialogs/MissingFileDialog";
-import { OverwriteDialog } from "./components/dialogs/OverwriteDialog";
-import { SaveCopyDialog } from "./components/dialogs/SaveCopyDialog";
-import { afterCopyText, copyConsequences, copyName, type DocPolicy, type OutputFacts } from "./edit/docPolicy";
-import { PasswordDialog } from "./components/dialogs/PasswordDialog";
-import { ShortcutsDialog } from "./components/dialogs/ShortcutsDialog";
-import { UnsavedDialog } from "./components/dialogs/UnsavedDialog";
-import { RecoveredTextDialog } from "./components/dialogs/RecoveredTextDialog";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AppDialogs } from "./app/AppDialogs";
+import {
+  EMPTY_EDITOR, THEME_ORDER, delay, fromFirstPage, isPdfFile, originOf, viewFromEntry,
+  type DialogName, type FileMeta, type InitialView, type OverwriteChoice, type PasswordPrompt, type Pending, type View,
+} from "./app/appModel";
+import { pendingTextNotice } from "./app/messages";
+import { useLayout } from "./app/useLayout";
+import { usePreferences } from "./app/usePreferences";
+import { usePrompt } from "./app/usePrompt";
 import { Library } from "./components/Library";
 import { SearchPanel } from "./components/SearchPanel";
 import { Sidebar } from "./components/Sidebar";
 import { Splitter } from "./components/Splitter";
-import type { CssVars } from "./components/Splitter";
 import { TitleBar } from "./components/TitleBar";
-import { Toasts } from "./components/Toasts";
 import { Toolbar, ToolPill } from "./components/Toolbar";
 import type { ToolbarActions } from "./components/Toolbar";
-import { useShortcuts } from "./hooks/useShortcuts";
-import { useStableCallback } from "./hooks/useStableCallback";
-import { useToasts } from "./hooks/useToasts";
-import { useWindowWidth } from "./hooks/useWindowWidth";
-import { getRecent, getRecentEntry, getSession, patchSession, putRecent, removeRecent, saveSession, setPref, updateRecent } from "./lib/db";
-import type { RecentEntry } from "./lib/db";
-import { basename, canvasToThumbnail, isNotFoundError, openErrorText, saveErrorText, stem } from "./lib/format";
-import { decideStartup, samePath, sanitizeScale, sanitizeSession } from "./lib/session";
-import { LIBRARY_SPLIT, MIN_CONTENT_WIDTH, SIDEBAR_SPLIT, clampWidth, maxWidthFor } from "./lib/splitter";
-import type { SplitState } from "./lib/splitter";
-import { applyTheme, resolveTheme, useSystemDark } from "./lib/theme";
-import { applyUiFont, sanitizeUiFontSize } from "./lib/uiFont";
-import { getPlatform } from "./platform";
-import { isPdfPath, type ConvertedInfo } from "./shared/formats";
-import type { LoadedFile } from "./platform";
-import { printDocument } from "./print/printDocument";
-import { PRODUCT_NAME, type CloseReason, type SaveResult, type ThemePreference, type ToolName, type UiFont, type UiFontSize } from "./shared/api";
-import type { SignatureHost } from "./signature/types";
-import { installTestHooks } from "./testHooks";
 import { ANNOTATION_STATUS, EditController, LOCKED_STATUS } from "./edit/EditController";
 import type { EditState } from "./edit/EditController";
+import { decodeImageFile } from "./edit/decodeImage";
+import { afterCopyText, copyConsequences, copyName, type DocPolicy, type OutputFacts } from "./edit/docPolicy";
 import { createEditHost } from "./edit/host";
 import "./edit/edit.css";
 import "./components/editStatus.css";
+import { useShortcuts } from "./hooks/useShortcuts";
+import { useStableCallback } from "./hooks/useStableCallback";
+import { useToasts } from "./hooks/useToasts";
+import { getRecent, getRecentEntry, getSession, patchSession, removeRecent, saveSession, updateRecent, upsertRecent } from "./lib/db";
+import type { RecentEntry } from "./lib/db";
+import { basename, canvasToThumbnail, isNotFoundError, openErrorText, saveErrorText, stem } from "./lib/format";
+import { decideStartup, samePath, sanitizeScale, sanitizeSession } from "./lib/session";
+import { SIDEBAR_SPLIT } from "./lib/splitter";
+import { getPlatform } from "./platform";
+import type { LoadedFile } from "./platform";
+import { printDocument } from "./print/printDocument";
+import { PRODUCT_NAME, type SaveResult, type ThemePreference, type ToolName, type UiFont, type UiFontSize } from "./shared/api";
+import { isPdfPath } from "./shared/formats";
+import type { SignatureHost } from "./signature/types";
+import { installTestHooks } from "./testHooks";
 import { PasswordCancelledError, ViewerController, isAbortError, requiresPassword } from "./viewer/ViewerController";
-import type { EditorState, PasswordReason, ToolParams, ViewState } from "./viewer/ViewerController";
+import type { EditorState, PasswordReason, ToolParams } from "./viewer/ViewerController";
 
-const SignatureFlow = lazy(() => import("./signature/SignatureFlow"));
-const ConversionOptionsDialog = lazy(() => import("./conversion/ConversionOptionsDialog"));
-
-type View = "library" | "loading" | "document" | "error";
-type InitialView = Partial<ViewState>;
-interface FileMeta { path: string | null; name: string; size: number; readOnly: boolean; mtimeMs?: number; converted?: ConvertedInfo }
-/** Where the document came from: the PDF itself, or the original of a converted file. */
-const originOf = (m: FileMeta): string | null => m.path ?? m.converted?.sourcePath ?? null;
-type Pending = { kind: CloseReason; id: number } | { kind: "action"; run: () => void };
-interface PasswordPrompt { reason: PasswordReason; name: string; checking: boolean; attempt: number }
-type OverwriteChoice = "overwrite" | "saveAs" | "cancel";
 interface AppProps {
   initialTheme: ThemePreference;
   initialNight: boolean;
@@ -67,22 +50,6 @@ interface AppProps {
   initialLibraryListWidth: number;
   initialLibraryListOpen: boolean;
 }
-
-const THEME_ORDER: ThemePreference[] = ["light", "dark", "system"];
-const EMPTY_EDITOR: EditorState = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
-
-/** v1.06 (Lars, punkt 3): en genåbnet fil starter altid på side 1; zoom, drejning og sidevisning huskes. */
-function viewFromEntry(e: RecentEntry): InitialView {
-  return { page: 1, scale: sanitizeScale(e.scale), rotation: e.rotation, spread: e.spread };
-}
-/** Alle åbninger går hertil: side 1 og øverst, uanset hvad der er gemt. */
-function fromFirstPage(v: InitialView | null): InitialView | undefined {
-  return v ? { ...v, page: 1, scrollTop: 0, scrollLeft: 0 } : undefined;
-}
-function isPdfFile(f: File): boolean {
-  return f.type === "application/pdf" || /\.pdf$/i.test(f.name);
-}
-const delay = (ms: number): Promise<void> => new Promise((r) => window.setTimeout(r, ms));
 
 export default function App({
   initialTheme, initialNight, initialUiFont, initialUiFontSize, initialSidebarWidth, initialLibraryListWidth, initialLibraryListOpen,
@@ -105,26 +72,15 @@ export default function App({
   const [preset, setPreset] = useState<string | null>("page-width");
   const [rotation, setRotation] = useState(0);
   const [spread, setSpread] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
   const sidebarRef = useRef(true);
-  // v1.12: trækbare skillelinjer (miniaturer og listen på startsiden); bredderne huskes i prefs.
-  const [sidebarWidth, setSidebarWidth] = useState(initialSidebarWidth);
-  const [libraryListWidth, setLibraryListWidth] = useState(initialLibraryListWidth);
-  const [libraryListOpen, setLibraryListOpen] = useState(initialLibraryListOpen);
-  const windowWidth = useWindowWidth();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchFocus, setSearchFocus] = useState(0);
   const searchInfo = useRef({ query: "", results: 0 });
   const [editor, setEditor] = useState<EditorState>(EMPTY_EDITOR);
   const [params, setParams] = useState<ToolParams | null>(null);
-  const [themePref, setThemePref] = useState(initialTheme);
-  const systemDark = useSystemDark();
-  const theme = resolveTheme(themePref, systemDark);
-  const [night, setNight] = useState(initialNight);
-  const [uiFont, setUiFont] = useState(initialUiFont);
-  const [uiFontSize, setUiFontSize] = useState(initialUiFontSize);
+  // Theme, night reading and UI font state are managed by usePreferences.
   const [fullscreen, setFullscreen] = useState(false);
-  const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | "font" | "conversion" | null>(null);
+  const [dialog, setDialog] = useState<DialogName>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   // v1.22 (Opus v1.22 P3-5): tekst, der ikke kunne lægges ind og ikke kunne kopieres, vises i sin helhed.
   const [recoveredText, setRecoveredText] = useState<string | null>(null);
@@ -140,8 +96,7 @@ export default function App({
   const [passwordPrompt, setPasswordPrompt] = useState<PasswordPrompt | null>(null);
   const passwordResolver = useRef<((pw: string | null) => void) | null>(null);
   const passwordOwner = useRef(0);
-  const [overwriteName, setOverwriteName] = useState<string | null>(null);
-  const overwriteResolver = useRef<((choice: OverwriteChoice) => void) | null>(null);
+  const overwritePrompt = usePrompt<string, OverwriteChoice>("cancel");
   const [signatureOpen, setSignatureOpen] = useState(false);
   const [recent, setRecent] = useState<RecentEntry[]>([]);
   /** L-341: element fra listen over seneste filer, hvis fil ikke findes længere. */
@@ -167,31 +122,11 @@ export default function App({
   const pdfiumActive = editActive && !editPaused && !annotOnly;
   // v1.27 (D17): originalen bag et beskyttet eller signeret dokument, husket for dette åbne dokument.
   const copyOrigin = useRef<{ seq: number; path: string | null; name: string; saved: boolean } | null>(null);
-  const [copyPrompt, setCopyPrompt] = useState<{ name: string; lines: string[] } | null>(null);
-  const copyResolver = useRef<((ok: boolean) => void) | null>(null);
+  const copyDialog = usePrompt<{ name: string; lines: string[] }, boolean>(false);
   const replaceImgInputRef = useRef<HTMLInputElement | null>(null);
   const addImgInputRef = useRef<HTMLInputElement | null>(null);
   const editUndo = useStableCallback(() => { void editRef.current?.undo(); });
   const editRedo = useStableCallback(() => { void editRef.current?.redo(); });
-  const decodeImageFile = async (imgFile: File): Promise<{ w: number; h: number; rgba: Uint8Array }> => {
-    const raw = await createImageBitmap(imgFile);
-    const maxDim = 4096;
-    const sc = Math.min(1, maxDim / Math.max(raw.width, raw.height, 1));
-    const w = Math.max(1, Math.round(raw.width * sc));
-    const h = Math.max(1, Math.round(raw.height * sc));
-    try {
-      const cv = document.createElement("canvas");
-      cv.width = w;
-      cv.height = h;
-      const ctx = cv.getContext("2d");
-      if (!ctx) throw new Error("Canvas context unavailable");
-      ctx.drawImage(raw, 0, 0, w, h);
-      const data = ctx.getImageData(0, 0, w, h);
-      return { w, h, rgba: new Uint8Array(data.data.buffer, data.data.byteOffset, data.data.byteLength) };
-    } finally {
-      raw.close();
-    }
-  };
   const handleReplaceImageFile = useStableCallback(async (imgFile: File | undefined) => {
     if (!imgFile || !editRef.current) return;
     try {
@@ -220,21 +155,18 @@ export default function App({
   const docOpen = view === "document";
   const chrome = docOpen || (view === "loading" && !booting);
   // Søgepanelet står i rækken over 900 px (samme formel som .search-panel i design.css: min(16rem, 34vw)).
-  const searchReserve = docOpen && searchOpen && windowWidth > 900 ? Math.min(uiFontSize * 16, windowWidth * 0.34) : 0;
-  const sidebarMax = maxWidthFor(windowWidth, SIDEBAR_SPLIT, MIN_CONTENT_WIDTH + searchReserve);
-  const sidebarW = clampWidth(sidebarWidth, SIDEBAR_SPLIT.min, sidebarMax);
-  const libraryMax = maxWidthFor(windowWidth, LIBRARY_SPLIT);
-  const libraryW = clampWidth(libraryListWidth, LIBRARY_SPLIT.min, libraryMax);
-  const workspaceStyle: CssVars = { "--sidebar-w": `${sidebarW}px` };
+  const {
+    themePref, night, uiFont, uiFontSize,
+    changeTheme, changeNight, changeUiFont, changeUiFontSize,
+  } = usePreferences({
+    platform, controller, notify, initialTheme, initialNight, initialUiFont, initialUiFontSize,
+  });
 
   const setFileMeta = (meta: FileMeta | null): void => {
     fileRef.current = meta;
     setFile(meta);
   };
-  const setSidebar = (open: boolean): void => {
-    sidebarRef.current = open;
-    setSidebarOpen(open);
-  };
+  // setSidebar is provided by useLayout.
   const refreshRecent = useStableCallback(async () => setRecent(await getRecent()));
 
   // ---- session persistence (debounced; never blocks interaction) ----
@@ -261,6 +193,16 @@ export default function App({
   const scheduleSession = useStableCallback(() => {
     window.clearTimeout(sessionTimer.current);
     sessionTimer.current = window.setTimeout(() => void flushSession(true), 500);
+  });
+
+  const {
+    sidebarOpen, setSidebar, toggleSidebar,
+    sidebarMax, sidebarW, libraryListOpen, libraryMax, libraryW, workspaceStyle,
+    changeSidebarSplit, commitSidebarSplit, freezeViewer, releaseViewer, changeLibrarySplit, commitLibrarySplit,
+  } = useLayout({
+    containerRef, sidebarRef, docOpen, searchOpen, uiFontSize,
+    initialSidebarWidth, initialLibraryListWidth, initialLibraryListOpen,
+    scheduleSession, flushSession,
   });
 
   // ---- controller lifetime ----
@@ -323,12 +265,7 @@ export default function App({
   useEffect(() => {
     if (params) editRef.current?.setNewTextStyle(params.textSize, params.textColor);
   }, [params, editActive]);
-  useEffect(() => controller?.setNightReading(night), [controller, night]);
-  useEffect(() => applyUiFont(uiFont, uiFontSize), [uiFont, uiFontSize]);
-  useEffect(() => {
-    applyTheme(theme);
-    platform.setTitleBarTheme(theme);
-  }, [platform, theme]);
+  // Theme, night reading and UI font effects are managed by usePreferences.
   useEffect(() => {
     document.title = file ? `${editor.dirty ? "● " : ""}${file.converted?.sourceName ?? file.name} – ${PRODUCT_NAME}` : PRODUCT_NAME;
   }, [file, editor.dirty]);
@@ -374,14 +311,16 @@ export default function App({
     const key = originOf(meta);
     if (!key || !c?.pdfDocument) return;
     const doc = c.pdfDocument;
-    const prev = await getRecentEntry(key);
     if (signal.aborted || c.pdfDocument !== doc) return; // review-fund 10
     const v = c.getViewState();
-    await putRecent({
+    const conversion = meta.converted?.options.length
+      ? Object.fromEntries(meta.converted.options.map((o) => [o.id, o.value]))
+      : undefined;
+    await upsertRecent(key, (prev) => ({
       path: key, name: meta.converted?.sourceName ?? meta.name, lastOpened: Date.now(), page: v.page, scale: v.scale, rotation: v.rotation,
       spread: v.spread, thumbnail: c.encrypted ? null : prev?.thumbnail ?? null, size: meta.converted?.sourceSize ?? meta.size,
-      ...(meta.converted?.options.length ? { conversion: Object.fromEntries(meta.converted.options.map((o) => [o.id, o.value])) } : {}),
-    });
+      ...(conversion ? { conversion } : {}),
+    }));
     void refreshRecent();
     await delay(800); // let the visible pages render first
     // Review-fund 3: ingen miniature (klartekst) af adgangskodebeskyttede dokumenter.
@@ -594,7 +533,7 @@ export default function App({
       const initial = decision.view ? { ...decision.view, spread: spreadPref ?? false } : null;
       await openPath(decision.path, initial, decision.source === "launch");
     })();
-  }, [controller, platform, openPath]);
+  }, [controller, platform, openPath, setSidebar]);
 
   useEffect(() => platform.onOpenPath((path) => guard(() => void openPath(path))), [platform, guard, openPath]);
   // v1.09 (E9): hovedprocessen spørger ved hver lukning. Svaret kommer fra controlleren (synkront), ikke fra
@@ -702,32 +641,10 @@ export default function App({
   });
 
   // D7: Gem spørger, før en eksisterende fil overskrives. saveInner venter på svaret inde i skrivekøen.
-  const askOverwrite = (name: string): Promise<OverwriteChoice> =>
-    new Promise((resolve) => {
-      overwriteResolver.current?.("cancel");
-      overwriteResolver.current = resolve;
-      setOverwriteName(name);
-    });
-  const answerOverwrite = (choice: OverwriteChoice): void => {
-    const resolve = overwriteResolver.current;
-    overwriteResolver.current = null;
-    setOverwriteName(null);
-    resolve?.(choice);
-  };
+  const askOverwrite = overwritePrompt.ask;
 
   // ---- v1.27 (D17): beskyttede og signerede PDF'er gemmes som en ny fil ----
-  const askCopy = (name: string, lines: string[]): Promise<boolean> =>
-    new Promise((resolve) => {
-      copyResolver.current?.(false);
-      copyResolver.current = resolve;
-      setCopyPrompt({ name, lines });
-    });
-  const answerCopy = (ok: boolean): void => {
-    const resolve = copyResolver.current;
-    copyResolver.current = null;
-    setCopyPrompt(null);
-    resolve?.(ok);
-  };
+  const askCopy = (name: string, lines: string[]): Promise<boolean> => copyDialog.ask({ name, lines });
   /** null = gem som hidtil. */
   const copyRule = async (): Promise<{ policy: DocPolicy; origin: { seq: number; path: string | null; name: string; saved: boolean } } | null> => {
     const c = ctrlRef.current;
@@ -989,22 +906,10 @@ export default function App({
         // v1.21: sig kun «tryk Esc», når der faktisk er et felt at rette i.
         // v1.22 (runde 2, P3-2/P3-5): sig om filen faktisk blev skrevet, og hvorfor teksten ikke kunne lægges ind.
         const why = editRef.current?.quietRejectionReason;
-        const head = skipped ? "Filen er ikke skrevet igen" : "Filen er gemt";
-        const open = shown || editRef.current?.hasOpenEditor();
-        // v1.22 (runde 3, P3-5): særskilt besked, når udkastet venter på en side, der ikke er tegnet, og når afsnittet ikke findes.
+        const open = Boolean(shown || editRef.current?.hasOpenEditor());
         const waiting = !open && (editRef.current?.isWaitingForPage() ?? false);
-        // v1.22 (runde 4, P3-2): under pause (noter) findes afsnittet; teksten vises igen, når Rediger genoptages.
         const paused = !open && (editRef.current?.isPaused() ?? false);
-        notify(
-          open
-            ? head + ", men teksten i redigeringsfeltet er ikke lagt ind" + (why ? " (" + why + ")" : "") + ". Ret den, eller tryk Esc."
-            : paused
-              ? head + ", men husket tekst fra redigeringsfeltet er ikke med. Vælg Vælg eller forlad Rediger for at se teksten igen."
-              : waiting
-              ? head + ", men husket tekst til et afsnit er ikke med. Vis siden med afsnittet for at se teksten, eller forlad Rediger for at få den i udklipsholderen."
-              : head + ", men husket tekst til et afsnit, der ikke findes mere, er ikke med. Fortryd kan bringe afsnittet tilbage; ellers får du teksten i udklipsholderen, når du forlader Rediger.",
-          "error",
-        );
+        notify(pendingTextNotice({ skipped, open, paused, waiting, why }), "error");
         return;
       }
     }
@@ -1037,47 +942,7 @@ export default function App({
     }
   });
 
-  // ---- preferences ----
-  const changeTheme = useStableCallback(async (next: ThemePreference) => {
-    setThemePref(next);
-    void setPref("theme", next);
-    try {
-      await platform.setSettings({ theme: next });
-    } catch {
-      notify("The theme preference could not be saved.", "error");
-    }
-  });
-  const changeNight = useStableCallback(async (enabled: boolean) => {
-    setNight(enabled);
-    void setPref("nightReading", enabled);
-    try {
-      await platform.setSettings({ nightReading: enabled });
-    } catch {
-      notify("The night reading preference could not be saved.", "error");
-    }
-  });
-  const changeUiFont = useStableCallback(async (next: UiFont) => {
-    setUiFont(next);
-    void setPref("uiFont", next);
-    try {
-      await platform.setSettings({ uiFont: next });
-    } catch {
-      notify("The interface font preference could not be saved.", "error");
-    }
-  });
-  const changeUiFontSize = useStableCallback(async (requested: UiFontSize) => {
-    // v1.11: kun gyldige px-tal (14–24); alt andet giver standarden (v1.12: 18 px).
-    const next = sanitizeUiFontSize(requested);
-    setUiFontSize(next);
-    void setPref("uiFontSize", next);
-    // v1.12: et aktivt valg migreres aldrig væk (heller ikke 20 px).
-    void setPref("uiFontSizeChosen", true);
-    try {
-      await platform.setSettings({ uiFontSize: next });
-    } catch {
-      notify("The interface font size preference could not be saved.", "error");
-    }
-  });
+  // ---- preferences (handled by usePreferences) ----
   const toggleFullscreen = useStableCallback(async () => setFullscreen(await platform.toggleFullscreen()));
 
   const toolSeq = useRef(0);
@@ -1171,38 +1036,7 @@ export default function App({
     c.setToolParam(key, value);
     setParams(c.toolParams);
   });
-  const toggleSidebar = useStableCallback(() => {
-    setSidebar(!sidebarRef.current);
-    scheduleSession();
-  });
-  // v1.12: skillelinjen ved miniaturerne. Sammenfoldet = sidebarOpen false (samme tilstand som knappen og Ctrl+B).
-  const changeSidebarSplit = useStableCallback((s: SplitState) => {
-    setSidebarWidth(s.width);
-    if (s.open !== sidebarRef.current) setSidebar(s.open);
-  });
-  const commitSidebarSplit = useStableCallback((s: SplitState) => {
-    changeSidebarSplit(s);
-    void setPref("sidebarWidth", s.width);
-    void flushSession(true); // sidebarOpen gemmes i sessionen som hidtil, men straks
-  });
-  // Under træk holdes visningens bredde fast, så pdf.js kun skalerer om én gang (ved slip) via sin ResizeObserver (jf. E10).
-  const freezeViewer = useStableCallback(() => {
-    const el = containerRef.current;
-    if (el) el.style.width = `${el.getBoundingClientRect().width}px`;
-  });
-  const releaseViewer = useStableCallback(() => {
-    const el = containerRef.current;
-    if (el) el.style.width = "";
-  });
-  const changeLibrarySplit = useStableCallback((s: SplitState) => {
-    setLibraryListWidth(s.width);
-    setLibraryListOpen(s.open);
-  });
-  const commitLibrarySplit = useStableCallback((s: SplitState) => {
-    changeLibrarySplit(s);
-    void setPref("libraryListWidth", s.width);
-    void setPref("libraryListOpen", s.open);
-  });
+  // Sidebar and library splitter handlers are managed by useLayout.
   const openSearch = useStableCallback(() => {
     setSearchOpen(true);
     setSearchFocus((n) => n + 1);
@@ -1444,8 +1278,8 @@ export default function App({
   }, [controller, pdfiumActive, annotSelect, signatureOpen]);
 
   const activeTool: ToolName = signatureOpen ? "signature" : editor.tool;
-  const toolbarProps = (toolParams: ToolParams) => ({
-    enabled: docOpen, page, pageCount, scale, preset, spread, sidebarOpen, searchOpen, tool: activeTool, params: toolParams,
+  const sharedToolbarProps = params ? {
+    enabled: docOpen, page, pageCount, scale, preset, spread, sidebarOpen, searchOpen, tool: activeTool, params,
     canUndo: pdfiumActive ? (edit?.canUndo ?? false) : editor.canUndo,
     canRedo: pdfiumActive ? (edit?.canRedo ?? false) : editor.canRedo,
     dirty: editor.dirty, night, theme: themePref, fullscreen,
@@ -1454,12 +1288,12 @@ export default function App({
     canDelete: pdfiumActive ? Boolean(edit?.selectedId) : editor.hasSelection,
     onToggleEdit: () => void toggleEdit(),
     conversionLabel: file?.converted?.options.length ? file.converted.optionsLabel : undefined,
-  });
+  } : null;
 
   return (
     <div className={`app${night ? " night" : ""}${fullscreen ? " is-fullscreen" : ""}`}>
       {!fullscreen && <TitleBar title={file?.converted?.sourceName ?? file?.name ?? (view === "loading" ? loadingName : null)} dirty={editor.dirty} />}
-      {chrome && params && <Toolbar {...toolbarProps(params)} />}
+      {chrome && sharedToolbarProps && <Toolbar {...sharedToolbarProps} />}
       {docOpen && editActive && (
         <>
           <input
@@ -1501,7 +1335,7 @@ export default function App({
             <div ref={viewerRef} className="pdfViewer" />
           </div>
           {/* v1.17: i Læs-tilstand er brugerfladen ren uden rød/mørk redigeringsboks; i Rediger vises én aktiv værktøjslinje. */}
-          {chrome && params && docOpen && editActive && <ToolPill {...toolbarProps(params)} />}
+          {chrome && sharedToolbarProps && docOpen && editActive && <ToolPill {...sharedToolbarProps} />}
           {docOpen && editActive && edit?.busy && (
             <div className="bjpdf-busy-pill" role="status" aria-live="polite">Arbejder…</div>
           )}
@@ -1547,57 +1381,53 @@ export default function App({
           <div>Drop a PDF to open it</div>
         </div>
       )}
-      <Toasts toasts={toasts} onDismiss={dismiss} printing={printing} onCancelPrint={() => printAbort.current?.abort()} />
-      {passwordPrompt && (
-        <PasswordDialog key={passwordPrompt.attempt} name={passwordPrompt.name} reason={passwordPrompt.reason}
-          checking={passwordPrompt.checking} onSubmit={(pw) => answerPassword(pw)} onCancel={() => answerPassword(null)} />
-      )}
-      {dialog === "info" && controller && file && docOpen && <DocInfoDialog controller={controller} file={file} onClose={() => setDialog(null)} />}
-      {dialog === "conversion" && file?.converted && docOpen && (
-        <Suspense fallback={null}>
-          <ConversionOptionsDialog info={file.converted} onClose={() => setDialog(null)} onApply={(options) => {
-            const source = file.converted!;
-            setDialog(null);
-            guard(() => void openFrom(() => platform.readPath(source.sourcePath, options), source.sourceName));
-          }} />
-        </Suspense>
-      )}
-      {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
-      {dialog === "about" && <AboutDialog platform={platform} dirty={controller?.isDirty() ?? false} notify={notify} onClose={() => setDialog(null)} />}
-      {dialog === "font" && <FontDialog value={uiFont} size={uiFontSize} onChange={(f) => void changeUiFont(f)} onChangeSize={(sz) => void changeUiFontSize(sz)} onClose={() => setDialog(null)} />}
-      {missing && (
-        <MissingFileDialog name={missing.name} onKeep={() => setMissing(null)}
-          onRemove={() => {
-            const entry = missing;
-            setMissing(null);
-            void removeFromRecent(entry);
-          }} />
-      )}
-      {pending && overwriteName === null && copyPrompt === null && (
-        <UnsavedDialog name={file?.name ?? "this document"} reason={pending.kind} busy={pendingBusy}
-          onSave={() => void resolvePending("save")} onDiscard={() => void resolvePending("discard")}
-          onCancel={() => void resolvePending("cancel")} />
-      )}
-      {recoveredText !== null && <RecoveredTextDialog text={recoveredText} onClose={() => setRecoveredText(null)} />}
-      {copyPrompt !== null && (
-        <SaveCopyDialog name={copyPrompt.name} lines={copyPrompt.lines} onContinue={() => answerCopy(true)} onCancel={() => answerCopy(false)} />
-      )}
-      {overwriteName !== null && (
-        <OverwriteDialog name={overwriteName} onOverwrite={() => answerOverwrite("overwrite")}
-          onSaveAs={() => answerOverwrite("saveAs")} onCancel={() => answerOverwrite("cancel")} />
-      )}
-      {docOpen && signatureHost && (
-        <Suspense fallback={null}>
-          <SignatureFlow host={signatureHost} open={signatureOpen} onClose={(placed) => {
-            setSignatureOpen(false);
-            // v1.25: efter en lagt underskrift bliver «Vælg og flyt» stående med underskriften markeret.
-            if (placed) return;
-            if (editRef.current?.state().active && editRef.current.state().paused && ctrlRef.current?.editorState.tool === "select") {
-              void editRef.current.resumeFromAnnotations();
-            }
-          }} />
-        </Suspense>
-      )}
+      <AppDialogs
+        platform={platform}
+        controller={controller}
+        file={file}
+        docOpen={docOpen}
+        dialog={dialog}
+        onCloseDialog={() => setDialog(null)}
+        onApplyConversion={(options) => {
+          const source = file?.converted;
+          if (!source) return;
+          setDialog(null);
+          guard(() => void openFrom(() => platform.readPath(source.sourcePath, options), source.sourceName));
+        }}
+        notify={notify}
+        toasts={toasts}
+        onDismissToast={dismiss}
+        printing={printing}
+        onCancelPrint={() => printAbort.current?.abort()}
+        passwordPrompt={passwordPrompt}
+        onAnswerPassword={(pw) => answerPassword(pw)}
+        uiFont={uiFont}
+        uiFontSize={uiFontSize}
+        onChangeUiFont={(f) => void changeUiFont(f)}
+        onChangeUiFontSize={(sz) => void changeUiFontSize(sz)}
+        missing={missing}
+        onKeepMissing={() => setMissing(null)}
+        onRemoveMissing={(entry) => { setMissing(null); void removeFromRecent(entry); }}
+        pending={pending}
+        pendingBusy={pendingBusy}
+        onResolvePending={(choice) => void resolvePending(choice)}
+        recoveredText={recoveredText}
+        onCloseRecoveredText={() => setRecoveredText(null)}
+        copyPrompt={copyDialog.request}
+        onAnswerCopy={copyDialog.answer}
+        overwriteName={overwritePrompt.request}
+        onAnswerOverwrite={overwritePrompt.answer}
+        signatureHost={signatureHost}
+        signatureOpen={signatureOpen}
+        onCloseSignature={(placed) => {
+          setSignatureOpen(false);
+          // v1.25: efter en lagt underskrift bliver «Vælg og flyt» stående med underskriften markeret.
+          if (placed) return;
+          if (editRef.current?.state().active && editRef.current.state().paused && ctrlRef.current?.editorState.tool === "select") {
+            void editRef.current.resumeFromAnnotations();
+          }
+        }}
+      />
     </div>
   );
 }

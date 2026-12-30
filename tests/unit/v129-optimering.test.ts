@@ -43,3 +43,47 @@ describe("v1.29 fitImageRect", () => {
     expect(r.drawHeight).toBeCloseTo(24, 5);
   });
 });
+
+import { fromFirstPage, isPdfFile, originOf, viewFromEntry } from "../../src/app/appModel";
+import { exportedText, pendingTextNotice, prepareFailedText, savedText } from "../../src/app/messages";
+
+describe("appModel & messages", () => {
+  it("resolves document origin from PDF path or converted sourcePath", () => {
+    expect(originOf({ path: "C:\\a.pdf", name: "a.pdf", size: 10, readOnly: false })).toBe("C:\\a.pdf");
+    expect(originOf({
+      path: null, name: "a.docx", size: 10, readOnly: false,
+      converted: { sourcePath: "C:\\a.docx", sourceName: "a.docx", sourceSize: 10, moduleName: "Word", optionsLabel: "", options: [] },
+    })).toBe("C:\\a.docx");
+    expect(originOf({ path: null, name: "x.pdf", size: 10, readOnly: false })).toBeNull();
+  });
+
+  it("forces page 1 and top scroll on reopen", () => {
+    expect(fromFirstPage({ page: 5, scale: 1.5, scrollTop: 320, scrollLeft: 40 })).toEqual({
+      page: 1, scale: 1.5, scrollTop: 0, scrollLeft: 0,
+    });
+    expect(fromFirstPage(null)).toBeUndefined();
+    const v = viewFromEntry({
+      path: "a.pdf", name: "a.pdf", size: 1, lastOpened: 0,
+      page: 7, scale: 1.25, rotation: 90, spread: true, thumbnail: null,
+    });
+    expect(v).toEqual({ page: 1, scale: 1.25, rotation: 90, spread: true });
+  });
+
+  it("identifies PDF files by MIME type or extension", () => {
+    expect(isPdfFile({ type: "application/pdf", name: "doc" } as File)).toBe(true);
+    expect(isPdfFile({ type: "", name: "Report.PDF" } as File)).toBe(true);
+    expect(isPdfFile({ type: "image/png", name: "pic.png" } as File)).toBe(false);
+  });
+
+  it("formats save/export/pending-text notices consistently", () => {
+    expect(prepareFailedText(new Error("boom"))).toBe("The document could not be prepared for saving: boom");
+    expect(prepareFailedText("x")).toBe("The document could not be prepared for saving.");
+    expect(savedText("D:\\docs\\a.pdf", true)).toBe("Saved to a.pdf");
+    expect(savedText("a.pdf", false)).toBe("Downloaded a.pdf");
+    expect(exportedText("D:\\docs\\b.pdf", true)).toBe("Exported a copy to b.pdf");
+    expect(pendingTextNotice({ skipped: true, open: true, paused: false, waiting: false, why: "tom" }))
+      .toContain("Filen er ikke skrevet igen, men teksten i redigeringsfeltet er ikke lagt ind (tom)");
+    expect(pendingTextNotice({ skipped: false, open: false, paused: true, waiting: false }))
+      .toContain("Filen er gemt, men husket tekst fra redigeringsfeltet er ikke med.");
+  });
+});

@@ -1,9 +1,10 @@
 import { inRect, inkNear, sameRect, type PdfRect } from "./annotationHit";
+import type { EditorState, EditorTool, FindPhase, PasswordReason, ScaleValue, ViewState } from "./viewerTypes";
+export type { EditorState, EditorTool, FindPhase, PasswordReason, ScaleValue, ViewState };
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import workerUrl from "pdfjs-dist/build/pdf.worker.bj.min.mjs?url";
-import type { ToolName } from "../shared/api";
 import { stampDeserializeRect } from "./stampRect";
 import { attachSpacePan } from "./spacePan";
 import { pdfRectToViewportBox, viewportBoxToPdfRect, type ViewportLike } from "../lib/signatureGeometry";
@@ -56,10 +57,7 @@ const IMAGE_LOADING_MESSAGE = "An image is still loading. Try again in a moment.
 /** A2: hvor mange øjebliksbilleder (seq -> fingeraftryk) der huskes. */
 const SNAPSHOT_HASHES_KEPT = 20;
 
-export type EditorTool = Exclude<ToolName, "signature">;
-export type PasswordReason = "need" | "incorrect";
-export type ScaleValue = number | string;
-export type FindPhase = "idle" | "pending" | "found" | "notfound" | "wrapped";
+
 
 export class PasswordCancelledError extends Error {
   constructor() {
@@ -82,14 +80,12 @@ export function isAbortError(e: unknown): boolean {
 }
 const yieldToUi = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
-export interface ViewState { page: number; scale: ScaleValue; rotation: number; spread: boolean; scrollTop: number; scrollLeft: number }
 export interface OpenOptions {
   /** Return the password, or null to cancel (open() then rejects with PasswordCancelledError). */
   requestPassword(reason: PasswordReason): Promise<string | null>;
   signal?: AbortSignal;
   initialView?: Partial<ViewState>;
 }
-export interface EditorState { dirty: boolean; canUndo: boolean; canRedo: boolean; hasSelection: boolean; tool: EditorTool }
 export interface FindStatus { query: string; phase: FindPhase; current: number; total: number }
 export interface SearchResult { pageNumber: number; before: string; match: string; after: string }
 export interface ToolParams { highlightColor: string; pen: PenSettings; textColor: string; textSize: number }
