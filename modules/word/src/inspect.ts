@@ -1,7 +1,7 @@
 // Looks at the container of a Word file before LibreOffice sees it, so damaged and
 // password-protected files get a clear message and unrelated content is never guessed at.
 
-export type WordKind = "ooxml" | "binary" | "legacy" | "rtf" | "encrypted" | "corrupt" | "toolarge" | "other";
+type WordKind = "ooxml" | "binary" | "legacy" | "rtf" | "encrypted" | "corrupt" | "toolarge" | "other";
 const MAX_UNPACKED = 2 * 1024 * 1024 * 1024;
 const MAX_ENTRIES = 20000;
 
@@ -87,7 +87,7 @@ export class Cfb {
 }
 
 /** The ZIP central directory, or null when the archive is damaged. */
-export function zipDirectory(b: Uint8Array): { names: string[]; unpacked: number; count: number } | null {
+function zipDirectory(b: Uint8Array): { names: string[]; unpacked: number; count: number } | null {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
   for (let i = b.length - 22; i >= Math.max(0, b.length - 22 - 65535); i--) {
     if (v.getUint32(i, true) !== 0x06054b50) continue;

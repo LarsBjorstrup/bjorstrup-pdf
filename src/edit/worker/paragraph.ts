@@ -1,7 +1,7 @@
 // v1.19: afsnitsredigering – trækker sidens objekter ud, planlægger ombrydning (reflow.ts) og udfører den atomisk.
 import { EditWorkerError, type BlockInfo, type Bounds } from "../protocol";
 import { buildLines, findBlock, planEdit, restyle, type Block, type FlowObject, type FlowPage, type Glyph, type Plan } from "./reflow";
-import type { PdfiumModule } from "./pdfiumDoc";
+import type { PdfiumModule } from "./pdfiumModule";
 
 export interface Style {
   font: number;

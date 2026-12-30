@@ -5,7 +5,7 @@ import type { ModuleFormat, ModuleManifest, ModuleOption } from "../../modules/c
 import { isAbsolutePathFor, MAX_PATH_LENGTH } from "../validate";
 
 export const MODULES_DIR = "format-modules";
-export const ENGINES_DIR = "_engines";
+const ENGINES_DIR = "_engines";
 const ID = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const EXT = /^[a-z0-9]{1,12}$/;
 

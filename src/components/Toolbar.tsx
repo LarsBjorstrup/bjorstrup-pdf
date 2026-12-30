@@ -43,7 +43,7 @@ export interface ToolbarActions {
   conversionOptions?(): void;
 }
 
-export interface ToolbarProps {
+interface ToolbarProps {
   enabled: boolean;
   page: number;
   pageCount: number;

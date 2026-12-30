@@ -1,5 +1,5 @@
 import type { BlockInfo, Bounds, ObjInfo, ObjType } from "./protocol";
-import type { PageViewLike, TextEditOutcome } from "./EditController";
+import type { PageViewLike, TextEditOutcome } from "./editTypes";
 import { boundsContain } from "./hitTest";
 import { rightAfterModal } from "../lib/modalGuard";
 

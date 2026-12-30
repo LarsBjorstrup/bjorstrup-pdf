@@ -5,7 +5,7 @@ import { CHECK_INTERVAL_MS, describeUpdateError, INITIAL_CHECK_DELAY_MS, updateS
 
 type Updater = typeof autoUpdater;
 
-export interface UpdaterOptions {
+interface UpdaterOptions {
   edition: Edition;
   platform: string;
   getSettings: () => Settings;

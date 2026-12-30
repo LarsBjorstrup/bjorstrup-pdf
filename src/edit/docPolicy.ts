@@ -111,7 +111,7 @@ export function startsWith(out: Uint8Array, base: Uint8Array): boolean {
   return true;
 }
 
-export function protectionText(p: DocPolicy, f: OutputFacts): string | null {
+function protectionText(p: DocPolicy, f: OutputFacts): string | null {
   if (!p.encrypted) return null;
   if (p.passwordRequired) {
     return f.passwordRequired ? "The written file is still password-protected with the same password." : "Note: the written file is not password-protected.";

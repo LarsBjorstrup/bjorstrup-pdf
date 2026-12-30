@@ -17,7 +17,7 @@ function killGroup(pid: number): void {
   }
 }
 
-export function killTreeNow(pid: number): void {
+function killTreeNow(pid: number): void {
   if (process.platform === "win32") spawnSync(taskkill(), killArgs(pid), { windowsHide: true, timeout: 5000, stdio: "ignore" });
   else killGroup(pid);
 }

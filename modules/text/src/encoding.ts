@@ -1,6 +1,6 @@
 // Charset detection and decoding for the plain-text module. No dependencies.
 
-export interface EncodingChoice { value: string; label: string }
+interface EncodingChoice { value: string; label: string }
 
 export const ENCODINGS: EncodingChoice[] = [
   { value: "utf-8", label: "UTF-8" },

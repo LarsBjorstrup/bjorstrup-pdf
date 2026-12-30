@@ -2,7 +2,7 @@
 import path from "node:path";
 
 export const APP_SCHEME = "app";
-export const APP_HOST = "folio";
+const APP_HOST = "folio";
 
 const MIME: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",

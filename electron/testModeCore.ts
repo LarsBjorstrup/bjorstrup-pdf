@@ -1,5 +1,5 @@
 /** Ren logik for testkroge (ingen Electron-import; enhedstestet). */
-export type TestEnv = { readonly [key: string]: string | undefined };
+type TestEnv = { readonly [key: string]: string | undefined };
 
 /**
  * Byggeflag, som kun sættes ved kompilering af testbygningen (esbuild define).
@@ -59,7 +59,7 @@ export function debugSwitchNames(argv: readonly unknown[]): string[] {
 }
 
 /** N7: miljøvariabler, som produktets sikringer (fuses) gør virkningsløse. Kun navnene logges. */
-export const IGNORED_DEBUG_ENV = ["NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"] as const;
+const IGNORED_DEBUG_ENV = ["NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"] as const;
 export function debugEnvNames(env: Readonly<Record<string, string | undefined>>): string[] {
   return IGNORED_DEBUG_ENV.filter((name) => typeof env[name] === "string" && env[name] !== "");
 }

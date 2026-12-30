@@ -7,14 +7,14 @@ export interface Rect {
   height: number;
 }
 
-export interface StoredBounds {
+interface StoredBounds {
   x: number | null;
   y: number | null;
   width: number;
   height: number;
 }
 
-export interface PlacedBounds {
+interface PlacedBounds {
   x: number;
   y: number;
   width: number;

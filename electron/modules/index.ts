@@ -10,7 +10,7 @@ import { renderHtml } from "./render";
 
 declare const __BJPDF_MODULE_WORKER__: string;
 
-export interface ModulesContext {
+interface ModulesContext {
   edition: Edition;
   /** Folder of the installed app, or of the portable exe. */
   appDir: string | null;

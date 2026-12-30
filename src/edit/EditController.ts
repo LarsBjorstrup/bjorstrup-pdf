@@ -6,21 +6,8 @@ import { classifyProbe, classifySignals, entryNotice, isCopyOnly, mayBeProtected
 import { boundsContain, hitTest } from "./hitTest";
 import { EditOverlay, TYPE_LABEL, type OverlayDelegate } from "./EditOverlay";
 
-/** v1.21: udfaldet af én tekstrettelse. */
-export type TextEditOutcome = "applied" | "rejected" | "unchanged";
-
-export interface PageViewLike {
-  div: HTMLDivElement;
-  /** Live: follows pdf.js re-layout (zoom, rotation). */
-  readonly viewport: {
-    convertToPdfPoint(x: number, y: number): number[];
-    convertToViewportPoint(x: number, y: number): number[];
-    width: number;
-    height: number;
-  };
-  /** false while pdf.js (re)draws the page; the geometry is valid regardless. */
-  readonly rendered?: boolean;
-}
+import type { PageViewLike, TextEditOutcome } from "./editTypes";
+export type { PageViewLike, TextEditOutcome } from "./editTypes";
 
 export interface EditHost {
   getBaselineBytes(): Promise<Uint8Array>;
@@ -82,7 +69,7 @@ export const INVISIBLE_TEXT = "This text is an invisible layer (scanned page) an
 export const TEXT_OVERLAP = "The edited line overlaps another element or extends beyond the page. Press Ctrl+Z to undo.";
 export const TEXT_EDIT_STATUS = "Ret tekst: Enter = ny linje · Ctrl+Enter eller klik udenfor = gem · Esc = annullér";
 /** v1.15 (RED-057): mindst 50 trin. */
-export const MAX_UNDO = 100;
+const MAX_UNDO = 100;
 const RELOAD_DEBOUNCE_MS = 60;
 const RELOAD_MIN_GAP_MS = 250;
 const RELOAD_HISTORY = 20;
@@ -147,7 +134,7 @@ const liveToken = (s: UndoEntry): string | null => (s.kind === "move" || s.kind 
 
 const norm = (b: Bounds): Bounds => [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
 
-export function hexToRgba(hex: string): [number, number, number, number] {
+function hexToRgba(hex: string): [number, number, number, number] {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
   if (!m) return [31, 29, 26, 255];
   const n = Number.parseInt(m[1]!, 16);

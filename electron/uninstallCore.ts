@@ -5,7 +5,7 @@ import type { Edition, UninstallInfo } from "../src/shared/api";
 /** Stabil NSIS-GUID afledt af appId "dk.bjorstrup.pdf" (fastlåst i electron-builder.yml). */
 export const NSIS_UNINSTALL_GUID = "775c17e1-9347-568d-a93f-95e4b5067c90";
 
-export interface ResolveUninstallInput {
+interface ResolveUninstallInput {
   edition: Edition;
   platform: string;
   execPath: string;

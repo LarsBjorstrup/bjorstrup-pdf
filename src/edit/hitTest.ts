@@ -1,7 +1,7 @@
 import type { Bounds, ObjInfo } from "./protocol";
 
 /** Objects covering more than this share of the page only win when nothing else is hit. */
-export const BACKGROUND_FRACTION = 0.95;
+const BACKGROUND_FRACTION = 0.95;
 const TOLERANCE_PT = 1;
 
 export function boundsContain(b: Bounds, x: number, y: number, tol = 0): boolean {
