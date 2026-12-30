@@ -1,3 +1,4 @@
+import { UndoStack } from "./undoStack";
 // v1.13 (RED-107): én kopi af pdfium.wasm – Vite udsender den som asset (samme fil som bibliotekets egen henvisning).
 import { EditClient } from "./rpc";
 import { EditWorkerError, invertMatrix, type Bounds, type Matrix6, type ObjInfo, type ObjType } from "./protocol";
@@ -214,8 +215,7 @@ export class EditController {
   private readonly loading = new Map<number, Promise<ObjInfo[]>>();
   /** v1.15 (A5): notesrammer pr. side; ændres ikke, mens Edit er slået til (noteværktøjerne er slået fra). */
   private readonly annots = new Map<number, Bounds[]>();
-  private undoStack: UndoEntry[] = [];
-  private redoStack: UndoEntry[] = [];
+  private readonly history = new UndoStack<UndoEntry>(MAX_UNDO);
   private readonly listeners = new Set<() => void>();
   private overlay: EditOverlay | null = null;
   /** v1.22 (runde 2, P3-5): årsagen til, at den seneste stille gemning blev afvist. */
@@ -1207,7 +1207,7 @@ export class EditController {
         const c = this.client;
         const oldSid = this.sid;
         if (c) {
-          const hadHistory = this.undoStack.length > 0;
+          const hadHistory = this.history.hasUndo;
           const version = this.host.contentVersion();
           const baseline = await this.host.getBaselineBytes();
           const viewCopy = baseline.slice();
@@ -1463,13 +1463,7 @@ export class EditController {
 
   /** v1.15: et nyt trin tømmer gendan-stakken og holder fortryd-stakken på MAX_UNDO; kasserede objekter frigives. */
   private record(sid: string, c: EditClient, step: UndoEntry): void {
-    const dropped = this.redoStack;
-    this.redoStack = [];
-    this.undoStack.push(step);
-    while (this.undoStack.length > MAX_UNDO) {
-      const old = this.undoStack.shift();
-      if (old) dropped.push(old);
-    }
+    const dropped = this.history.push(step);
     const tokens = dropped.map(liveToken).filter((t): t is string => t !== null);
     if (tokens.length > 0) {
       c.discardDetached(sid, tokens).catch((e: unknown) => {
@@ -1488,7 +1482,7 @@ export class EditController {
       const c = this.client;
       if (!sid || !c) return;
       // The entry is taken when the step runs, so edits queued before it are part of the history.
-      const entry = (undo ? this.undoStack : this.redoStack).pop();
+      const entry = this.history.pop(undo);
       if (!entry) return;
       // A failed step is dropped, not put back: the worker refused it and would refuse it again.
       try {
@@ -1500,7 +1494,7 @@ export class EditController {
         throw e;
       }
       if (this.sid !== sid) return;
-      (undo ? this.redoStack : this.undoStack).push(entry);
+      this.history.pushOpposite(undo, entry);
       this.contentEdited = true;
       this.host.markContentDirty(); // RED-062: fortryd efter Gem gør dokumentet ændret igen
       this.scheduleReload(t0); // RED-060: genindlæsningen bevarer scroll og zoom
@@ -1705,8 +1699,7 @@ export class EditController {
   }
 
   private resetHistory(): void {
-    this.undoStack = [];
-    this.redoStack = [];
+    this.history.clear();
   }
 
   /** v1.22: tekst, der blev husket ved pausen, vises igen, når Rediger genoptages. */
@@ -1907,8 +1900,8 @@ export class EditController {
     this.st.selectedType = o?.type ?? null;
     this.st.selectedText = o?.type === "text" ? (o.text ?? "") : null;
     this.st.editingText = (this.overlay?.editingId() ?? null) !== null;
-    this.st.canUndo = this.st.active && this.undoStack.length > 0;
-    this.st.canRedo = this.st.active && this.redoStack.length > 0;
+    this.st.canUndo = this.st.active && this.history.hasUndo;
+    this.st.canRedo = this.st.active && this.history.hasRedo;
   }
 
   private emit(): void {

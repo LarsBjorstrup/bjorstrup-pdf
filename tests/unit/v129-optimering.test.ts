@@ -116,3 +116,32 @@ describe("FileGrants", () => {
     expect(g.consumeSaveGrant("/tmp/doc.pdf", "save")).toBe(false);
   });
 });
+
+import { parsePdfDate } from "../../src/viewer/documentInfo";
+import { UndoStack } from "../../src/edit/undoStack";
+
+describe("parsePdfDate", () => {
+  it("parses PDF dates with UTC and timezone offsets", () => {
+    expect(parsePdfDate("D:20261230101500Z")?.toISOString()).toBe("2026-12-30T10:15:00.000Z");
+    expect(parsePdfDate("D:20261230111500+01'00'")?.toISOString()).toBe("2026-12-30T10:15:00.000Z");
+    expect(parsePdfDate(null)).toBeNull();
+    expect(parsePdfDate("not-a-date")).toBeNull();
+  });
+});
+
+describe("UndoStack", () => {
+  it("caps undo history, clears redo on push, and returns dropped entries", () => {
+    const s = new UndoStack<string>(2);
+    expect(s.hasUndo).toBe(false);
+    expect(s.push("a")).toEqual([]);
+    expect(s.push("b")).toEqual([]);
+    expect(s.push("c")).toEqual(["a"]);
+    expect(s.pop(true)).toBe("c");
+    s.pushOpposite(true, "c");
+    expect(s.hasRedo).toBe(true);
+    expect(s.push("d")).toEqual(["c"]);
+    expect(s.hasRedo).toBe(false);
+    s.clear();
+    expect(s.hasUndo).toBe(false);
+  });
+});
