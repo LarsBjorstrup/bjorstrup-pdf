@@ -20,8 +20,6 @@ import type { EditState } from "./edit/EditController";
 import { decodeImageFile } from "./edit/decodeImage";
 import { afterCopyText, copyConsequences, copyName, type DocPolicy, type OutputFacts } from "./edit/docPolicy";
 import { createEditHost } from "./edit/host";
-import "./edit/edit.css";
-import "./components/editStatus.css";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useStableCallback } from "./hooks/useStableCallback";
 import { useToasts } from "./hooks/useToasts";
@@ -37,6 +35,8 @@ import { PRODUCT_NAME, type SaveResult, type ThemePreference, type ToolName, typ
 import { isPdfPath } from "./shared/formats";
 import type { SignatureHost } from "./signature/types";
 import { installTestHooks } from "./testHooks";
+import "./edit/edit.css";
+import "./components/editStatus.css";
 import { PasswordCancelledError, ViewerController, isAbortError, requiresPassword } from "./viewer/ViewerController";
 import type { EditorState, PasswordReason, ToolParams } from "./viewer/ViewerController";
 

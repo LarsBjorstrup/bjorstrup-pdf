@@ -45,7 +45,7 @@ describe("v1.29 fitImageRect", () => {
 });
 
 import { fromFirstPage, isPdfFile, originOf, viewFromEntry } from "../../src/app/appModel";
-import { exportedText, pendingTextNotice, prepareFailedText, savedText } from "../../src/app/messages";
+import { pendingTextNotice } from "../../src/app/messages";
 
 describe("appModel & messages", () => {
   it("resolves document origin from PDF path or converted sourcePath", () => {
@@ -75,16 +75,15 @@ describe("appModel & messages", () => {
     expect(isPdfFile({ type: "image/png", name: "pic.png" } as File)).toBe(false);
   });
 
-  it("formats save/export/pending-text notices consistently", () => {
-    expect(prepareFailedText(new Error("boom"))).toBe("The document could not be prepared for saving: boom");
-    expect(prepareFailedText("x")).toBe("The document could not be prepared for saving.");
-    expect(savedText("D:\\docs\\a.pdf", true)).toBe("Saved to a.pdf");
-    expect(savedText("a.pdf", false)).toBe("Downloaded a.pdf");
-    expect(exportedText("D:\\docs\\b.pdf", true)).toBe("Exported a copy to b.pdf");
+  it("formats pending-text notices consistently", () => {
     expect(pendingTextNotice({ skipped: true, open: true, paused: false, waiting: false, why: "tom" }))
       .toContain("Filen er ikke skrevet igen, men teksten i redigeringsfeltet er ikke lagt ind (tom)");
     expect(pendingTextNotice({ skipped: false, open: false, paused: true, waiting: false }))
       .toContain("Filen er gemt, men husket tekst fra redigeringsfeltet er ikke med.");
+    expect(pendingTextNotice({ skipped: false, open: false, paused: false, waiting: true }))
+      .toContain("Vis siden med afsnittet");
+    expect(pendingTextNotice({ skipped: false, open: false, paused: false, waiting: false }))
+      .toContain("Fortryd kan bringe afsnittet tilbage");
   });
 });
 
@@ -110,8 +109,10 @@ describe("FileGrants", () => {
     expect(g.consumeSaveGrant("/tmp/copy.pdf", "export")).toBe(false);
   });
 
-  it("allows test bypass when explicitly enabled", () => {
+  it("distinguishes case on non-Windows platforms", () => {
     const g = new FileGrants("linux");
-    expect(g.consumeSaveGrant("/tmp/any.pdf", "save", true)).toBe(true);
+    g.recordDoc("/tmp/Doc.pdf");
+    expect(g.consumeSaveGrant("/tmp/Doc.pdf", "save")).toBe(true);
+    expect(g.consumeSaveGrant("/tmp/doc.pdf", "save")).toBe(false);
   });
 });

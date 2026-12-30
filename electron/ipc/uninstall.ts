@@ -25,7 +25,13 @@ function queryRegistryUninstallAsync(): Promise<string | null> {
 export function createUninstallResolver(opts: { edition: Edition; isTest: boolean }) {
   let cachedReg: Promise<string | null> | null = null;
   const getReg = (): Promise<string | null> => {
-    if (!cachedReg) cachedReg = queryRegistryUninstallAsync();
+    if (!cachedReg) {
+      const pending = queryRegistryUninstallAsync().then((v) => {
+        if (v === null && cachedReg === pending) cachedReg = null;
+        return v;
+      });
+      cachedReg = pending;
+    }
     return cachedReg;
   };
 

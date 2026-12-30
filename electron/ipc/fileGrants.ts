@@ -26,8 +26,7 @@ export class FileGrants {
     this.dialogGrants.add(this.key(p));
   }
 
-  consumeSaveGrant(p: string, mode: SaveGrantMode, testBypass = false): boolean {
-    if (testBypass) return true;
+  consumeSaveGrant(p: string, mode: SaveGrantMode): boolean {
     const k = this.key(p);
     return mode === "save" ? this.docPaths.has(k) : this.dialogGrants.delete(k);
   }

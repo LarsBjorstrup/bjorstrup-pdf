@@ -1,17 +1,3 @@
-import { basename } from "../lib/format";
-
-export function prepareFailedText(err: unknown): string {
-  return `The document could not be prepared for saving${err instanceof Error ? `: ${err.message}` : "."}`;
-}
-
-export function savedText(path: string, isDesktop: boolean): string {
-  return isDesktop ? `Saved to ${basename(path)}` : `Downloaded ${path}`;
-}
-
-export function exportedText(path: string, isDesktop: boolean): string {
-  return isDesktop ? `Exported a copy to ${basename(path)}` : `Downloaded ${path}`;
-}
-
 export function pendingTextNotice(opts: {
   skipped: boolean;
   open: boolean;

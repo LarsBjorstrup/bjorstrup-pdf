@@ -806,7 +806,7 @@ export class ViewerController {
     this.generation++;
     this.autoSwitch = this.autoSwitching = null;
     this.inkMasks.clear();
-    this.annotationRectsCache.clear();
+    if (this.doc) this.annotationRectsCache.delete(this.doc);
     this.inkPending.clear();
     this.earlyTextClick?.clear();
     // Review D1/D2 fund 5: et hængende stempeljob fra det gamle dokument må ikke blokere det nye.
@@ -942,7 +942,7 @@ export class ViewerController {
    * Pennestreger kendes på alt-teksten «Drawing» i strukturtræet.
    */
   private readonly inkMasks = new Map<number, InkMask>();
-  private readonly annotationRectsCache = new Map<string, PdfRect[]>();
+  private readonly annotationRectsCache = new WeakMap<PDFDocumentProxy, Map<string, readonly PdfRect[]>>();
   /** Opus gentest 1: igangværende beregninger deles, så samme side ikke tegnes flere gange samtidig. */
   private readonly inkPending = new Map<number, Promise<InkMask | null>>();
   /** Kun én maske beregnes ad gangen, så mange sider med pennestreger ikke tegnes parallelt. */
@@ -1083,10 +1083,12 @@ export class ViewerController {
 
   /** Noternes rektangler (PDF-brugerrum, normaliseret til venstre, bund, højre, top). */
   async getAnnotationRects(pageIndex: number, editableOnly = false): Promise<PdfRect[]> {
+    const doc = this.requireDoc();
+    let byPage = this.annotationRectsCache.get(doc);
     const key = `${pageIndex}:${editableOnly ? 1 : 0}`;
-    const cached = this.annotationRectsCache.get(key);
-    if (cached) return cached;
-    const page = await this.requireDoc().getPage(pageIndex + 1);
+    const cached = byPage?.get(key);
+    if (cached) return cached.slice();
+    const page = await doc.getPage(pageIndex + 1);
     const annots = (await page.getAnnotations()) as Array<{ rect?: number[]; annotationType?: number; isEditable?: boolean }>;
     const out: PdfRect[] = [];
     for (const a of annots) {
@@ -1099,8 +1101,12 @@ export class ViewerController {
       const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = r;
       out.push([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]);
     }
-    this.annotationRectsCache.set(key, out);
-    return out;
+    if (!byPage) {
+      byPage = new Map();
+      this.annotationRectsCache.set(doc, byPage);
+    }
+    byPage.set(key, out);
+    return out.slice();
   }
   /** pageIndex er 0-baseret. */
   onPageRendered(cb: (pageIndex: number) => void): () => void {

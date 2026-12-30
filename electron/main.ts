@@ -432,7 +432,7 @@ function registerIpc(up: UpdaterService): void {
     // Review-fund 7: Gem som/Eksport må kun skrive til en sti, brugeren har valgt i dialogen.
     // Review 2, fund 1: Gem (overskriv) kun til en fil, Bjorstrup-PDF selv har åbnet eller gemt som.
     const testBypass = isTest && (!app.isPackaged || isCompiledTestBuild());
-    const allowed = fileGrants.consumeSaveGrant(request.path, request.mode, testBypass);
+    const allowed = testBypass || fileGrants.consumeSaveGrant(request.path, request.mode);
     if (!allowed) return { ok: false, error: "invalid", message: "Choose the destination in the save dialog." };
     if (request.protectPath !== undefined && (await isSameFile(request.path, request.protectPath))) {
       return { ok: false, error: "invalid", message: "The original of a protected or signed PDF can't be replaced. Choose a new file name." };
