@@ -134,6 +134,28 @@ const liveToken = (s: UndoEntry): string | null => (s.kind === "move" || s.kind 
 
 const norm = (b: Bounds): Bounds => [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
 
+/** Beregner standardplacering for et indsat billede (96 dpi -> 72 pt, max 65 % af siden, min 48 pt). */
+export function fitImageRect(width: number, height: number, box: Bounds): { x: number; y: number; drawWidth: number; drawHeight: number } {
+  const pageW = Math.max(1, box[2] - box[0]);
+  const pageH = Math.max(1, box[3] - box[1]);
+  const ptW = width * 0.75;
+  const ptH = height * 0.75;
+  const maxW = pageW * 0.65;
+  const maxH = pageH * 0.65;
+  const fit = Math.min(1, maxW / ptW, maxH / ptH);
+  const minSide = Math.min(48, pageW * 0.5, pageH * 0.5);
+  const boost = Math.max(ptW * fit, ptH * fit) < minSide ? minSide / Math.max(ptW * fit, ptH * fit) : 1;
+  const scale = fit * boost;
+  const drawWidth = Math.max(8, ptW * scale);
+  const drawHeight = Math.max(8, ptH * scale);
+  return {
+    x: box[0] + (pageW - drawWidth) / 2,
+    y: box[1] + (pageH - drawHeight) / 2,
+    drawWidth,
+    drawHeight,
+  };
+}
+
 function hexToRgba(hex: string): [number, number, number, number] {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
   if (!m) return [31, 29, 26, 255];
@@ -770,20 +792,7 @@ export class EditController {
     if (!text || text.trim().length === 0) return null;
     const page = page1 - 1;
     // Sørg for at sidens cache er indlæst, før det nye objekt flettes ind.
-    await this.listObjects(page1);
-    let createdId: string | null = null;
-    await this.edit(async (c, sid) => {
-      if (this.st.paused) return null;
-      const res = await c.apply(sid, { op: "addText", page, x, y, text, fontSize, color });
-      if (this.sid !== sid) return null;
-      this.merge(res.changed);
-      const created = res.changed[0];
-      if (!created) return null;
-      createdId = created.id;
-      this.setSel(created.id, page, describe(created));
-      return { kind: "add", id: created.id, page, detachToken: null };
-    });
-    return createdId;
+    return this.insertObject(page, { op: "addText", page, x, y, text, fontSize, color });
   }
 
   /** v1.17: indsætter et nyt PDFium-billedeobjekt (RGBA) på `page1` (1-baseret), centreret på siden som standard. */
@@ -799,34 +808,22 @@ export class EditController {
     if (rgba.length !== width * height * 4) return null;
     const page = page1 - 1;
     const box = this.pageBox(page) ?? [0, 0, 595, 842];
-    const pageW = Math.max(1, box[2] - box[0]);
-    const pageH = Math.max(1, box[3] - box[1]);
-    let x: number;
-    let y: number;
-    let drawWidth: number;
-    let drawHeight: number;
-    if (rect) {
-      ({ x, y, drawWidth, drawHeight } = rect);
-    } else {
-      // 96 dpi -> 72 pt (0.75 pt/px), skaleret pænt inden for max 65 % af siden og mindst 48 pt på største led.
-      const ptW = width * 0.75;
-      const ptH = height * 0.75;
-      const maxW = pageW * 0.65;
-      const maxH = pageH * 0.65;
-      const fit = Math.min(1, maxW / ptW, maxH / ptH);
-      const minSide = Math.min(48, pageW * 0.5, pageH * 0.5);
-      const boost = Math.max(ptW * fit, ptH * fit) < minSide ? minSide / Math.max(ptW * fit, ptH * fit) : 1;
-      const scale = fit * boost;
-      drawWidth = Math.max(8, ptW * scale);
-      drawHeight = Math.max(8, ptH * scale);
-      x = box[0] + (pageW - drawWidth) / 2;
-      y = box[1] + (pageH - drawHeight) / 2;
-    }
-    await this.listObjects(page1);
+    const { x, y, drawWidth, drawHeight } = rect ?? fitImageRect(width, height, box);
+    return this.insertObject(page, { op: "addImage", page, width, height, rgba, x, y, drawWidth, drawHeight }, true);
+  }
+
+  private async insertObject(
+    page: number,
+    op:
+      | { op: "addText"; page: number; x: number; y: number; text: string; fontSize: number; color: [number, number, number, number] }
+      | { op: "addImage"; page: number; width: number; height: number; rgba: Uint8Array; x: number; y: number; drawWidth: number; drawHeight: number },
+    transfer = false,
+  ): Promise<string | null> {
+    await this.listObjects(page + 1);
     let createdId: string | null = null;
     await this.edit(async (c, sid) => {
       if (this.st.paused) return null;
-      const res = await c.apply(sid, { op: "addImage", page, width, height, rgba, x, y, drawWidth, drawHeight }, true);
+      const res = await c.apply(sid, op, transfer);
       if (this.sid !== sid) return null;
       this.merge(res.changed);
       const created = res.changed[0];
@@ -1539,30 +1536,8 @@ export class EditController {
         return;
       }
       case "delete": {
-        if (undo) {
-          const token = s.detachToken;
-          if (token === null) throw new Error("The deleted object can no longer be restored.");
-          await c.apply(sid, { op: "restore", detachToken: token });
-          s.detachToken = null;
-          if (this.sid !== sid) return;
-          // The page is listed again, so the cached z order matches the document exactly.
-          try {
-            const list = await c.listPage(sid, s.page);
-            if (this.sid !== sid) return;
-            this.cache.set(s.page, list);
-          } catch (e) {
-            this.cache.delete(s.page);
-            this.fail(e, false);
-          }
-          this.reselect(s.id, s.page);
-        } else {
-          const res = await c.apply(sid, { op: "remove", id: s.id });
-          s.detachToken = res.detachToken;
-          if (this.sid !== sid) return;
-          this.dropFromCache(res.page, res.removedId);
-          this.merge(res.changed);
-          if (this.st.selectedId === s.id) this.clearSel(EDIT_STATUS);
-        }
+        if (undo) await this.restoreStep(c, sid, s, "The deleted object can no longer be restored.");
+        else await this.removeStep(c, sid, s);
         return;
       }
       case "moveToPage": {
@@ -1581,44 +1556,16 @@ export class EditController {
         if (this.sid !== sid) return;
         this.dropFromCache(removePage, rem.removedId);
         this.merge(rem.changed);
-        try {
-          const list = await c.listPage(sid, restorePage);
-          if (this.sid !== sid) return;
-          this.cache.set(restorePage, list);
-        } catch (e) {
-          this.cache.delete(restorePage);
-          this.fail(e, false);
-        }
+        if (!(await this.relist(c, sid, restorePage))) return;
         this.reselect(restoreId, restorePage);
         return;
       }
       case "add": {
-        if (undo) {
-          const res = await c.apply(sid, { op: "remove", id: s.id });
-          s.detachToken = res.detachToken;
-          if (this.sid !== sid) return;
-          this.dropFromCache(res.page, res.removedId);
-          this.merge(res.changed);
-          if (this.st.selectedId === s.id) this.clearSel(EDIT_STATUS);
-        } else {
-          const token = s.detachToken;
-          if (token === null) throw new Error("The inserted object can no longer be restored.");
-          await c.apply(sid, { op: "restore", detachToken: token });
-          s.detachToken = null;
-          if (this.sid !== sid) return;
-          try {
-            const list = await c.listPage(sid, s.page);
-            if (this.sid !== sid) return;
-            this.cache.set(s.page, list);
-          } catch (e) {
-            this.cache.delete(s.page);
-            this.fail(e, false);
-          }
-          this.reselect(s.id, s.page);
-        }
+        if (undo) await this.removeStep(c, sid, s);
+        else await this.restoreStep(c, sid, s, "The inserted object can no longer be restored.");
         return;
       }
-            default: {
+      default: {
         const res = await c.apply(sid, { op: "swap", id: s.id, detachToken: s.detachToken });
         s.detachToken = res.detachToken;
         if (this.sid !== sid) return;
@@ -1626,6 +1573,38 @@ export class EditController {
         this.reselect(s.id, s.page);
       }
     }
+  }
+
+  /** false = sessionen er skiftet; kalderen skal returnere. */
+  private async relist(c: EditClient, sid: string, page: number): Promise<boolean> {
+    try {
+      const list = await c.listPage(sid, page);
+      if (this.sid !== sid) return false;
+      this.cache.set(page, list);
+    } catch (e) {
+      this.cache.delete(page);
+      this.fail(e, false);
+    }
+    return true;
+  }
+
+  private async removeStep(c: EditClient, sid: string, s: { id: string; page: number; detachToken: string | null }): Promise<void> {
+    const res = await c.apply(sid, { op: "remove", id: s.id });
+    s.detachToken = res.detachToken;
+    if (this.sid !== sid) return;
+    this.dropFromCache(res.page, res.removedId);
+    this.merge(res.changed);
+    if (this.st.selectedId === s.id) this.clearSel(EDIT_STATUS);
+  }
+
+  private async restoreStep(c: EditClient, sid: string, s: { id: string; page: number; detachToken: string | null }, missingMsg: string): Promise<void> {
+    const token = s.detachToken;
+    if (token === null) throw new Error(missingMsg);
+    await c.apply(sid, { op: "restore", detachToken: token });
+    s.detachToken = null;
+    if (this.sid !== sid) return;
+    if (!(await this.relist(c, sid, s.page))) return;
+    this.reselect(s.id, s.page);
   }
 
   /** v1.15 (RED-021): advarer, når den rettede linje går uden for siden eller rører/overlapper et andet objekt. */

@@ -520,31 +520,10 @@ export class EditOverlay {
         return;
       }
       // Et tekstafsnit kan have faste linjeskift; uden afsnit (én tekststump) gemmer Enter som før.
-      if (e.key === "Enter" && (mod || !block)) {
-        e.preventDefault();
-        if (this.editor === ed) this.finishEditor(true);
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        // v1.22: en holdt Esc-tast (gentagelse) lige efter, at en dialog blev lukket med Esc, må ikke kassere teksten.
-        if (e.repeat || rightAfterModal()) return;
-        if (this.editor === ed) this.finishEditor(false);
-      }
+      this.handleCommitKeys(e, ed, mod || !block);
     });
-    input.addEventListener("blur", () => {
-      window.setTimeout(() => {
-        if (this.editor !== ed || !input.isConnected) return;
-        if (document.activeElement === input) return; // window lost focus (e.g. Alt+Tab)
-        // v1.21 (D7): en dialog har taget fokus. Feltet bliver stående med sin tekst; «Save» i dialogen tager den med.
-        if (focusInModal()) return;
-        this.finishEditor(true);
-      }, 0);
-    });
-    this.editor = ed;
-    p.root.appendChild(input);
-    this.render(pageIndex);
-    // v1.21 (D7): er en dialog åben, beholder den fokus, så fx Esc lukker dialogen og ikke feltet.
-    if (!modalOpen()) input.focus({ preventScroll: true });
-    else this.focusWhenModalClosed = true; // v1.21: fokus gives, når dialogen lukkes
+    this.bindBlurCommit(ed, input);
+    this.mountEditor(ed, input, p.root, pageIndex);
     if (value === original) input.select();
     // v1.22 (runde 2, P3-1): et felt, der vises igen fra et udkast, rulles frem.
     if (this.scrollOnShow) {
@@ -686,38 +665,52 @@ export class EditOverlay {
       e.stopPropagation();
       if (e.isComposing) return;
       if (holdPaging(e, input)) return;
-      if (e.key === "Enter") {
-        e.preventDefault();
-        if (this.editor === ed) this.finishEditor(true);
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        // v1.22: en holdt Esc-tast (gentagelse) lige efter, at en dialog blev lukket med Esc, må ikke kassere teksten.
-        if (e.repeat || rightAfterModal()) return;
-        if (this.editor === ed) this.finishEditor(false);
-      }
+      this.handleCommitKeys(e, ed, true);
     });
     input.addEventListener("keyup", (e) => {
       e.stopPropagation();
     });
-    input.addEventListener("blur", () => {
-      window.setTimeout(() => {
-        if (this.editor !== ed || !input.isConnected) return;
-        if (document.activeElement === input) return;
-        if (focusInModal()) return; // v1.21 (D7)
-        this.finishEditor(true);
-      }, 0);
-    });
+    this.bindBlurCommit(ed, input);
     fit();
-    this.editor = ed;
-    p.root.appendChild(input);
-    this.render(pageIndex);
-    if (!modalOpen()) input.focus({ preventScroll: true });
-    else this.focusWhenModalClosed = true;
+    this.mountEditor(ed, input, p.root, pageIndex);
     this.d.textEditorChanged();
     return true;
   }
 
-    /** Closes the inline text editor; true when one was open. */
+  private handleCommitKeys(e: KeyboardEvent, ed: TextEditor, enterCommits: boolean): void {
+    if (e.key === "Enter" && enterCommits) {
+      e.preventDefault();
+      if (this.editor === ed) this.finishEditor(true);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      // v1.22: en holdt Esc-tast (gentagelse) lige efter, at en dialog blev lukket med Esc, må ikke kassere teksten.
+      if (e.repeat || rightAfterModal()) return;
+      if (this.editor === ed) this.finishEditor(false);
+    }
+  }
+
+  private bindBlurCommit(ed: TextEditor, input: HTMLElement): void {
+    input.addEventListener("blur", () => {
+      window.setTimeout(() => {
+        if (this.editor !== ed || !input.isConnected) return;
+        if (document.activeElement === input) return; // window lost focus (e.g. Alt+Tab)
+        // v1.21 (D7): en dialog har taget fokus. Feltet bliver stående med sin tekst; «Save» i dialogen tager den med.
+        if (focusInModal()) return;
+        this.finishEditor(true);
+      }, 0);
+    });
+  }
+
+  private mountEditor(ed: TextEditor, input: HTMLElement, root: HTMLElement, pageIndex: number): void {
+    this.editor = ed;
+    root.appendChild(input);
+    this.render(pageIndex);
+    // v1.21 (D7): er en dialog åben, beholder den fokus, så fx Esc lukker dialogen og ikke feltet.
+    if (!modalOpen()) input.focus({ preventScroll: true });
+    else this.focusWhenModalClosed = true; // v1.21: fokus gives, når dialogen lukkes
+  }
+
+  /** Closes the inline text editor; true when one was open. */
   closeTextEditor(commit = false): boolean {
     return this.finishEditor(commit);
   }

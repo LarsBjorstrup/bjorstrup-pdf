@@ -1,3 +1,4 @@
+import { inRect, inkNear, sameRect, type PdfRect } from "./annotationHit";
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
@@ -809,6 +810,7 @@ export class ViewerController {
     this.generation++;
     this.autoSwitch = this.autoSwitching = null;
     this.inkMasks.clear();
+    this.annotationRectsCache.clear();
     this.inkPending.clear();
     this.earlyTextClick?.clear();
     // Review D1/D2 fund 5: et hængende stempeljob fra det gamle dokument må ikke blokere det nye.
@@ -944,6 +946,7 @@ export class ViewerController {
    * Pennestreger kendes på alt-teksten «Drawing» i strukturtræet.
    */
   private readonly inkMasks = new Map<number, InkMask>();
+  private readonly annotationRectsCache = new Map<string, PdfRect[]>();
   /** Opus gentest 1: igangværende beregninger deles, så samme side ikke tegnes flere gange samtidig. */
   private readonly inkPending = new Map<number, Promise<InkMask | null>>();
   /** Kun én maske beregnes ad gangen, så mange sider med pennestreger ikke tegnes parallelt. */
@@ -1043,7 +1046,7 @@ export class ViewerController {
     } catch {
       return false;
     }
-    const inside = rects.filter((r) => x >= r[0] - slackPt && x <= r[2] + slackPt && y >= r[1] - slackPt && y <= r[3] + slackPt);
+    const inside = rects.filter((r) => inRect(r, x, y, slackPt));
     if (!inside.length) return false;
     let mask: InkMask | null = null;
     try {
@@ -1052,20 +1055,8 @@ export class ViewerController {
       return true;
     }
     if (!mask || !mask.pens.length) return true;
-    const inPen = (r: [number, number, number, number]): boolean => mask!.pens.some((p) => Math.abs(p[0] - r[0]) < 0.01 && Math.abs(p[1] - r[1]) < 0.01 && Math.abs(p[2] - r[2]) < 0.01 && Math.abs(p[3] - r[3]) < 0.01);
-    if (inside.some((r) => !inPen(r))) return true;
-    const [mx, my] = applyT(mask.vp.transform, x, y);
-    const rad = Math.max(2, Math.ceil((slackPt + 2) * (mask.vp.scale || 1)));
-    const cx = Math.round(mx);
-    const cy = Math.round(my);
-    for (let yy = cy - rad; yy <= cy + rad; yy++) {
-      if (yy < 0 || yy >= mask.height) continue;
-      for (let xx = cx - rad; xx <= cx + rad; xx++) {
-        if (xx < 0 || xx >= mask.width) continue;
-        if (mask.ink[yy * mask.width + xx]) return true;
-      }
-    }
-    return false;
+    if (inside.some((r) => !mask!.pens.some((p) => sameRect(p, r)))) return true;
+    return inkNear(mask, x, y, slackPt, applyT);
   }
 
   private storeInkMask(pageIndex: number, mask: InkMask): void {
@@ -1088,29 +1079,20 @@ export class ViewerController {
     const mask = this.inkMasks.get(pageIndex);
     if (!mask) return undefined;
     if (!mask.pens.length) return true;
-    const inPenRect = mask.pens.some((r) => x >= r[0] - slackPt && x <= r[2] + slackPt && y >= r[1] - slackPt && y <= r[3] + slackPt);
-    if (!inPenRect) return true;
+    if (!mask.pens.some((r) => inRect(r, x, y, slackPt))) return true;
     // Ligger punktet også i en anden note (ikke pennestreg), tæller hele den ramme.
-    if (mask.others.some((r) => x >= r[0] - slackPt && x <= r[2] + slackPt && y >= r[1] - slackPt && y <= r[3] + slackPt)) return true;
-    const [mx, my] = applyT(mask.vp.transform, x, y);
-    const rad = Math.max(2, Math.ceil((slackPt + 2) * (mask.vp.scale || 1)));
-    const cx = Math.round(mx);
-    const cy = Math.round(my);
-    for (let yy = cy - rad; yy <= cy + rad; yy++) {
-      if (yy < 0 || yy >= mask.height) continue;
-      for (let xx = cx - rad; xx <= cx + rad; xx++) {
-        if (xx < 0 || xx >= mask.width) continue;
-        if (mask.ink[yy * mask.width + xx]) return true;
-      }
-    }
-    return false;
+    if (mask.others.some((r) => inRect(r, x, y, slackPt))) return true;
+    return inkNear(mask, x, y, slackPt, applyT);
   }
 
   /** Noternes rektangler (PDF-brugerrum, normaliseret til venstre, bund, højre, top). */
-  async getAnnotationRects(pageIndex: number, editableOnly = false): Promise<Array<[number, number, number, number]>> {
+  async getAnnotationRects(pageIndex: number, editableOnly = false): Promise<PdfRect[]> {
+    const key = `${pageIndex}:${editableOnly ? 1 : 0}`;
+    const cached = this.annotationRectsCache.get(key);
+    if (cached) return cached;
     const page = await this.requireDoc().getPage(pageIndex + 1);
     const annots = (await page.getAnnotations()) as Array<{ rect?: number[]; annotationType?: number; isEditable?: boolean }>;
-    const out: Array<[number, number, number, number]> = [];
+    const out: PdfRect[] = [];
     for (const a of annots) {
       // v1.27 (D30): kun annoteringer, pdf.js kan gøre til en editor. Noter, figurer og låste annoteringer tæller ikke.
       if (editableOnly && a.isEditable !== true) continue;
@@ -1121,6 +1103,7 @@ export class ViewerController {
       const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = r;
       out.push([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]);
     }
+    this.annotationRectsCache.set(key, out);
     return out;
   }
   /** pageIndex er 0-baseret. */
