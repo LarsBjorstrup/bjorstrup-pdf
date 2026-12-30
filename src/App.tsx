@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppDialogs } from "./app/AppDialogs";
 import {
-  EMPTY_EDITOR, THEME_ORDER, delay, fromFirstPage, isPdfFile, originOf, viewFromEntry,
+  EMPTY_EDITOR, THEME_ORDER, fromFirstPage, isPdfFile, viewFromEntry,
   type DialogName, type FileMeta, type InitialView, type OverwriteChoice, type PasswordPrompt, type Pending, type View,
 } from "./app/appModel";
 import { pendingTextNotice } from "./app/messages";
+import { useDocumentSession } from "./app/useDocumentSession";
 import { useLayout } from "./app/useLayout";
+import { useSaveExport } from "./app/useSaveExport";
 import { usePreferences } from "./app/usePreferences";
 import { usePrompt } from "./app/usePrompt";
 import { Library } from "./components/Library";
@@ -18,26 +20,25 @@ import type { ToolbarActions } from "./components/Toolbar";
 import { ANNOTATION_STATUS, EditController, LOCKED_STATUS } from "./edit/EditController";
 import type { EditState } from "./edit/EditController";
 import { decodeImageFile } from "./edit/decodeImage";
-import { afterCopyText, copyConsequences, copyName, type DocPolicy, type OutputFacts } from "./edit/docPolicy";
 import { createEditHost } from "./edit/host";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useStableCallback } from "./hooks/useStableCallback";
 import { useToasts } from "./hooks/useToasts";
-import { getRecent, getRecentEntry, getSession, patchSession, removeRecent, saveSession, updateRecent, upsertRecent } from "./lib/db";
+import { getRecent, getRecentEntry, getSession } from "./lib/db";
 import type { RecentEntry } from "./lib/db";
-import { basename, canvasToThumbnail, isNotFoundError, openErrorText, saveErrorText, stem } from "./lib/format";
+import { basename, isNotFoundError, openErrorText } from "./lib/format";
 import { decideStartup, samePath, sanitizeScale, sanitizeSession } from "./lib/session";
 import { SIDEBAR_SPLIT } from "./lib/splitter";
 import { getPlatform } from "./platform";
 import type { LoadedFile } from "./platform";
 import { printDocument } from "./print/printDocument";
-import { PRODUCT_NAME, type SaveResult, type ThemePreference, type ToolName, type UiFont, type UiFontSize } from "./shared/api";
+import { PRODUCT_NAME, type ThemePreference, type ToolName, type UiFont, type UiFontSize } from "./shared/api";
 import { isPdfPath } from "./shared/formats";
 import type { SignatureHost } from "./signature/types";
 import { installTestHooks } from "./testHooks";
 import "./edit/edit.css";
 import "./components/editStatus.css";
-import { PasswordCancelledError, ViewerController, isAbortError, requiresPassword } from "./viewer/ViewerController";
+import { PasswordCancelledError, ViewerController, isAbortError } from "./viewer/ViewerController";
 import type { EditorState, PasswordReason, ToolParams } from "./viewer/ViewerController";
 
 interface AppProps {
@@ -98,7 +99,6 @@ export default function App({
   const passwordOwner = useRef(0);
   const overwritePrompt = usePrompt<string, OverwriteChoice>("cancel");
   const [signatureOpen, setSignatureOpen] = useState(false);
-  const [recent, setRecent] = useState<RecentEntry[]>([]);
   /** L-341: element fra listen over seneste filer, hvis fil ikke findes længere. */
   const [missing, setMissing] = useState<RecentEntry | null>(null);
   const [printing, setPrinting] = useState<{ done: number; total: number } | null>(null);
@@ -108,7 +108,6 @@ export default function App({
   const openSeq = useRef(0);
   const openAbort = useRef<AbortController | null>(null);
   const explicitOpen = useRef(false);
-  const sessionTimer = useRef(0);
   const updateNotified = useRef(false);
   const { toasts, notify, dismiss, lastToast } = useToasts();
   const penError = useStableCallback((message: string) => notify(`The stroke could not be added. ${message}`, "error"));
@@ -121,7 +120,7 @@ export default function App({
   const annotOnly = editActive && !!edit?.annotOnly;
   const pdfiumActive = editActive && !editPaused && !annotOnly;
   // v1.27 (D17): originalen bag et beskyttet eller signeret dokument, husket for dette åbne dokument.
-  const copyOrigin = useRef<{ seq: number; path: string | null; name: string; saved: boolean } | null>(null);
+  const copyOriginRef = useRef<{ seq: number; path: string | null; name: string; saved: boolean } | null>(null);
   const copyDialog = usePrompt<{ name: string; lines: string[] }, boolean>(false);
   const replaceImgInputRef = useRef<HTMLInputElement | null>(null);
   const addImgInputRef = useRef<HTMLInputElement | null>(null);
@@ -167,33 +166,9 @@ export default function App({
     setFile(meta);
   };
   // setSidebar is provided by useLayout.
-  const refreshRecent = useStableCallback(async () => setRecent(await getRecent()));
-
-  // ---- session persistence (debounced; never blocks interaction) ----
-  const flushSession = useStableCallback(async (documentOpen: boolean): Promise<void> => {
-    window.clearTimeout(sessionTimer.current);
-    sessionTimer.current = 0;
-    const c = ctrlRef.current;
-    const meta = fileRef.current;
-    if (c?.pdfDocument && meta?.converted) {
-      const v = c.getViewState();
-      await updateRecent(meta.converted.sourcePath, { page: v.page, scale: v.scale, rotation: v.rotation, spread: v.spread });
-    }
-    if (!c?.pdfDocument || !meta?.path) {
-      await patchSession(documentOpen ? { sidebarOpen: sidebarRef.current } : { sidebarOpen: sidebarRef.current, documentOpen: false });
-      return;
-    }
-    const v = c.getViewState();
-    await saveSession({
-      path: meta.path, page: v.page, scale: v.scale, rotation: v.rotation, scrollTop: v.scrollTop, scrollLeft: v.scrollLeft,
-      sidebarOpen: sidebarRef.current, spread: v.spread, documentOpen,
-    });
-    await updateRecent(meta.path, { page: v.page, scale: v.scale, rotation: v.rotation, spread: v.spread });
-  });
-  const scheduleSession = useStableCallback(() => {
-    window.clearTimeout(sessionTimer.current);
-    sessionTimer.current = window.setTimeout(() => void flushSession(true), 500);
-  });
+  const {
+    recent, setRecent, refreshRecent, flushSession, scheduleSession, clearSessionTimer, recordRecent, removeFromRecent,
+  } = useDocumentSession({ ctrlRef, fileRef, sidebarRef });
 
   const {
     sidebarOpen, setSidebar, toggleSidebar,
@@ -235,11 +210,11 @@ export default function App({
     ];
     return () => {
       offs.forEach((off) => off());
-      window.clearTimeout(sessionTimer.current);
+      clearSessionTimer();
       ctrlRef.current = null;
       void c.destroy();
     };
-  }, [scheduleSession, penError]);
+  }, [scheduleSession, penError, clearSessionTimer]);
 
   // v1.27 (D17): forklaringen ved begrænset redigering står længere end en almindelig besked.
   const editToast = useStableCallback((m: string, kind?: "info" | "error") => notify(m, kind ?? "info", editRef.current?.state().annotOnly ? 9000 : undefined));
@@ -306,35 +281,6 @@ export default function App({
   };
 
   // ---- opening documents ----
-  const recordRecent = useStableCallback(async (meta: FileMeta, signal: AbortSignal) => {
-    const c = ctrlRef.current;
-    const key = originOf(meta);
-    if (!key || !c?.pdfDocument) return;
-    const doc = c.pdfDocument;
-    if (signal.aborted || c.pdfDocument !== doc) return; // review-fund 10
-    const v = c.getViewState();
-    const conversion = meta.converted?.options.length
-      ? Object.fromEntries(meta.converted.options.map((o) => [o.id, o.value]))
-      : undefined;
-    await upsertRecent(key, (prev) => ({
-      path: key, name: meta.converted?.sourceName ?? meta.name, lastOpened: Date.now(), page: v.page, scale: v.scale, rotation: v.rotation,
-      spread: v.spread, thumbnail: c.encrypted ? null : prev?.thumbnail ?? null, size: meta.converted?.sourceSize ?? meta.size,
-      ...(conversion ? { conversion } : {}),
-    }));
-    void refreshRecent();
-    await delay(800); // let the visible pages render first
-    // Review-fund 3: ingen miniature (klartekst) af adgangskodebeskyttede dokumenter.
-    if (signal.aborted || c.encrypted || c.pdfDocument !== doc) return;
-    try {
-      const canvas = await c.renderThumbnail(1, 180, signal);
-      const thumbnail = canvasToThumbnail(canvas);
-      canvas.width = canvas.height = 0;
-      if (thumbnail && !signal.aborted && c.pdfDocument === doc) await updateRecent(key, { thumbnail });
-      void refreshRecent();
-    } catch (err) {
-      if (!isAbortError(err)) console.warn("Bjorstrup-PDF: recent thumbnail failed", err);
-    }
-  });
 
   const openLoaded = useStableCallback(async (loaded: LoadedFile, initial: InitialView | null, seq: number): Promise<boolean> => {
     const c = ctrlRef.current;
@@ -368,7 +314,7 @@ export default function App({
     if (seq !== openSeq.current) return false;
     const meta: FileMeta = { path: loaded.path, name: loaded.name, size: loaded.size, readOnly: loaded.readOnly, mtimeMs: loaded.mtimeMs, converted: loaded.converted };
     // O21: originalen er den fil, der blev åbnet. En konverteret fil har ingen sti, så den huskes kun ved navn.
-    copyOrigin.current = { seq, path: meta.path, name: meta.name, saved: false };
+    copyOriginRef.current = { seq, path: meta.path, name: meta.name, saved: false };
     setFileMeta(meta);
     const v = c.getViewState();
     setSpread(v.spread);
@@ -473,11 +419,6 @@ export default function App({
       });
     }),
   );
-  /** Fjerner kun elementet fra listen (IndexedDB); selve filen røres aldrig. */
-  const removeFromRecent = useStableCallback(async (entry: RecentEntry) => {
-    await removeRecent(entry.path);
-    await refreshRecent();
-  });
 
   const openDialog = useStableCallback(() =>
     guard(() => {
@@ -533,7 +474,7 @@ export default function App({
       const initial = decision.view ? { ...decision.view, spread: spreadPref ?? false } : null;
       await openPath(decision.path, initial, decision.source === "launch");
     })();
-  }, [controller, platform, openPath, setSidebar]);
+  }, [controller, platform, openPath, setSidebar, setRecent]);
 
   useEffect(() => platform.onOpenPath((path) => guard(() => void openPath(path))), [platform, guard, openPath]);
   // v1.09 (E9): hovedprocessen spørger ved hver lukning. Svaret kommer fra controlleren (synkront), ikke fra
@@ -612,274 +553,21 @@ export default function App({
   }, []);
 
   // ---- save / save as / export ----
-  const getSnapshot = async (): Promise<{ bytes: Uint8Array; seq: number } | null> => {
-    try {
-      const snap = (await ctrlRef.current?.saveSnapshot()) ?? null;
-      // v1.13 (RED-071): efter indholdsredigering skrives hele filen igen.
-      if (snap && editRef.current) return { ...snap, bytes: await editRef.current.prepareSave(snap.bytes) };
-      return snap;
-    } catch (err) {
-      notify(`The document could not be prepared for saving${err instanceof Error ? `: ${err.message}` : "."}`, "error");
-      return null;
-    }
-  };
-  const reportProtection = (bytes: Uint8Array): void => {
-    if (!ctrlRef.current?.encrypted) return;
-    void requiresPassword(bytes).then((stays) =>
-      notify(stays ? "The written file is still password-protected with the same password." : "Note: the written file is not password-protected.", "info"),
-    );
-  };
-  const failed = (r: SaveResult): r is Extract<SaveResult, { ok: false }> => !r.ok;
-
-  const adoptSavedAs = useStableCallback((path: string, mtimeMs?: number) => {
-    const meta = fileRef.current;
-    if (!meta) return;
-    const next: FileMeta = { ...meta, path, name: basename(path), readOnly: false, mtimeMs, converted: undefined };
-    setFileMeta(next);
-    void recordRecent(next, openAbort.current?.signal ?? new AbortController().signal);
-    void flushSession(true);
+  const { save, saveAs, saveFromDialog, exportCopy, adoptSavedAs, withEdit } = useSaveExport({
+    platform,
+    ctrlRef,
+    editRef,
+    fileRef,
+    openSeq,
+    openAbort,
+    copyOriginRef,
+    setFileMeta,
+    recordRecent,
+    flushSession,
+    askOverwrite: overwritePrompt.ask,
+    askCopy: (name, lines) => copyDialog.ask({ name, lines }),
+    notify,
   });
-
-  // D7: Gem spørger, før en eksisterende fil overskrives. saveInner venter på svaret inde i skrivekøen.
-  const askOverwrite = overwritePrompt.ask;
-
-  // ---- v1.27 (D17): beskyttede og signerede PDF'er gemmes som en ny fil ----
-  const askCopy = (name: string, lines: string[]): Promise<boolean> => copyDialog.ask({ name, lines });
-  /** null = gem som hidtil. */
-  const copyRule = async (): Promise<{ policy: DocPolicy; origin: { seq: number; path: string | null; name: string; saved: boolean } } | null> => {
-    const c = ctrlRef.current;
-    const meta = fileRef.current;
-    const ec = editRef.current;
-    if (!c?.pdfDocument || !meta || !ec?.needsCopyCheck()) return null;
-    const seq = openSeq.current;
-    let policy: DocPolicy | null;
-    try {
-      policy = await ec.copyPolicy();
-    } catch {
-      if (seq !== openSeq.current) return null;
-      throw new Error("The document could not be checked for protection or digital signatures. Nothing was saved.");
-    }
-    if (!policy || seq !== openSeq.current) return null;
-    if (copyOrigin.current?.seq !== seq) copyOrigin.current = { seq, path: meta.path, name: meta.name, saved: false };
-    return { policy, origin: copyOrigin.current };
-  };
-  const prepareCopy = async (c: ViewerController): Promise<{ bytes: Uint8Array; seq: number; facts: OutputFacts } | null> => {
-    const snap = await getSnapshot();
-    if (!snap) return null;
-    try {
-      const m = await c.measureOutput(snap.bytes, c.hasPendingAnnotations());
-      return { ...m, seq: snap.seq };
-    } catch (err) {
-      notify(`The document could not be prepared for saving${err instanceof Error ? `: ${err.message}` : "."}`, "error");
-      return null;
-    }
-  };
-  const reportCopy = (policy: DocPolicy, facts: OutputFacts): void => {
-    const text = afterCopyText(policy, facts);
-    if (text) notify(text, "info", 7000);
-  };
-  const writeCopy = async (kind: "saveAs" | "export", rule: NonNullable<Awaited<ReturnType<typeof copyRule>>>): Promise<boolean> => {
-    const c = ctrlRef.current;
-    const meta = fileRef.current;
-    if (!c?.pdfDocument || !meta) return false;
-    const seq = openSeq.current;
-    const stale = (): boolean => seq !== openSeq.current || fileRef.current !== meta;
-    const out = await prepareCopy(c);
-    if (!out || stale()) return false;
-    const lines = out.facts.changed ? copyConsequences(rule.policy, out.facts) : [];
-    if (lines.length > 0 && (!(await askCopy(rule.origin.name, lines)) || stale())) return false;
-    const name = !out.facts.changed ? `${stem(meta.name)} (copy).pdf` : copyName(rule.origin.name);
-    const result = platform.writeCopy
-      ? await platform.writeCopy(kind, out.bytes, name, originOf(meta), rule.origin.path)
-      : await (kind === "export" ? platform.exportCopy(out.bytes, name, meta.path) : platform.saveAs(out.bytes, name, meta.path));
-    if (!result) return false;
-    if (failed(result)) {
-      notify(saveErrorText(result), "error");
-      return false;
-    }
-    if (kind === "export") {
-      notify(platform.isDesktop ? `Exported a copy to ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
-    } else {
-      if (stale()) return true;
-      c.markSaved(out.seq);
-      if (platform.isDesktop) {
-        // En uændret kopi er gemt uden oplysning om følgerne, så den første ændring skal stadig igennem dialogen.
-        rule.origin.saved = out.facts.changed;
-        adoptSavedAs(result.path, result.mtimeMs);
-      }
-      notify(platform.isDesktop ? `Saved as ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
-    }
-    reportCopy(rule.policy, out.facts);
-    return true;
-  };
-
-  const saveAsInner = useStableCallback(async (chosenPath?: string): Promise<boolean> => {
-    const c = ctrlRef.current;
-    const meta = fileRef.current;
-    if (!c?.pdfDocument || !meta) return false;
-    if (chosenPath === undefined) {
-      const before = openSeq.current;
-      const rule = await copyRule();
-      if (before !== openSeq.current) return false;
-      if (rule) return writeCopy("saveAs", rule);
-    }
-    // v1.22 (runde 2, P3-9): samme tegn på «andet dokument» som i saveInner (genindlæsning udskifter pdf.js-dokumentet).
-    const seq = openSeq.current;
-    const snap = await getSnapshot();
-    if (!snap) return false;
-    const bytes = snap.bytes;
-    const result = chosenPath !== undefined ? await platform.writeTo(chosenPath, bytes, "saveAs") : await platform.saveAs(bytes, meta.name, originOf(meta));
-    if (!result) return false;
-    if (failed(result)) {
-      notify(saveErrorText(result), "error");
-      return false;
-    }
-    // Review 2, fund 3: et andet dokument kan være åbnet, mens der blev gemt.
-    if (seq !== openSeq.current || fileRef.current !== meta) return true;
-    c.markSaved(snap.seq);
-    if (platform.isDesktop) adoptSavedAs(result.path, result.mtimeMs);
-    notify(platform.isDesktop ? `Saved as ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
-    reportProtection(bytes);
-    return true;
-  });
-
-  /**
-   * v1.22 (Opus v1.22 P1-1): lægger teksten i et åbent felt ind og får visningen til at vise rettelsen, før snapshottet
-   * tages. Inde i withEdit()/hold() udskydes genindlæsningen ellers, og den gemte fil ville mangle teksten.
-   */
-  const commitOpenForDialog = useStableCallback(async (seq: number): Promise<boolean> => {
-    await editRef.current?.commitOpenTextQuietly();
-    await editRef.current?.applyPendingNow();
-    // Genindlæsningen udskifter pdf.js-dokumentet, så det må ikke bruges som tegn på, at brugeren har åbnet et andet
-    // dokument. openSeq tælles kun op, når et dokument åbnes eller biblioteket vises.
-    return seq === openSeq.current && ctrlRef.current?.pdfDocument != null && fileRef.current !== null;
-  });
-
-  const saveInner = useStableCallback(async (commitOpenText = false, info?: { skipped: boolean }): Promise<boolean> => {
-    const c = ctrlRef.current;
-    const meta = fileRef.current;
-    if (!c?.pdfDocument || !meta) return false;
-    const seq = openSeq.current;
-    const rule = await copyRule();
-    if (seq !== openSeq.current || fileRef.current !== meta) return false;
-    // Originalen overskrives aldrig. En kopi, der er gemt i denne omgang, kan opdateres efter det sædvanlige spørgsmål.
-    // O22: hasPendingAnnotations() er også sand for gemte noter, så kun ikke-gemte ændringer tæller.
-    if (rule && !c.hasUnsavedChanges()) {
-      notify("There are no changes to save.", "info");
-      return true;
-    }
-    if (rule && (!rule.origin.saved || !meta.path || meta.readOnly)) return writeCopy("saveAs", rule);
-    if (!meta.path || meta.readOnly) {
-      if (meta.path) notify("This file is read-only. Choose where to save a copy.", "info");
-      // v1.22 (Opus v1.22 P2-1): vælg stien først, så en annulleret filvælger ikke lægger teksten i feltet ind.
-      let chosen: string | undefined;
-      if (commitOpenText && platform.chooseSaveAsPath) {
-        const picked = await platform.chooseSaveAsPath(meta.name, originOf(meta));
-        if (picked === null || seq !== openSeq.current || fileRef.current !== meta) return false;
-        chosen = picked;
-      }
-      // v1.22: «Save» i lukkedialogen tager også her teksten i et åbent felt med.
-      if (commitOpenText && !(await commitOpenForDialog(seq))) return false;
-      return saveAsInner(chosen);
-    }
-    const choice = await askOverwrite(meta.name);
-    // Et andet dokument kan være åbnet, mens dialogen stod åben: så skrives intet.
-    if (choice === "cancel" || seq !== openSeq.current || fileRef.current !== meta) return false;
-    let chosen: string | undefined;
-    if (choice === "saveAs" && commitOpenText && platform.chooseSaveAsPath) {
-      const picked = await platform.chooseSaveAsPath(meta.name, meta.path);
-      if (picked === null || seq !== openSeq.current || fileRef.current !== meta) return false;
-      chosen = picked;
-    }
-    if (commitOpenText) {
-      // v1.21 (D7) / v1.22: tag teksten i et åbent felt med, nu hvor brugeren har bekræftet.
-      if (!(await commitOpenForDialog(seq))) return false;
-      // v1.22: blev teksten afvist, og er intet andet ændret, skrives filen ikke igen.
-      // v1.22 (runde 2, P3-2): kun ved «Overwrite»; ved «Save as…» skal den valgte nye fil stadig skrives.
-      if (choice !== "saveAs" && editRef.current?.hasPendingText() && !c.hasUnsavedChanges()) {
-        if (info) info.skipped = true;
-        return true;
-      }
-    }
-    if (rule) {
-      if (choice === "saveAs") return writeCopy("saveAs", rule);
-      const out = await prepareCopy(c);
-      if (!out || seq !== openSeq.current || fileRef.current !== meta) return false;
-      const res = await platform.save(meta.path, out.bytes, meta.name, meta.mtimeMs);
-      if (failed(res)) {
-        notify(saveErrorText(res), "error");
-        return false;
-      }
-      if (seq !== openSeq.current || fileRef.current !== meta) return true;
-      c.markSaved(out.seq);
-      setFileMeta({ ...meta, mtimeMs: res.mtimeMs });
-      notify(`Saved ${meta.name}`, "success");
-      reportCopy(rule.policy, out.facts);
-      return true;
-    }
-    if (choice === "saveAs") return saveAsInner(chosen);
-    const snap = await getSnapshot();
-    if (!snap) return false;
-    const bytes = snap.bytes;
-    const result = await platform.save(meta.path, bytes, meta.name, meta.mtimeMs);
-    if (failed(result)) {
-      notify(saveErrorText(result), "error");
-      return false;
-    }
-    if (seq !== openSeq.current || fileRef.current !== meta) return true; // review 2, fund 3
-    c.markSaved(snap.seq);
-    setFileMeta({ ...meta, mtimeMs: result.mtimeMs }); // review 2, fund 7: undefined slår tjekket fra
-    notify(`Saved ${meta.name}`, "success");
-    reportProtection(bytes);
-    return true;
-  });
-
-  const exportCopyInner = useStableCallback(async () => {
-    const meta = fileRef.current;
-    if (!ctrlRef.current?.pdfDocument || !meta) return;
-    const before = openSeq.current;
-    const rule = await copyRule();
-    if (before !== openSeq.current) return;
-    if (rule) {
-      await writeCopy("export", rule);
-      return;
-    }
-    const bytes = (await getSnapshot())?.bytes;
-    if (!bytes) return;
-    const result = await platform.exportCopy(bytes, `${stem(meta.name)} (copy).pdf`, originOf(meta));
-    if (!result) return;
-    if (failed(result)) {
-      notify(saveErrorText(result), "error");
-      return;
-    }
-    notify(platform.isDesktop ? `Exported a copy to ${basename(result.path)}` : `Downloaded ${result.path}`, "success");
-    reportProtection(bytes);
-  });
-
-  // Review-fund 1: kun én gem/gem som/eksport ad gangen (ingen samtidige skrivninger til samme fil).
-  // Review 2, fund 4: en anmodning under en igangværende skrivning venter og køres bagefter (kø, ikke afvisning).
-  const writeQueue = useRef<Promise<unknown>>(Promise.resolve());
-  const enqueueWrite = useStableCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
-    const run = writeQueue.current.catch(() => undefined).then(fn);
-    writeQueue.current = run;
-    return run;
-  });
-  // v1.13 (#1/#2): ventende indholdsændringer anvendes først (fejl gør skrivningen synligt mislykket, dirty bevares),
-  // og genindlæsning udskydes, mens der skrives, så pdf.js-dokumentet ikke udskiftes midt i en gemning.
-  const withEdit = <T,>(fn: () => Promise<T>): Promise<T> => (editRef.current ? editRef.current.hold(fn) : fn());
-  const editFailed = (err: unknown): false => {
-    notify(`The document could not be prepared for saving${err instanceof Error ? `: ${err.message}` : "."}`, "error");
-    return false;
-  };
-  const saveAs = useStableCallback(() => enqueueWrite(() => withEdit(saveAsInner).catch(editFailed)));
-  const save = useStableCallback(() => enqueueWrite(() => withEdit(saveInner).catch(editFailed)));
-  /** v1.22: gemning fra «Save» i lukkedialogen; teksten i et åbent felt tages med, efter at overskrivning er bekræftet. */
-  const saveFromDialog = useStableCallback(async (): Promise<{ ok: boolean; skipped: boolean }> => {
-    const info = { skipped: false };
-    const ok = await enqueueWrite(() => withEdit(() => saveInner(true, info)).catch(editFailed));
-    return { ok, skipped: info.skipped };
-  });
-  const exportCopy = useStableCallback(() => enqueueWrite(() => withEdit(exportCopyInner).catch((err: unknown) => { editFailed(err); })));
 
   // ---- unsaved-changes dialog (close, restart-to-update, switching documents) ----
   const resolvePending = useStableCallback(async (choice: "save" | "discard" | "cancel") => {

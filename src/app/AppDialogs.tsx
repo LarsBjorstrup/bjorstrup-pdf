@@ -1,13 +1,9 @@
 import { lazy, Suspense } from "react";
-import { AboutDialog } from "../components/dialogs/AboutDialog";
-import { DocInfoDialog } from "../components/dialogs/DocInfoDialog";
-import { FontDialog } from "../components/dialogs/FontDialog";
 import { MissingFileDialog } from "../components/dialogs/MissingFileDialog";
 import { OverwriteDialog } from "../components/dialogs/OverwriteDialog";
 import { PasswordDialog } from "../components/dialogs/PasswordDialog";
 import { RecoveredTextDialog } from "../components/dialogs/RecoveredTextDialog";
 import { SaveCopyDialog } from "../components/dialogs/SaveCopyDialog";
-import { ShortcutsDialog } from "../components/dialogs/ShortcutsDialog";
 import { UnsavedDialog } from "../components/dialogs/UnsavedDialog";
 import { Toasts } from "../components/Toasts";
 import type { Toast } from "../hooks/useToasts";
@@ -18,6 +14,10 @@ import type { SignatureHost } from "../signature/types";
 import type { ViewerController } from "../viewer/ViewerController";
 import type { DialogName, FileMeta, OverwriteChoice, PasswordPrompt, Pending } from "./appModel";
 
+const AboutDialog = lazy(() => import("../components/dialogs/AboutDialog").then((m) => ({ default: m.AboutDialog })));
+const DocInfoDialog = lazy(() => import("../components/dialogs/DocInfoDialog").then((m) => ({ default: m.DocInfoDialog })));
+const FontDialog = lazy(() => import("../components/dialogs/FontDialog").then((m) => ({ default: m.FontDialog })));
+const ShortcutsDialog = lazy(() => import("../components/dialogs/ShortcutsDialog").then((m) => ({ default: m.ShortcutsDialog })));
 const SignatureFlow = lazy(() => import("../signature/SignatureFlow"));
 const ConversionOptionsDialog = lazy(() => import("../conversion/ConversionOptionsDialog"));
 
@@ -72,19 +72,29 @@ export function AppDialogs(p: AppDialogsProps) {
         />
       )}
       {p.dialog === "info" && p.controller && p.file && p.docOpen && (
-        <DocInfoDialog controller={p.controller} file={p.file} onClose={p.onCloseDialog} />
+        <Suspense fallback={null}>
+          <DocInfoDialog controller={p.controller} file={p.file} onClose={p.onCloseDialog} />
+        </Suspense>
       )}
       {p.dialog === "conversion" && p.file?.converted && p.docOpen && (
         <Suspense fallback={null}>
           <ConversionOptionsDialog info={p.file.converted} onClose={p.onCloseDialog} onApply={p.onApplyConversion} />
         </Suspense>
       )}
-      {p.dialog === "shortcuts" && <ShortcutsDialog onClose={p.onCloseDialog} />}
+      {p.dialog === "shortcuts" && (
+        <Suspense fallback={null}>
+          <ShortcutsDialog onClose={p.onCloseDialog} />
+        </Suspense>
+      )}
       {p.dialog === "about" && (
-        <AboutDialog platform={p.platform} dirty={p.controller?.isDirty() ?? false} notify={p.notify} onClose={p.onCloseDialog} />
+        <Suspense fallback={null}>
+          <AboutDialog platform={p.platform} dirty={p.controller?.isDirty() ?? false} notify={p.notify} onClose={p.onCloseDialog} />
+        </Suspense>
       )}
       {p.dialog === "font" && (
-        <FontDialog value={p.uiFont} size={p.uiFontSize} onChange={p.onChangeUiFont} onChangeSize={p.onChangeUiFontSize} onClose={p.onCloseDialog} />
+        <Suspense fallback={null}>
+          <FontDialog value={p.uiFont} size={p.uiFontSize} onChange={p.onChangeUiFont} onChangeSize={p.onChangeUiFontSize} onClose={p.onCloseDialog} />
+        </Suspense>
       )}
       {p.missing && (
         <MissingFileDialog
