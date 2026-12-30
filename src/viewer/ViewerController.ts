@@ -1,4 +1,7 @@
 import { inRect, inkNear, sameRect, type PdfRect } from "./annotationHit";
+import { readDocumentInfo, type DocumentInfo } from "./documentInfo";
+import { TextSearchIndex, type SearchResult } from "./textSearch";
+export type { DocumentInfo, SearchResult };
 import type { EditorState, EditorTool, FindPhase, PasswordReason, ScaleValue, ViewState } from "./viewerTypes";
 export type { EditorState, EditorTool, FindPhase, PasswordReason, ScaleValue, ViewState };
 import * as pdfjsLib from "pdfjs-dist";
@@ -49,8 +52,6 @@ export const HIGHLIGHT_COLORS = [
 ] as const;
 const HIGHLIGHT_OPTION = "yellow=#F2D57E,green=#B7D3A8,blue=#A9C8DE,pink=#E9BFC6,red=#E0A08A";
 const RENDERING_FINISHED = 3;
-const TEXT_CACHE_PAGES = 300;
-const MAX_SEARCH_RESULTS = 500;
 /** Hvor længe gem/eksport/print højst venter på, at stempelbilleder er indlæst (D2). */
 const STAMP_READY_MS = 10_000;
 const IMAGE_LOADING_MESSAGE = "An image is still loading. Try again in a moment.";
@@ -75,10 +76,10 @@ export class StaleOperationError extends Error {
 export function abortError(): DOMException {
   return new DOMException("Aborted", "AbortError");
 }
+const yieldToUi = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 export function isAbortError(e: unknown): boolean {
   return (e instanceof DOMException && e.name === "AbortError") || (e instanceof Error && e.name === "RenderingCancelledException") || e instanceof StaleOperationError;
 }
-const yieldToUi = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
 export interface OpenOptions {
   /** Return the password, or null to cancel (open() then rejects with PasswordCancelledError). */
@@ -87,13 +88,7 @@ export interface OpenOptions {
   initialView?: Partial<ViewState>;
 }
 export interface FindStatus { query: string; phase: FindPhase; current: number; total: number }
-export interface SearchResult { pageNumber: number; before: string; match: string; after: string }
 export interface ToolParams { highlightColor: string; pen: PenSettings; textColor: string; textSize: number }
-export interface DocumentInfo {
-  pageCount: number; pdfVersion: string | null; title: string | null; author: string | null; subject: string | null;
-  creator: string | null; producer: string | null; created: Date | null; modified: Date | null; encrypted: boolean;
-  pageWidthPt: number; pageHeightPt: number;
-}
 export interface ViewerEvents {
   documentchange: { doc: PDFDocumentProxy | null };
   pagechange: { page: number; total: number };
@@ -245,14 +240,6 @@ function isTextEntry(el: EventTarget | null): boolean {
 function detach(target: unknown): void {
   (target as { setDocument(d: null): void }).setDocument(null);
 }
-function parsePdfDate(s: string | null): Date | null {
-  const m = s && /^(?:D:)?(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?([Zz+-])?(\d{2})?'?(\d{2})?/.exec(s);
-  if (!m) return null;
-  const n = (i: number, d: number): number => (m[i] ? Number(m[i]) : d);
-  let utc = Date.UTC(n(1, 0), n(2, 1) - 1, n(3, 1), n(4, 0), n(5, 0), n(6, 0));
-  if (m[7] === "+" || m[7] === "-") utc -= (m[7] === "+" ? 1 : -1) * (n(8, 0) * 60 + n(9, 0)) * 60_000;
-  return Number.isNaN(utc) ? null : new Date(utc);
-}
 
 /** Div'er, hvis focus() allerede er gjort rullefri (A1). */
 const noScrollDivs = new WeakSet<HTMLElement>();
@@ -389,7 +376,7 @@ export class ViewerController {
   private encryptedDoc = false;
   private docPassword: string | null = null;
   private initialView: Partial<ViewState> | null = null;
-  private textCache = new Map<number, string>();
+  private readonly textIndex = new TextSearchIndex();
   private state: EditorState = { dirty: false, canUndo: false, canRedo: false, hasSelection: false, tool: "select" };
   private findStatus: FindStatus = { query: "", phase: "idle", current: 0, total: 0 };
   /** Højst én genstart af en igangværende søgning efter skalaskift (E10). */
@@ -826,7 +813,7 @@ export class ViewerController {
     this.ui = null;
     this.docPassword = null;
     this.encryptedDoc = false;
-    this.textCache.clear();
+    this.textIndex.clear();
     const storage = doc.annotationStorage as unknown as ModifiedHooks;
     storage.onSetModified = null;
     storage.onResetModified = null;
@@ -1274,7 +1261,7 @@ export class ViewerController {
     this.snapshotHashes.clear();
     this.dirtyCheckQueued = false;
     this.dirtyCheckModified = false;
-    this.textCache.clear();
+    this.textIndex.clear();
     window.clearTimeout(this.findWatchTimer);
     const oldStorage = old.annotationStorage as unknown as ModifiedHooks;
     oldStorage.onSetModified = null;
@@ -1922,54 +1909,18 @@ export class ViewerController {
   async searchResults(query: string, signal: AbortSignal, onBatch?: (results: SearchResult[]) => void): Promise<SearchResult[]> {
     const doc = this.requireDoc();
     const gen = this.generation;
-    const needle = query.trim().toLocaleLowerCase();
-    const results: SearchResult[] = [];
-    const check = (): void => {
-      if (signal.aborted || gen !== this.generation) throw abortError();
-    };
-    if (!needle) return results;
-    for (let p = 1; p <= doc.numPages && results.length < MAX_SEARCH_RESULTS; p++) {
-      check();
-      const text = await this.pageText(doc, p);
-      const lower = text.toLocaleLowerCase();
-      for (let i = lower.indexOf(needle); i !== -1 && results.length < MAX_SEARCH_RESULTS; i = lower.indexOf(needle, i + needle.length)) {
-        const start = Math.max(0, i - 40);
-        const end = Math.min(text.length, i + needle.length + 60);
-        results.push({
-          pageNumber: p,
-          before: (start > 0 ? "…" : "") + text.slice(start, i).trimStart(),
-          match: text.slice(i, i + needle.length),
-          after: text.slice(i + needle.length, end).trimEnd() + (end < text.length ? "…" : ""),
-        });
-      }
-      if (p % 20 === 0) {
-        onBatch?.(results.slice());
-        await yieldToUi();
-      }
-    }
-    check();
-    onBatch?.(results.slice());
-    return results;
+    return this.textIndex.searchResults(
+      doc,
+      query,
+      () => { if (signal.aborted || gen !== this.generation) throw abortError(); },
+      () => doc === this.doc,
+      onBatch,
+    );
   }
 
   // ---- info & thumbnails ----
   async getDocumentInfo(): Promise<DocumentInfo> {
-    const doc = this.requireDoc();
-    const { info } = await doc.getMetadata();
-    const rec = (info ?? {}) as Record<string, unknown>;
-    const str = (k: string): string | null => (typeof rec[k] === "string" && rec[k] ? (rec[k] as string) : null);
-    const page = await doc.getPage(Math.max(1, this.currentPageNumber));
-    const [x1, y1, x2, y2] = page.view;
-    const swap = page.rotate % 180 !== 0;
-    const w = Math.abs(x2 - x1);
-    const h = Math.abs(y2 - y1);
-    return {
-      pageCount: doc.numPages, pdfVersion: str("PDFFormatVersion"), title: str("Title"), author: str("Author"),
-      subject: str("Subject"), creator: str("Creator"), producer: str("Producer"),
-      created: parsePdfDate(str("CreationDate")), modified: parsePdfDate(str("ModDate")),
-      encrypted: this.encryptedDoc || rec.IsEncrypted === true,
-      pageWidthPt: swap ? h : w, pageHeightPt: swap ? w : h,
-    };
+    return readDocumentInfo(this.requireDoc(), this.currentPageNumber, this.encryptedDoc);
   }
 
   /** Renders a thumbnail canvas (CSS width = maxWidth). Rejects with AbortError when cancelled. */
@@ -2089,24 +2040,6 @@ export class ViewerController {
     const mode = this.ui?.getMode?.() ?? this.mode;
     if (!this.doc || mode !== ET.NONE || this.mode !== ET.NONE) return;
     if (this.containerEl.querySelector(".selectedEditor")) this.unselectEditors();
-  }
-  private async pageText(doc: PDFDocumentProxy, n: number): Promise<string> {
-    const cached = this.textCache.get(n);
-    if (cached !== undefined) {
-      this.textCache.delete(n);
-      this.textCache.set(n, cached);
-      return cached;
-    }
-    const content = await (await doc.getPage(n)).getTextContent();
-    let text = "";
-    for (const item of content.items) if ("str" in item) text += item.str + (item.hasEOL ? " " : "");
-    if (doc !== this.doc) return text;
-    this.textCache.set(n, text);
-    if (this.textCache.size > TEXT_CACHE_PAGES) {
-      const oldest = this.textCache.keys().next().value;
-      if (oldest !== undefined) this.textCache.delete(oldest);
-    }
-    return text;
   }
 
   // ---- gem-status (A2) ----
