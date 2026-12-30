@@ -1,23 +1,26 @@
 // Bjorstrup-PDF Electron main process: lifecycle, window, protocol, security and IPC wiring.
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell } from "electron";
 import type { IpcMainEvent, IpcMainInvokeEvent, OpenDialogOptions, SaveDialogOptions, Session, WebContents } from "electron";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { APP_ORIGIN, IPC } from "../src/shared/api";
-import type { AppInfo, CloseReason, UninstallInfo, UninstallOutcome, PathResult, ReadFileResult, SaveResult, Settings, ThemePreference, TitleBarTheme } from "../src/shared/api";
+import type { AppInfo, CloseReason, UninstallInfo, UninstallOutcome, PathResult, ReadFileResult, SaveResult, Settings, TitleBarTheme } from "../src/shared/api";
 import { constrainBounds } from "./boundsCore";
 import { CLOSE_ANSWER_TIMEOUT_MS, CloseGuard } from "./closeGuardCore";
 import { detectEdition, installDirFor, userDataDirFor } from "./editionCore";
-import { NSIS_UNINSTALL_GUID, portableUninstallMessage, resolveUninstallInfo } from "./uninstallCore";
+import { portableUninstallMessage } from "./uninstallCore";
+import { applyDebugPolicy } from "./bootstrap/debugPolicy";
+import { FileGrants } from "./ipc/fileGrants";
+import { createUninstallResolver } from "./ipc/uninstall";
+import { OVERLAY, applyTitleBarTheme as applyWindowTitleBar, overlayFor, themeFor } from "./window/titleBar";
 import { isSameFile, readPdf, savePdf } from "./files";
 import { handleAppProtocol, registerAppScheme } from "./protocol";
 import { SettingsStore } from "./settings";
 import { sanitizeSettingsPatch } from "./settingsCore";
-import { FUSE_ENABLE_NODE_CLI_INSPECT, fuseEnabled, readFuseWireFromFile } from "./fuseCore";
 import { initStartLog, startLog, startLogError } from "./startLog";
 import { GROK_ROOT, MOVED_PATHS, isOnC, testDataPaths, testDataRoot } from "./testDataCore";
-import { allowTestHooks, debugEnvNames, debugSwitchNames, hasDebugSwitch, isCompiledTestBuild, testSavePath } from "./testModeCore";
+import { allowTestHooks, isCompiledTestBuild, testSavePath } from "./testModeCore";
 import { UpdaterService } from "./updater";
 import { Modules } from "./modules";
 import {
@@ -82,42 +85,15 @@ if (typeof __BJPDF_TEST_BUILD__ !== "undefined" && __BJPDF_TEST_BUILD__ === true
 // A4: startloggen initialiseres først nu, hvor userData-stien er endelig.
 initStartLog();
 
-// N7: produktet må ikke kunne fjernfejlfindes. Testbygningen og upakket udvikling beholder det
-// (Playwright starter Electron med --inspect=0 og --remote-debugging-port=0). Sikringer (fuses) i
-// electron-builder.yml slår Node-inspektøren fra allerede før denne kode kører.
-// Kontrolvarianten «STYRBAR» (samme app.asar som produktet) må fjernstyres, fordi dens exe har
-// sikringen EnableNodeCliInspectArguments slået til. Sikringen læses kun, når der er et flag.
-// Kun navne fra faste lister logges (debugSwitchNames/debugEnvNames) – aldrig værdier, filnavne eller stier.
-const debugSwitches = debugSwitchNames(process.argv);
-for (const sw of ["remote-debugging-port", "remote-debugging-pipe"]) {
-  if (app.commandLine.hasSwitch(sw) && !debugSwitches.includes(sw)) debugSwitches.push(sw);
-}
-const debugEnv = debugEnvNames(process.env);
-const debugRequested = debugSwitches.length > 0 || debugEnv.length > 0 || hasDebugSwitch(process.argv);
-const debugAllowed = styrbar && debugRequested && fuseEnabled(readFuseWireFromFile(process.execPath), FUSE_ENABLE_NODE_CLI_INSPECT);
-const logDebugFields = { switches: debugSwitches.join(",") || "-", env: debugEnv.join(",") || "-" };
-if (debugRequested && app.isPackaged && !isCompiledTestBuild() && debugAllowed) {
-  startLog("debug-switch-allowed-styrbar", logDebugFields);
-}
-if (
-  debugRequested &&
-  app.isPackaged &&
-  !isCompiledTestBuild() &&
-  // Kræver BÅDE STYRBAR-exe-navn (=> egen datamappe) OG sikringen, så en forkert navngivet bygning
-  // aldrig fjernstyres mod brugerens rigtige data (review V1).
-  !debugAllowed
-) {
-  // N7 (Esthers anbefaling): produktet starter normalt og ser bort fra flaget. Node-inspektøren er
-  // slået fra med sikringen (fuse); Chromiums fjernfejlfinding fjernes her, før browserprocessen
-  // starter sin DevTools-server. Én linje i startloggen; flagets værdi logges ikke.
-  for (const sw of ["remote-debugging-port", "remote-debugging-pipe", "remote-debugging-address", "remote-allow-origins"]) {
-    if (app.commandLine.hasSwitch(sw)) app.commandLine.removeSwitch(sw);
-  }
-  // NODE_OPTIONS og ELECTRON_RUN_AS_NODE er allerede virkningsløse via sikringerne; de fjernes også
-  // fra miljøet, så eventuelle underprocesser ikke arver dem.
-  for (const name of debugEnv) delete process.env[name];
-  startLog("debug-switch-ignored", logDebugFields);
-}
+applyDebugPolicy({
+  styrbar,
+  isPackaged: app.isPackaged,
+  compiledTestBuild: isCompiledTestBuild(),
+  argv: process.argv,
+  env: process.env,
+  commandLine: app.commandLine,
+  execPath: process.execPath,
+});
 
 startLog("start", { version: app.getVersion(), edition, packaged: app.isPackaged, testBuild: isCompiledTestBuild() });
 // Monitor ændrer ikke Electrons standardadfærd for ufangede undtagelser.
@@ -127,19 +103,9 @@ if (allowTestHooks(app.isPackaged, process.env) && process.env.BJPDF_TEST_FAKE_C
 registerAppScheme();
 
 const isTest = allowTestHooks(app.isPackaged, process.env);
-/** Stier, som brugeren har valgt i gem-dialogen (review-fund 7). Bruges én gang. */
-const dialogGrants = new Set<string>();
-/** Filer, Bjorstrup-PDF har åbnet eller gemt som; kun dem må Gem overskrive (review 2, fund 1). */
-const docPaths = new Set<string>();
-const grantKey = (p: string): string => (process.platform === "win32" ? p.toLowerCase() : p);
+const fileGrants = new FileGrants(process.platform);
 const MIN_SIZE = { width: 640, height: 420 };
-// v1.11: titellinjen er 44 px (fast, også ved Extra large), så Windows' knapper flugter med den.
-const TITLE_BAR_HEIGHT = 44;
 const BOUNDS_DEBOUNCE_MS = 400;
-const OVERLAY = {
-  light: { color: "#F8F7F4", symbolColor: "#1A1A19" },
-  dark: { color: "#141413", symbolColor: "#ECEAE4" },
-} as const;
 
 const devUrlEnv = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
 const useProtocol = app.isPackaged || process.env.BJPDF_TEST_FORCE_PROTOCOL === "1" || !devUrlEnv;
@@ -179,24 +145,8 @@ function send(channel: string, value: unknown): void {
   liveWindow()?.webContents.send(channel, value);
 }
 
-function themeFor(pref: ThemePreference): TitleBarTheme {
-  if (pref === "system") return nativeTheme.shouldUseDarkColors ? "dark" : "light";
-  return pref;
-}
-
-function overlayFor(theme: TitleBarTheme): { color: string; symbolColor: string; height: number } {
-  return { ...OVERLAY[theme], height: TITLE_BAR_HEIGHT };
-}
-
 function applyTitleBarTheme(theme: TitleBarTheme): void {
-  const win = liveWindow();
-  if (!win) return;
-  try {
-    win.setTitleBarOverlay(overlayFor(theme));
-  } catch {
-    // overlay unsupported on this platform
-  }
-  win.setBackgroundColor(OVERLAY[theme].color);
+  applyWindowTitleBar(liveWindow(), theme);
 }
 
 function focusWindow(): void {
@@ -470,7 +420,7 @@ function registerIpc(up: UpdaterService): void {
     const filePath = validatePdfPath(raw);
     if (!filePath) return { ok: false, error: "invalid", message: "Only PDF files can be opened." };
     const result = await readPdf(filePath);
-    if (result.ok) docPaths.add(grantKey(result.path));
+    if (result.ok) fileGrants.recordDoc(result.path);
     return result;
   });
 
@@ -481,15 +431,14 @@ function registerIpc(up: UpdaterService): void {
     if (!request) return { ok: false, error: "invalid", message: "The document could not be saved because the data was invalid." };
     // Review-fund 7: Gem som/Eksport må kun skrive til en sti, brugeren har valgt i dialogen.
     // Review 2, fund 1: Gem (overskriv) kun til en fil, Bjorstrup-PDF selv har åbnet eller gemt som.
-    const key = grantKey(request.path);
     const testBypass = isTest && (!app.isPackaged || isCompiledTestBuild());
-    const allowed = testBypass || (request.mode === "save" ? docPaths.has(key) : dialogGrants.delete(key));
+    const allowed = fileGrants.consumeSaveGrant(request.path, request.mode, testBypass);
     if (!allowed) return { ok: false, error: "invalid", message: "Choose the destination in the save dialog." };
     if (request.protectPath !== undefined && (await isSameFile(request.path, request.protectPath))) {
       return { ok: false, error: "invalid", message: "The original of a protected or signed PDF can't be replaced. Choose a new file name." };
     }
     const result = await savePdf(request.path, request.bytes, request.expectedMtimeMs);
-    if (result.ok && request.mode !== "export") docPaths.add(key);
+    if (result.ok && request.mode !== "export") fileGrants.recordDoc(request.path);
     return result;
   });
 
@@ -499,7 +448,7 @@ function registerIpc(up: UpdaterService): void {
     const testPath = testSavePath(app.isPackaged, process.env);
     if (testPath) {
       const valid = validatePdfPath(testPath);
-      if (valid) dialogGrants.add(grantKey(valid));
+      if (valid) fileGrants.grantDialog(valid);
       return valid ? { path: valid } : null;
     }
     const options: SaveDialogOptions = {
@@ -522,7 +471,7 @@ function registerIpc(up: UpdaterService): void {
       }
     }
     const valid = validatePdfPath(chosen);
-    if (valid) dialogGrants.add(grantKey(valid));
+    if (valid) fileGrants.grantDialog(valid);
     return valid ? { path: valid } : null;
   });
 
@@ -600,39 +549,13 @@ function registerIpc(up: UpdaterService): void {
     return (await shell.openPath(dir)) === "";
   });
 
-  const lookupRegistryUninstaller = (): string | null => {
-    if (process.platform !== "win32") return null;
-    const regExe = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe");
-    const key = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_GUID}`;
-    try {
-      const details = execFileSync(regExe, ["query", key, "/v", "UninstallString"], {
-        encoding: "utf8",
-        timeout: 3000,
-        windowsHide: true,
-      });
-      const m = /UninstallString\s+REG_\w+\s+(.+)/i.exec(details);
-      return m?.[1]?.trim() ?? null;
-    } catch {
-      return null;
-    }
-  };
+  const getUninstallInfo = createUninstallResolver({ edition, isTest });
 
-  const getUninstallInfo = (): UninstallInfo =>
-    resolveUninstallInfo({
-      edition,
-      platform: process.platform,
-      execPath: process.execPath,
-      env: process.env,
-      testHooks: isTest,
-      fileExists: existsSync,
-      lookupRegistryUninstaller,
-    });
-
-  handle(IPC.getUninstallInfo, (): UninstallInfo => getUninstallInfo());
+  handle(IPC.getUninstallInfo, (): Promise<UninstallInfo> => getUninstallInfo());
 
   let uninstallStarted = false;
   handle(IPC.uninstallApp, async (): Promise<UninstallOutcome> => {
-    const info = getUninstallInfo();
+    const info = await getUninstallInfo();
     if (info.mode !== "installed" || !info.uninstallerPath) {
       return {
         ok: false,

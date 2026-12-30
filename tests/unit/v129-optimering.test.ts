@@ -87,3 +87,31 @@ describe("appModel & messages", () => {
       .toContain("Filen er gemt, men husket tekst fra redigeringsfeltet er ikke med.");
   });
 });
+
+import { FileGrants } from "../../electron/ipc/fileGrants";
+
+describe("FileGrants", () => {
+  it("allows save only for recorded documents and matches case-insensitively on win32", () => {
+    const g = new FileGrants("win32");
+    expect(g.consumeSaveGrant("D:\\Docs\\A.pdf", "save")).toBe(false);
+    g.recordDoc("D:\\Docs\\A.pdf");
+    expect(g.consumeSaveGrant("d:\\docs\\a.pdf", "save")).toBe(true);
+    expect(g.consumeSaveGrant("D:\\Docs\\B.pdf", "save")).toBe(false);
+  });
+
+  it("grants saveAs/export once per dialog selection", () => {
+    const g = new FileGrants("linux");
+    expect(g.consumeSaveGrant("/tmp/out.pdf", "saveAs")).toBe(false);
+    g.grantDialog("/tmp/out.pdf");
+    expect(g.consumeSaveGrant("/tmp/out.pdf", "saveAs")).toBe(true);
+    expect(g.consumeSaveGrant("/tmp/out.pdf", "saveAs")).toBe(false);
+    g.grantDialog("/tmp/copy.pdf");
+    expect(g.consumeSaveGrant("/tmp/copy.pdf", "export")).toBe(true);
+    expect(g.consumeSaveGrant("/tmp/copy.pdf", "export")).toBe(false);
+  });
+
+  it("allows test bypass when explicitly enabled", () => {
+    const g = new FileGrants("linux");
+    expect(g.consumeSaveGrant("/tmp/any.pdf", "save", true)).toBe(true);
+  });
+});
