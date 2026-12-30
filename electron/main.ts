@@ -1,37 +1,29 @@
 // Bjorstrup-PDF Electron main process: lifecycle, window, protocol, security and IPC wiring.
-import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell } from "electron";
-import type { IpcMainEvent, IpcMainInvokeEvent, OpenDialogOptions, SaveDialogOptions, Session, WebContents } from "electron";
-import { spawn } from "node:child_process";
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session } from "electron";
+import type { IpcMainEvent, IpcMainInvokeEvent, Session, WebContents } from "electron";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { APP_ORIGIN, IPC } from "../src/shared/api";
-import type { AppInfo, CloseReason, UninstallInfo, UninstallOutcome, PathResult, ReadFileResult, SaveResult, Settings, TitleBarTheme } from "../src/shared/api";
+import type { CloseReason, Settings, TitleBarTheme } from "../src/shared/api";
 import { constrainBounds } from "./boundsCore";
 import { CLOSE_ANSWER_TIMEOUT_MS, CloseGuard } from "./closeGuardCore";
 import { detectEdition, installDirFor, userDataDirFor } from "./editionCore";
-import { portableUninstallMessage } from "./uninstallCore";
 import { applyDebugPolicy } from "./bootstrap/debugPolicy";
 import { FileGrants } from "./ipc/fileGrants";
-import { createUninstallResolver } from "./ipc/uninstall";
+import { registerAppIpc } from "./ipc/appIpc";
+import { registerFileIpc } from "./ipc/fileIpc";
 import { OVERLAY, applyTitleBarTheme as applyWindowTitleBar, overlayFor, themeFor } from "./window/titleBar";
-import { isSameFile, readPdf, savePdf } from "./files";
 import { handleAppProtocol, registerAppScheme } from "./protocol";
 import { SettingsStore } from "./settings";
-import { sanitizeSettingsPatch } from "./settingsCore";
 import { initStartLog, startLog, startLogError } from "./startLog";
 import { GROK_ROOT, MOVED_PATHS, isOnC, testDataPaths, testDataRoot } from "./testDataCore";
-import { allowTestHooks, isCompiledTestBuild, testSavePath } from "./testModeCore";
+import { allowTestHooks, isCompiledTestBuild } from "./testModeCore";
 import { UpdaterService } from "./updater";
 import { Modules } from "./modules";
 import {
   isAllowedRequestUrl,
   isTrustedUrl,
   isVideoOnlyMediaRequest,
-  validateExternalUrl,
-  validatePdfPath,
-  validateSaveDialogRequest,
-  validateSaveRequest,
-  validateTitleBarTheme,
   type TrustConfig,
 } from "./validate";
 
@@ -398,239 +390,34 @@ function createWindow(): void {
 }
 
 function registerIpc(up: UpdaterService): void {
-  handle(IPC.getLaunchFile, (): PathResult | null => {
-    rendererReady = true;
-    const launch = pendingLaunchPath;
-    pendingLaunchPath = null;
-    return launch ? { path: launch } : null;
+  const ipc = { handle, listen };
+  registerFileIpc({
+    ipc,
+    liveWindow,
+    formatModules,
+    fileGrants,
+    isTest,
+    consumeLaunchFile: () => {
+      rendererReady = true;
+      const launch = pendingLaunchPath;
+      pendingLaunchPath = null;
+      return launch;
+    },
   });
-
-  handle(IPC.openFileDialog, async (): Promise<PathResult | null> => {
-    const options: OpenDialogOptions = { ...(await formatModules.dialogOptions()), properties: ["openFile"] };
-    const win = liveWindow();
-    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
-    const valid = result.canceled ? null : formatModules.validate(result.filePaths[0]);
-    return valid ? { path: valid } : null;
-  });
-
-  handle(IPC.readFile, async (raw, options): Promise<ReadFileResult> => {
-    // Converted files never enter docPaths, so the original cannot be overwritten.
-    const conversion = formatModules.open(raw, options);
-    if (conversion) return conversion;
-    const filePath = validatePdfPath(raw);
-    if (!filePath) return { ok: false, error: "invalid", message: "Only PDF files can be opened." };
-    const result = await readPdf(filePath);
-    if (result.ok) fileGrants.recordDoc(result.path);
-    return result;
-  });
-
-  listen(IPC.cancelConversion, () => formatModules.cancel());
-
-  handle(IPC.saveFile, async (raw): Promise<SaveResult> => {
-    const request = validateSaveRequest(raw);
-    if (!request) return { ok: false, error: "invalid", message: "The document could not be saved because the data was invalid." };
-    // Review-fund 7: Gem som/Eksport må kun skrive til en sti, brugeren har valgt i dialogen.
-    // Review 2, fund 1: Gem (overskriv) kun til en fil, Bjorstrup-PDF selv har åbnet eller gemt som.
-    const testBypass = isTest && (!app.isPackaged || isCompiledTestBuild());
-    const allowed = testBypass || fileGrants.consumeSaveGrant(request.path, request.mode);
-    if (!allowed) return { ok: false, error: "invalid", message: "Choose the destination in the save dialog." };
-    if (request.protectPath !== undefined && (await isSameFile(request.path, request.protectPath))) {
-      return { ok: false, error: "invalid", message: "The original of a protected or signed PDF can't be replaced. Choose a new file name." };
-    }
-    const result = await savePdf(request.path, request.bytes, request.expectedMtimeMs);
-    if (result.ok && request.mode !== "export") fileGrants.recordDoc(request.path);
-    return result;
-  });
-
-  handle(IPC.saveDialog, async (raw): Promise<PathResult | null> => {
-    const request = validateSaveDialogRequest(raw);
-    if (!request) return null;
-    const testPath = testSavePath(app.isPackaged, process.env);
-    if (testPath) {
-      const valid = validatePdfPath(testPath);
-      if (valid) fileGrants.grantDialog(valid);
-      return valid ? { path: valid } : null;
-    }
-    const options: SaveDialogOptions = {
-      title: request.kind === "export" ? "Export a copy" : "Save As",
-      defaultPath: path.join(request.defaultDirectory ?? app.getPath("documents"), request.defaultName),
-      filters: [{ name: "PDF documents", extensions: ["pdf"] }],
-      properties: ["showOverwriteConfirmation", "createDirectory"],
-    };
-    const win = liveWindow();
-    const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
-    if (result.canceled || !result.filePath) return null;
-    let chosen = result.filePath;
-    if (!/\.pdf$/i.test(chosen)) {
-      // Review-fund 6: ".pdf" tilføjes efter dialogens overskrivningsadvarsel, så spørg igen selv.
-      chosen = `${chosen}.pdf`;
-      if (existsSync(chosen)) {
-        const box = { type: "warning" as const, buttons: ["Replace", "Cancel"], defaultId: 1, cancelId: 1, message: `${path.basename(chosen)} already exists. Replace it?` };
-        const { response } = win ? await dialog.showMessageBox(win, box) : await dialog.showMessageBox(box);
-        if (response !== 0) return null;
-      }
-    }
-    const valid = validatePdfPath(chosen);
-    if (valid) fileGrants.grantDialog(valid);
-    return valid ? { path: valid } : null;
-  });
-
-  handle(IPC.getSettings, () => settings.get());
-
-  handle(IPC.setSettings, async (raw) => {
-    const patch = sanitizeSettingsPatch(raw);
-    if (!patch) throw new Error("Invalid settings");
-    const before = settings.get();
-    const next = await settings.update(patch);
-    if (before.autoUpdate !== next.autoUpdate || before.updateFeedUrl !== next.updateFeedUrl) up.configure();
-    return next;
-  });
-
-  // v1.09 (E9): appen sender ikke længere «ugemt» hertil. Kun testbygningen: testens oprydning lukker uden dialog.
-  if (isTest) {
-    listen(IPC.setDirty, (raw) => {
-      if (raw === false) testDiscardOnClose = true;
-    });
-  }
-
-  listen(IPC.closeGuardReady, () => {
-    closeGuardReady = true;
-  });
-
-  handle(IPC.answerClose, (raw) => {
-    const r = raw as { id?: unknown; dirty?: unknown } | null;
-    if (!r || !Number.isSafeInteger(r.id) || typeof r.dirty !== "boolean") return false;
-    return closeGuard.answer(r.id as number, r.dirty);
-  });
-
-  handle(IPC.confirmClose, (raw) => {
-    if (Number.isSafeInteger(raw)) closeGuard.confirm(raw as number);
-  });
-
-  listen(IPC.cancelClose, (raw) => {
-    if (Number.isSafeInteger(raw)) closeGuard.cancel(raw as number);
-  });
-
-  listen(IPC.setTitleBarTheme, (raw) => {
-    const theme = validateTitleBarTheme(raw);
-    if (theme) applyTitleBarTheme(theme);
-  });
-
-  handle(IPC.toggleFullscreen, () => {
-    const win = liveWindow();
-    if (!win) return false;
-    const next = !win.isFullScreen();
-    win.setFullScreen(next);
-    return next;
-  });
-
-  handle(IPC.isFullscreen, () => liveWindow()?.isFullScreen() ?? false);
-
-  const installDir = (): string | null =>
-    installDirFor(edition, { execPath: process.execPath, appPath: app.getAppPath(), env: process.env, platform: process.platform });
-
-  handle(IPC.getAppInfo, (): AppInfo => {
-    const support = up.support();
-    return {
-      version: app.getVersion(),
-      edition,
-      installDir: installDir(),
-      updateFeedConfigured: settings.get().updateFeedUrl !== null,
-      updateSupported: support.supported,
-      updateUnsupportedReason: support.supported ? null : support.reason,
-      platform: process.platform,
-      electronVersion: process.versions.electron ?? null,
-    };
-  });
-
-  handle(IPC.openInstallFolder, async () => {
-    const dir = installDir();
-    if (!dir) return false;
-    return (await shell.openPath(dir)) === "";
-  });
-
-  const getUninstallInfo = createUninstallResolver({ edition, isTest });
-
-  handle(IPC.getUninstallInfo, (): Promise<UninstallInfo> => getUninstallInfo());
-
-  let uninstallStarted = false;
-  handle(IPC.uninstallApp, async (): Promise<UninstallOutcome> => {
-    const info = await getUninstallInfo();
-    if (info.mode !== "installed" || !info.uninstallerPath) {
-      return {
-        ok: false,
-        mode: info.mode,
-        executablePath: info.executablePath,
-        message: portableUninstallMessage(info.executablePath),
-      };
-    }
-    // I e2e-testtilstand (BJPDF_TEST=1) starter vi aldrig et rigtigt afinstallationsprogram og lukker ikke appen.
-    if (isTest) {
-      return {
-        ok: true,
-        mode: "installed",
-        launchedPath: info.uninstallerPath,
-        executablePath: info.executablePath,
-      };
-    }
-    if (uninstallStarted) {
-      return { ok: true, mode: "installed", launchedPath: info.uninstallerPath, executablePath: info.executablePath };
-    }
-    uninstallStarted = true;
-    try {
-      const child = spawn(info.uninstallerPath, ["/currentuser"], {
-        detached: true,
-        stdio: "ignore",
-        windowsHide: false,
-      });
-      // H2: vent på 'spawn' eller 'error', så en fejl aldrig giver en ufanget undtagelse eller lukker appen uden afinstallation.
-      await new Promise<void>((resolve, reject) => {
-        child.once("spawn", resolve);
-        child.once("error", reject);
-      });
-      child.unref();
-    } catch (err) {
-      uninstallStarted = false;
-      return {
-        ok: false,
-        mode: "installed",
-        executablePath: info.executablePath,
-        message: `Afinstallationsprogrammet kunne ikke startes: ${err instanceof Error ? err.message : String(err)}`,
-      };
-    }
-    forceClose = true;
-    setImmediate(() => app.quit());
-    return {
-      ok: true,
-      mode: "installed",
-      launchedPath: info.uninstallerPath,
-      executablePath: info.executablePath,
-    };
-  });
-
-  handle(IPC.checkForUpdates, (raw) => up.checkForUpdates(raw === true));
-  handle(IPC.downloadUpdate, () => up.download());
-  handle(IPC.getUpdateStatus, () => up.getStatus());
-
-  handle(IPC.quitAndInstall, () => {
-    if (up.getStatus().state !== "downloaded") return false;
-    // v1.09 (E9): samme vej som lukning: siden svarer, om der er ugemte ændringer.
-    closeGuard.request("update");
-    return true;
-  });
-
-  handle(IPC.openExternal, async (raw) => {
-    const url = validateExternalUrl(raw);
-    if (!url) return false;
-    try {
-      await shell.openExternal(url);
-      return true;
-    } catch {
-      return false;
-    }
+  registerAppIpc({
+    ipc,
+    liveWindow,
+    settings,
+    updater: up,
+    closeGuard,
+    edition,
+    isTest,
+    applyTitleBarTheme,
+    onTestDiscardOnClose: () => { testDiscardOnClose = true; },
+    onCloseGuardReady: () => { closeGuardReady = true; },
+    onForceClose: () => { forceClose = true; },
   });
 }
-
 function startup(): void {
   startLog("ready");
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);
