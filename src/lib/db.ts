@@ -122,8 +122,27 @@ export async function putRecent(entry: RecentEntry): Promise<void> {
 }
 
 export async function updateRecent(path: string, patch: Partial<Omit<RecentEntry, "path">>): Promise<void> {
-  const current = await getRecentEntry(path);
-  if (current) await run("recent", "readwrite", (s) => s.put({ ...current, ...patch }));
+  const db = await openDb();
+  if (!db) return;
+  try {
+    // D31: læsning og skrivning i samme transaktion, så en ældre post ikke overskriver en nyere
+    // (fx tegnsæt og layout, når en konverteret fil åbnes igen med andre valg).
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("recent", "readwrite");
+      const store = tx.objectStore("recent");
+      const req = store.get(path);
+      req.onsuccess = () => {
+        const current: unknown = req.result;
+        if (isRecent(current)) store.put({ ...current, ...patch });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "InvalidStateError") dbPromise = null;
+    console.warn("Bjorstrup-PDF: storage operation failed", err);
+  }
 }
 
 export async function removeRecent(path: string): Promise<void> {

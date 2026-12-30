@@ -50,7 +50,9 @@ export async function convert(req: ConvertRequest, host: ModuleHost): Promise<Co
   const result: ConvertResult = { pdfPath, optionNotes: { encoding: auto ? `Detected: ${encodingLabel(encoding)}` : `Using: ${encodingLabel(encoding)}` } };
   if (shortened || partial) {
     const lines = text.split("\n").length.toLocaleString("en-US");
-    result.notice = `This text file is very large (${mb(total)}). Only the first ${lines} lines are shown.`;
+    result.notice = lines === "1"
+      ? `This text file is very large (${mb(total)}). Only the first line is shown, shortened.`
+      : `This text file is very large (${mb(total)}). Only the first ${lines} lines are shown.`;
   } else if (odd) {
     // Shown anyway, so the user can pick the right encoding.
     result.notice = "The encoding of this file could not be recognized. Choose another under More → Text encoding and layout.";

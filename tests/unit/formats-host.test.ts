@@ -140,6 +140,9 @@ describe("text module", () => {
     writeFileSync(f, "linje med tekst\n".repeat(100000));
     const big = await h.convert(f);
     expect(big.ok && big.converted!.notice).toContain("very large");
+    writeFileSync(f, "a".repeat(2000001));
+    const one = await h.convert(f);
+    expect(one.ok && one.converted!.notice).toContain("Only the first line is shown, shortened.");
     writeFileSync(f, "");
     expect(await h.convert(f)).toMatchObject({ ok: false, message: "This text file is empty." });
   });
