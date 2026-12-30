@@ -46,6 +46,10 @@ const DB_NAME = "folio";
 const DB_VERSION = 1;
 export const MAX_RECENT = 30;
 
+const DEFAULT_SESSION: SessionState = {
+  path: null, page: 1, scale: "page-width", rotation: 0, scrollTop: 0, scrollLeft: 0, sidebarOpen: true, spread: false, documentOpen: false,
+};
+
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
 function openDb(): Promise<IDBDatabase | null> {
@@ -82,14 +86,14 @@ function openDb(): Promise<IDBDatabase | null> {
   return dbPromise;
 }
 
-async function run<T>(store: StoreName, mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | undefined> {
+async function runTx<T>(store: StoreName, mode: IDBTransactionMode, op: (s: IDBObjectStore) => void | (() => T)): Promise<T | undefined> {
   const db = await openDb();
   if (!db) return undefined;
   try {
     return await new Promise<T>((resolve, reject) => {
       const tx = db.transaction(store, mode);
-      const req = op(tx.objectStore(store));
-      tx.oncomplete = () => resolve(req.result);
+      const getResult = op(tx.objectStore(store));
+      tx.oncomplete = () => resolve((getResult ? getResult() : undefined) as T);
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
     });
@@ -100,57 +104,27 @@ async function run<T>(store: StoreName, mode: IDBTransactionMode, op: (s: IDBObj
   }
 }
 
+function run<T>(store: StoreName, mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | undefined> {
+  return runTx(store, mode, (s) => {
+    const req = op(s);
+    return () => req.result;
+  });
+}
+
 function isRecent(v: unknown): v is RecentEntry {
   const o = v as Partial<RecentEntry> | null;
   return typeof o === "object" && o !== null && typeof o.path === "string" && typeof o.name === "string" && typeof o.lastOpened === "number";
 }
 
-export async function getRecent(): Promise<RecentEntry[]> {
-  const all = (await run<unknown[]>("recent", "readonly", (s) => s.getAll())) ?? [];
-  return all.filter(isRecent).sort((a, b) => b.lastOpened - a.lastOpened);
+function trimRecentInTx(store: IDBObjectStore): void {
+  const allReq = store.getAll();
+  allReq.onsuccess = () => {
+    const all = (Array.isArray(allReq.result) ? allReq.result : []).filter(isRecent).sort((a, b) => b.lastOpened - a.lastOpened);
+    for (const stale of all.slice(MAX_RECENT)) store.delete(stale.path);
+  };
 }
 
-export async function getRecentEntry(path: string): Promise<RecentEntry | null> {
-  const v = await run<unknown>("recent", "readonly", (s) => s.get(path));
-  return isRecent(v) ? v : null;
-}
-
-export async function putRecent(entry: RecentEntry): Promise<void> {
-  await run("recent", "readwrite", (s) => s.put(entry));
-  const all = await getRecent();
-  for (const stale of all.slice(MAX_RECENT)) await removeRecent(stale.path);
-}
-
-export async function updateRecent(path: string, patch: Partial<Omit<RecentEntry, "path">>): Promise<void> {
-  const db = await openDb();
-  if (!db) return;
-  try {
-    // D31: læsning og skrivning i samme transaktion, så en ældre post ikke overskriver en nyere
-    // (fx tegnsæt og layout, når en konverteret fil åbnes igen med andre valg).
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("recent", "readwrite");
-      const store = tx.objectStore("recent");
-      const req = store.get(path);
-      req.onsuccess = () => {
-        const current: unknown = req.result;
-        if (isRecent(current)) store.put({ ...current, ...patch });
-      };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "InvalidStateError") dbPromise = null;
-    console.warn("Bjorstrup-PDF: storage operation failed", err);
-  }
-}
-
-export async function removeRecent(path: string): Promise<void> {
-  await run("recent", "readwrite", (s) => s.delete(path));
-}
-
-export async function getSession(): Promise<SessionState | null> {
-  const v = await run<unknown>("session", "readonly", (s) => s.get("last"));
+function parseSession(v: unknown): SessionState | null {
   const o = v as Partial<SessionState> | null | undefined;
   if (!o || typeof o !== "object" || typeof o.page !== "number") return null;
   return {
@@ -166,16 +140,67 @@ export async function getSession(): Promise<SessionState | null> {
   };
 }
 
+export async function getRecent(): Promise<RecentEntry[]> {
+  const all = (await run<unknown[]>("recent", "readonly", (s) => s.getAll())) ?? [];
+  return all.filter(isRecent).sort((a, b) => b.lastOpened - a.lastOpened);
+}
+
+export async function getRecentEntry(path: string): Promise<RecentEntry | null> {
+  const v = await run<unknown>("recent", "readonly", (s) => s.get(path));
+  return isRecent(v) ? v : null;
+}
+
+export async function putRecent(entry: RecentEntry): Promise<void> {
+  await runTx("recent", "readwrite", (store) => {
+    store.put(entry);
+    trimRecentInTx(store);
+  });
+}
+
+/** Atomisk læsning, opdatering og trimning i én transaktion (bevarer bl.a. miniature og konverteringsvalg). */
+export async function upsertRecent(path: string, build: (prev: RecentEntry | null) => RecentEntry): Promise<void> {
+  await runTx("recent", "readwrite", (store) => {
+    const req = store.get(path);
+    req.onsuccess = () => {
+      const prev: unknown = req.result;
+      store.put(build(isRecent(prev) ? prev : null));
+      trimRecentInTx(store);
+    };
+  });
+}
+
+export async function updateRecent(path: string, patch: Partial<Omit<RecentEntry, "path">>): Promise<void> {
+  // D31: læsning og skrivning i samme transaktion, så en ældre post ikke overskriver en nyere
+  // (fx tegnsæt og layout, når en konverteret fil åbnes igen med andre valg).
+  await runTx("recent", "readwrite", (store) => {
+    const req = store.get(path);
+    req.onsuccess = () => {
+      const current: unknown = req.result;
+      if (isRecent(current)) store.put({ ...current, ...patch });
+    };
+  });
+}
+
+export async function removeRecent(path: string): Promise<void> {
+  await run("recent", "readwrite", (s) => s.delete(path));
+}
+
+export async function getSession(): Promise<SessionState | null> {
+  return parseSession(await run<unknown>("session", "readonly", (s) => s.get("last")));
+}
+
 export async function saveSession(state: SessionState): Promise<void> {
   await run("session", "readwrite", (s) => s.put(state, "last"));
 }
 
 export async function patchSession(patch: Partial<SessionState>): Promise<void> {
-  const current = await getSession();
-  const base: SessionState = current ?? {
-    path: null, page: 1, scale: "page-width", rotation: 0, scrollTop: 0, scrollLeft: 0, sidebarOpen: true, spread: false, documentOpen: false,
-  };
-  await saveSession({ ...base, ...patch });
+  await runTx("session", "readwrite", (store) => {
+    const req = store.get("last");
+    req.onsuccess = () => {
+      const base = parseSession(req.result) ?? DEFAULT_SESSION;
+      store.put({ ...base, ...patch }, "last");
+    };
+  });
 }
 
 export async function getPref<T>(key: string, fallback: T): Promise<T> {
