@@ -58,8 +58,8 @@ describe("text layout", () => {
     expect(toHtml("<img src=x>", { title: "<t>", font: "mono", landscape: false })).not.toContain("<img");
   });
   it("limits size at line ends", () => {
-    expect(limit("aaaa\nbbbb\ncccc", 11)).toEqual({ text: "aaaa\nbbbb\n", shortened: true });
-    expect(limit("a\nb\nc\nd", 100, 2)).toEqual({ text: "a\nb", shortened: true });
+    expect(limit("aaaa\nbbbb\ncccc", 11)).toMatchObject({ text: "aaaa\nbbbb\n", shortened: true, lineCount: 2, lastLineCut: false });
+    expect(limit("a\nb\nc\nd", 100, 2)).toMatchObject({ text: "a\nb", shortened: true, lineCount: 2, lastLineCut: false });
     expect(limit("a\nb\n", 100, 2).shortened).toBe(false);
   });
   it("splits very long lines without losing text", () => {

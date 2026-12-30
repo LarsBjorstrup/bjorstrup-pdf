@@ -26,15 +26,31 @@ function cut(s: string, max: number, sep: string): number {
   return c >= 0xd800 && c <= 0xdbff ? max - 1 : max;
 }
 
-export function limit(text: string, maxChars = MAX_CHARS, maxLines = MAX_LINES): { text: string; shortened: boolean } {
+export function limit(text: string, maxChars = MAX_CHARS, maxLines = MAX_LINES, partial = false): {
+  text: string; shortened: boolean; lines: string[]; lineCount: number; lastLineCut: boolean;
+} {
   let end = text.length > maxChars ? cut(text, maxChars, "\n") : text.length;
   let pos = -1;
+  let lineLimited = false;
   for (let i = 0; i < maxLines; i++) {
     pos = text.indexOf("\n", pos + 1);
     if (pos < 0 || pos >= end - 1) break;
-    if (i === maxLines - 1) end = pos;
+    if (i === maxLines - 1) {
+      end = pos;
+      lineLimited = true;
+    }
   }
-  return end < text.length ? { text: text.slice(0, end), shortened: true } : { text, shortened: false };
+  const shortened = end < text.length;
+  const shown = shortened ? text.slice(0, end) : text;
+
+  const lines = shown.length === 0 ? [] : shown.split("\n");
+  // At the line limit, the final terminator is excluded, so even a final empty
+  // element is a shown line. Otherwise a final line break only ends the last line.
+  if (!lineLimited && shown.endsWith("\n")) lines.pop();
+  const lastLineCut = shortened
+    ? shown.length > 0 && !shown.endsWith("\n") && text[end] !== "\n"
+    : partial && shown.length > 0 && !shown.endsWith("\n");
+  return { text: shown, shortened, lines, lineCount: lines.length, lastLineCut };
 }
 
 function pieces(line: string): string[] {
@@ -61,9 +77,10 @@ export function pageSizeFor(locale: string): "A4" | "Letter" {
   return /-(US|CA|MX|PH|CL|CO|VE)$/i.test(locale) ? "Letter" : "A4";
 }
 
-export function toHtml(text: string, opts: { title: string; font: "mono" | "sans"; landscape: boolean }): string {
+export function toHtml(text: string | readonly string[], opts: { title: string; font: "mono" | "sans"; landscape: boolean }): string {
   const lines: string[] = [];
-  for (const line of text.split("\n")) for (const p of pieces(line)) lines.push(p);
+  const source = typeof text === "string" ? text.split("\n") : text;
+  for (const line of source) for (const p of pieces(line)) lines.push(p);
   const size = opts.font === "mono" ? fontSizePt(lines, opts.landscape) : 11;
   const family = opts.font === "mono"
     ? 'Consolas, "Cascadia Mono", "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace'

@@ -4,7 +4,7 @@ import path from "node:path";
 import type { ConvertRequest, ConvertResult, ModuleHost } from "../../contract";
 import { fail } from "../../common/fail";
 import { decode, detectEncoding, encodingLabel, ENCODINGS, isMostlyBinary, looksBinary } from "./encoding";
-import { limit, MAX_CHARS, normalize, pageSizeFor, toHtml } from "./layout";
+import { limit, MAX_CHARS, MAX_LINES, normalize, pageSizeFor, toHtml } from "./layout";
 
 /** Enough bytes for MAX_CHARS characters in any supported encoding. */
 const READ_BYTES = MAX_CHARS * 4;
@@ -40,19 +40,18 @@ export async function convert(req: ConvertRequest, host: ModuleHost): Promise<Co
   if (odd && isMostlyBinary(decoded)) fail("unsupported", "This file does not look like plain text.");
 
   const clean = normalize(decoded);
-  const { text, shortened } = limit(clean);
+  const { lines, shortened, lineCount, lastLineCut: cutLine } = limit(clean, MAX_CHARS, MAX_LINES, partial);
   const landscape = req.options.orientation === "landscape";
   const html = path.join(req.workDir, "text.html");
   const pdfPath = path.join(req.workDir, "text.pdf");
-  await writeFile(html, toHtml(text, { title: req.fileName, font: req.options.font === "sans" ? "sans" : "mono", landscape }));
+  await writeFile(html, toHtml(lines, { title: req.fileName, font: req.options.font === "sans" ? "sans" : "mono", landscape }));
   await host.renderHtml(html, pdfPath, { pageSize: pageSizeFor(req.locale), landscape, margin: 0.7, pageNumbers: true });
 
   const result: ConvertResult = { pdfPath, optionNotes: { encoding: auto ? `Detected: ${encodingLabel(encoding)}` : `Using: ${encodingLabel(encoding)}` } };
   if (shortened || partial) {
-    const lines = text.split("\n").length.toLocaleString("en-US");
-    result.notice = lines === "1"
-      ? `This text file is very large (${mb(total)}). Only the first line is shown, shortened.`
-      : `This text file is very large (${mb(total)}). Only the first ${lines} lines are shown.`;
+    result.notice = lineCount === 1
+      ? `This text file is very large (${mb(total)}). Only the first line is shown${cutLine ? ", shortened" : ""}.`
+      : `This text file is very large (${mb(total)}). Only the first ${lineCount.toLocaleString("en-US")} lines are shown.`;
   } else if (odd) {
     // Shown anyway, so the user can pick the right encoding.
     result.notice = "The encoding of this file could not be recognized. Choose another under More → Text encoding and layout.";
